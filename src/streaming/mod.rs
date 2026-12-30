@@ -1,10 +1,10 @@
 //! Streaming Module - Data streaming utilities
 
+use futures::Stream;
+use serde::{Deserialize, Serialize};
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use futures::Stream;
 use tokio::sync::mpsc;
-use serde::{Serialize, Deserialize};
 
 /// Streaming record batch
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -87,7 +87,11 @@ pub struct StreamProducer {
 }
 
 impl StreamProducer {
-    pub fn new(sender: mpsc::Sender<RecordBatch>, schema: Vec<ColumnSchema>, batch_size: usize) -> Self {
+    pub fn new(
+        sender: mpsc::Sender<RecordBatch>,
+        schema: Vec<ColumnSchema>,
+        batch_size: usize,
+    ) -> Self {
         Self {
             sender,
             batch_size,
@@ -124,7 +128,9 @@ impl StreamProducer {
         self.batch_number += 1;
         self.current_batch = Vec::with_capacity(self.batch_size);
 
-        self.sender.send(batch).await
+        self.sender
+            .send(batch)
+            .await
             .map_err(|e| format!("Failed to send batch: {}", e))
     }
 
@@ -135,7 +141,11 @@ impl StreamProducer {
 }
 
 /// Create a query stream pair
-pub fn create_stream(schema: Vec<ColumnSchema>, batch_size: usize, buffer: usize) -> (StreamProducer, QueryStream) {
+pub fn create_stream(
+    schema: Vec<ColumnSchema>,
+    batch_size: usize,
+    buffer: usize,
+) -> (StreamProducer, QueryStream) {
     let (tx, rx) = mpsc::channel(buffer);
     let producer = StreamProducer::new(tx, schema, batch_size);
     let consumer = QueryStream::new(rx);
@@ -195,8 +205,7 @@ impl CursorManager {
     /// Update cursor position
     pub async fn update(&self, id: &str, new_position: u64) -> Result<(), String> {
         let mut cursors = self.cursors.write().await;
-        let cursor = cursors.get_mut(id)
-            .ok_or("Cursor not found")?;
+        let cursor = cursors.get_mut(id).ok_or("Cursor not found")?;
         cursor.position = new_position;
         Ok(())
     }

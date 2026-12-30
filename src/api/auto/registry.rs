@@ -6,22 +6,23 @@
 //! - Updates OpenAPI documentation automatically
 //! - Maintains a mapping of tables to their generated APIs
 
+use axum::{
+    extract::{Path, Query, State},
+    http::StatusCode,
+    routing::{delete, get, patch, post, put},
+    Json, Router,
+};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
-use axum::{
-    Router,
-    routing::{get, post, put, delete, patch},
-    extract::{Path, Query, State},
-    Json,
-    http::StatusCode,
-};
-use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
-use super::schema::{TableSchema, discover_table_schema};
-use super::crud::{CrudHandlers, PaginationParams, SortParams, FilterParams, ErrorResponse};
-use super::search::{SearchRequest, SearchResponse, handle_search,
-    BatchVectorSearchRequest, BatchVectorSearchResponse, SearchHit};
+use super::crud::{CrudHandlers, ErrorResponse, FilterParams, PaginationParams, SortParams};
+use super::schema::{discover_table_schema, TableSchema};
+use super::search::{
+    handle_search, BatchVectorSearchRequest, BatchVectorSearchResponse, SearchHit, SearchRequest,
+    SearchResponse,
+};
 use crate::engine::MiracleEngine;
 
 /// State passed to router handlers
@@ -125,7 +126,10 @@ impl ApiRegistry {
             .route("/tables/:table/:id", patch(patch_handler))
             .route("/tables/:table/:id", delete(delete_handler))
             .route("/tables/:table/search", post(search_handler))
-            .route("/tables/:table/search/batch", post(batch_vector_search_handler))
+            .route(
+                "/tables/:table/search/batch",
+                post(batch_vector_search_handler),
+            )
             .route("/tables/:table/bulk", post(bulk_create_handler))
             .route("/tables/:table/bulk", put(bulk_update_handler))
             .route("/tables/:table/bulk", delete(bulk_delete_handler))
@@ -264,7 +268,9 @@ async fn get_by_id_handler(
     })?;
 
     // Find primary key column (default to 'id')
-    let pk_column = schema.primary_key.first()
+    let pk_column = schema
+        .primary_key
+        .first()
         .map(|s| s.as_str())
         .unwrap_or("id");
 
@@ -436,7 +442,9 @@ async fn update_handler(
     }
 
     // Find primary key column
-    let pk_column = schema.primary_key.first()
+    let pk_column = schema
+        .primary_key
+        .first()
         .map(|s| s.as_str())
         .unwrap_or("id");
 
@@ -520,7 +528,9 @@ async fn patch_handler(
     }
 
     // Find primary key column
-    let pk_column = schema.primary_key.first()
+    let pk_column = schema
+        .primary_key
+        .first()
         .map(|s| s.as_str())
         .unwrap_or("id");
 
@@ -569,7 +579,9 @@ async fn delete_handler(
     })?;
 
     // Find primary key column
-    let pk_column = schema.primary_key.first()
+    let pk_column = schema
+        .primary_key
+        .first()
         .map(|s| s.as_str())
         .unwrap_or("id");
 
@@ -723,7 +735,9 @@ async fn bulk_update_handler(
         ));
     }
 
-    let pk_column = schema.primary_key.first()
+    let pk_column = schema
+        .primary_key
+        .first()
         .map(|s| s.as_str())
         .unwrap_or("id");
 
@@ -831,22 +845,20 @@ async fn bulk_delete_handler(
         ));
     }
 
-    let pk_column = schema.primary_key.first()
+    let pk_column = schema
+        .primary_key
+        .first()
         .map(|s| s.as_str())
         .unwrap_or("id");
 
     // Build DELETE with IN clause
-    let id_list = ids.iter()
+    let id_list = ids
+        .iter()
         .map(|id| format!("'{}'", id.replace("'", "''")))
         .collect::<Vec<_>>()
         .join(", ");
 
-    let sql = format!(
-        "DELETE FROM {} WHERE {} IN ({})",
-        table,
-        pk_column,
-        id_list
-    );
+    let sql = format!("DELETE FROM {} WHERE {} IN ({})", table, pk_column, id_list);
 
     tracing::debug!("Executing bulk delete: {}", sql);
 
@@ -886,7 +898,8 @@ async fn batch_vector_search_handler(
                 error: "queries array must not be empty".to_string(),
                 details: None,
             }),
-        ).into_response();
+        )
+            .into_response();
     }
 
     if req.k == 0 {
@@ -896,7 +909,8 @@ async fn batch_vector_search_handler(
                 error: "k must be greater than 0".to_string(),
                 details: None,
             }),
-        ).into_response();
+        )
+            .into_response();
     }
 
     let vector_mgr = crate::vector::VectorIndexManager::new("./data/vectors");
@@ -912,13 +926,17 @@ async fn batch_vector_search_handler(
                     table
                 )),
             }),
-        ).into_response();
+        )
+            .into_response();
     }
 
     let mut all_results: Vec<Vec<SearchHit>> = Vec::with_capacity(req.queries.len());
 
     for (query_idx, query_vec) in req.queries.iter().enumerate() {
-        match vector_mgr.search(&table, &req.field, query_vec, req.k, None).await {
+        match vector_mgr
+            .search(&table, &req.field, query_vec, req.k, None)
+            .await
+        {
             Ok(hits) => {
                 let search_hits: Vec<SearchHit> = hits
                     .into_iter()
@@ -933,7 +951,10 @@ async fn batch_vector_search_handler(
             Err(e) => {
                 tracing::error!(
                     "Batch vector search failed for query index {} on {}.{}: {}",
-                    query_idx, table, req.field, e
+                    query_idx,
+                    table,
+                    req.field,
+                    e
                 );
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -942,7 +963,8 @@ async fn batch_vector_search_handler(
                         "details": e.to_string(),
                         "query_index": query_idx,
                     })),
-                ).into_response();
+                )
+                    .into_response();
             }
         }
     }
@@ -956,14 +978,15 @@ async fn batch_vector_search_handler(
         all_results.iter().map(|r| r.len()).sum::<usize>(),
     );
 
-    Json(BatchVectorSearchResponse { results: all_results }).into_response()
+    Json(BatchVectorSearchResponse {
+        results: all_results,
+    })
+    .into_response()
 }
 
 // Metadata handlers
 
-async fn list_tables_handler(
-    State(state): State<RouterState>,
-) -> Json<Value> {
+async fn list_tables_handler(State(state): State<RouterState>) -> Json<Value> {
     let tables = state.tables.read().await;
     let table_list: Vec<String> = tables.keys().cloned().collect();
     Json(serde_json::json!({

@@ -1,8 +1,8 @@
 //! Chaos Testing - Fault injection for resilience testing
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
-use serde::{Deserialize, Serialize};
 
 /// Type of fault to inject.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -29,7 +29,11 @@ pub struct Fault {
 
 impl Fault {
     pub fn new(fault_type: FaultType, probability: f64) -> Self {
-        Self { fault_type, probability, enabled: true }
+        Self {
+            fault_type,
+            probability,
+            enabled: true,
+        }
     }
 
     /// Always-fire shorthand (probability = 1.0).
@@ -99,9 +103,12 @@ mod tests {
     #[test]
     fn test_inject_and_should_fail() {
         let injector = ChaosInjector::new();
-        injector.inject("db_write", Fault::always(FaultType::Error {
-            message: "simulated write failure".to_string(),
-        }));
+        injector.inject(
+            "db_write",
+            Fault::always(FaultType::Error {
+                message: "simulated write failure".to_string(),
+            }),
+        );
         assert!(injector.should_fail("db_write"));
     }
 

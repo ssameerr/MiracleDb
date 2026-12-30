@@ -3,15 +3,15 @@
 //! Provides a secure runtime for executing WebAssembly-based user-defined functions
 //! in SQL queries using Wasmer.
 
-use std::sync::{Arc, RwLock};
-use std::collections::HashMap;
-use datafusion::logical_expr::{ScalarUDF, Volatility, create_udf};
-use datafusion::physical_plan::functions::make_scalar_function;
-use datafusion::arrow::array::{Array, ArrayRef, StringArray, Float64Array, Int64Array};
+use datafusion::arrow::array::{Array, ArrayRef, Float64Array, Int64Array, StringArray};
 use datafusion::arrow::datatypes::DataType;
 use datafusion::common::Result as DataFusionResult;
-use wasmer::{Store, Module, Instance, Value, Imports};
+use datafusion::logical_expr::{create_udf, ScalarUDF, Volatility};
+use datafusion::physical_plan::functions::make_scalar_function;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+use wasmer::{Imports, Instance, Module, Store, Value};
 
 /// WASM UDF Manager - manages loaded WASM modules and function instances
 pub struct WasmUdfManager {
@@ -55,15 +55,19 @@ impl WasmModule {
         // Create a temporary instance to introspect the function
         let mut store = Store::default();
         let import_object = Imports::new();
-        let instance = Instance::new(&mut store, &self.module, &import_object)
-            .map_err(|e| datafusion::error::DataFusionError::Execution(
-                format!("Failed to create instance: {}", e)
-            ))?;
+        let instance = Instance::new(&mut store, &self.module, &import_object).map_err(|e| {
+            datafusion::error::DataFusionError::Execution(format!(
+                "Failed to create instance: {}",
+                e
+            ))
+        })?;
 
-        let func = instance.exports.get_function(name)
-            .map_err(|e| datafusion::error::DataFusionError::Execution(
-                format!("Function '{}' not found: {}", name, e)
-            ))?;
+        let func = instance.exports.get_function(name).map_err(|e| {
+            datafusion::error::DataFusionError::Execution(format!(
+                "Function '{}' not found: {}",
+                name, e
+            ))
+        })?;
 
         let ty = func.ty(&store);
 
@@ -132,15 +136,17 @@ impl WasmModule {
                         params.push(WasmParamType::String);
                         i += 2; // Skip both i32 values
                     } else {
-                        return Err(datafusion::error::DataFusionError::Execution(
-                            format!("Unsupported parameter type: lone i32 at position {}", i)
-                        ));
+                        return Err(datafusion::error::DataFusionError::Execution(format!(
+                            "Unsupported parameter type: lone i32 at position {}",
+                            i
+                        )));
                     }
                 }
                 _ => {
-                    return Err(datafusion::error::DataFusionError::Execution(
-                        format!("Unsupported parameter type: {:?}", sig.params[i])
-                    ));
+                    return Err(datafusion::error::DataFusionError::Execution(format!(
+                        "Unsupported parameter type: {:?}",
+                        sig.params[i]
+                    )));
                 }
             }
         }
@@ -148,26 +154,29 @@ impl WasmModule {
         // Detect return type
         let return_type = if sig.results.is_empty() {
             return Err(datafusion::error::DataFusionError::Execution(
-                "Function must have a return value".to_string()
+                "Function must have a return value".to_string(),
             ));
         } else if sig.results.len() == 1 {
             match sig.results[0] {
                 wasmer::Type::I64 => WasmParamType::I64,
                 wasmer::Type::F64 => WasmParamType::F64,
                 _ => {
-                    return Err(datafusion::error::DataFusionError::Execution(
-                        format!("Unsupported return type: {:?}", sig.results[0])
-                    ));
+                    return Err(datafusion::error::DataFusionError::Execution(format!(
+                        "Unsupported return type: {:?}",
+                        sig.results[0]
+                    )));
                 }
             }
         } else if sig.results.len() == 2
             && matches!(sig.results[0], wasmer::Type::I32)
-            && matches!(sig.results[1], wasmer::Type::I32) {
+            && matches!(sig.results[1], wasmer::Type::I32)
+        {
             WasmParamType::String
         } else {
-            return Err(datafusion::error::DataFusionError::Execution(
-                format!("Unsupported return signature: {:?}", sig.results)
-            ));
+            return Err(datafusion::error::DataFusionError::Execution(format!(
+                "Unsupported return signature: {:?}",
+                sig.results
+            )));
         };
 
         Ok(EnhancedFunctionSignature {
@@ -234,7 +243,7 @@ impl WasmUdfManager {
             module,
             instance,
             store,
-            exports
+            exports,
         };
 
         let mut modules = self.modules.write().unwrap();
@@ -275,9 +284,10 @@ impl WasmUdfManager {
     ) -> DataFusionResult<FunctionSignature> {
         let modules = self.modules.read().unwrap();
         let module = modules.get(module_name).ok_or_else(|| {
-            datafusion::error::DataFusionError::Execution(
-                format!("Module '{}' not found", module_name)
-            )
+            datafusion::error::DataFusionError::Execution(format!(
+                "Module '{}' not found",
+                module_name
+            ))
         })?;
         module.get_function_signature(func_name)
     }
@@ -299,9 +309,7 @@ impl WasmUdfManager {
         let instance = Instance::new(&mut self.store, &wasm_module.module, &import_object)?;
 
         // Get the function
-        let func = instance
-            .exports
-            .get_function(function_name)?;
+        let func = instance.exports.get_function(function_name)?;
 
         // Convert args to WASM values
         let wasm_args: Vec<Value> = args.iter().map(|&v| Value::I64(v)).collect();
@@ -355,7 +363,9 @@ impl WasmUdfManager {
         let memory = instance.exports.get_memory("memory")?;
 
         // Try to find allocator function (try both common names)
-        let alloc_fn = instance.exports.get_function("allocate")
+        let alloc_fn = instance
+            .exports
+            .get_function("allocate")
             .or_else(|_| instance.exports.get_function("__wasm_allocate"))?;
 
         // Allocate memory
@@ -386,8 +396,7 @@ impl WasmUdfManager {
         memory_view.read(ptr as u64, &mut buffer)?;
 
         // Validate UTF-8
-        String::from_utf8(buffer)
-            .map_err(|e| format!("Invalid UTF-8 from WASM: {}", e).into())
+        String::from_utf8(buffer).map_err(|e| format!("Invalid UTF-8 from WASM: {}", e).into())
     }
 
     /// Deallocate WASM memory
@@ -398,7 +407,9 @@ impl WasmUdfManager {
         len: i32,
     ) -> Result<(), Box<dyn std::error::Error>> {
         // Try to find deallocator function (try both common names)
-        if let Ok(dealloc_fn) = instance.exports.get_function("deallocate")
+        if let Ok(dealloc_fn) = instance
+            .exports
+            .get_function("deallocate")
             .or_else(|_| instance.exports.get_function("__wasm_deallocate"))
         {
             dealloc_fn.call(store, &[Value::I32(ptr), Value::I32(len)])?;
@@ -465,7 +476,10 @@ impl WasmUdfManager {
     ) -> DataFusionResult<()> {
         let modules = self.modules.read().unwrap();
         let module = modules.get(module_name).ok_or_else(|| {
-            datafusion::error::DataFusionError::Execution(format!("Module '{}' not found", module_name))
+            datafusion::error::DataFusionError::Execution(format!(
+                "Module '{}' not found",
+                module_name
+            ))
         })?;
 
         // NEW: Try enhanced signature detection first (supports strings and mixed types)
@@ -529,14 +543,15 @@ impl WasmUdfManager {
 
         // Validate: all params must be same type, single return value
         if sig.results.len() != 1 {
-            return Err(datafusion::error::DataFusionError::Execution(
-                format!("Function must return exactly 1 value, got {}", sig.results.len())
-            ));
+            return Err(datafusion::error::DataFusionError::Execution(format!(
+                "Function must return exactly 1 value, got {}",
+                sig.results.len()
+            )));
         }
 
         if sig.params.is_empty() {
             return Err(datafusion::error::DataFusionError::Execution(
-                "Function must have at least 1 parameter".to_string()
+                "Function must have at least 1 parameter".to_string(),
             ));
         }
 
@@ -544,7 +559,7 @@ impl WasmUdfManager {
         let first_param_type = sig.params[0];
         if !sig.params.iter().all(|t| *t == first_param_type) {
             return Err(datafusion::error::DataFusionError::Execution(
-                "All parameters must be the same type (homogeneous)".to_string()
+                "All parameters must be the same type (homogeneous)".to_string(),
             ));
         }
 
@@ -571,7 +586,7 @@ impl WasmUdfManager {
                 )
             }
             _ => Err(datafusion::error::DataFusionError::Execution(
-                "Only i64->i64 and f64->f64 functions are supported".to_string()
+                "Only i64->i64 and f64->f64 functions are supported".to_string(),
             )),
         }
     }
@@ -585,12 +600,8 @@ impl WasmUdfManager {
         tracing::info!("Registering WASM UDF: {}", config.name);
 
         // Use the new register_function method which auto-detects arity
-        self.register_function(
-            ctx,
-            &config.wasm_path,
-            &config.function_name,
-            &config.name,
-        ).map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
+        self.register_function(ctx, &config.wasm_path, &config.function_name, &config.name)
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
 
         Ok(())
     }
@@ -610,19 +621,21 @@ impl WasmUdfManager {
 
         let func = move |args: &[ArrayRef]| -> DataFusionResult<ArrayRef> {
             if args.len() != arity {
-                return Err(datafusion::error::DataFusionError::Execution(
-                    format!("Expected {} arguments, got {}", arity, args.len())
-                ));
+                return Err(datafusion::error::DataFusionError::Execution(format!(
+                    "Expected {} arguments, got {}",
+                    arity,
+                    args.len()
+                )));
             }
 
             // Convert all arguments to Int64Array
             let mut arg_arrays = Vec::new();
             for arg in args {
-                let arr = arg.as_any()
-                    .downcast_ref::<Int64Array>()
-                    .ok_or_else(|| datafusion::error::DataFusionError::Execution(
-                        "Argument must be Int64".to_string()
-                    ))?;
+                let arr = arg.as_any().downcast_ref::<Int64Array>().ok_or_else(|| {
+                    datafusion::error::DataFusionError::Execution(
+                        "Argument must be Int64".to_string(),
+                    )
+                })?;
                 arg_arrays.push(arr);
             }
 
@@ -633,8 +646,7 @@ impl WasmUdfManager {
 
             for row_idx in 0..num_rows {
                 // Check for NULLs in any argument
-                let has_null = arg_arrays.iter()
-                    .any(|arr| !arr.is_valid(row_idx));
+                let has_null = arg_arrays.iter().any(|arr| !arr.is_valid(row_idx));
 
                 if has_null {
                     results.push(None);
@@ -642,39 +654,48 @@ impl WasmUdfManager {
                 }
 
                 // Collect values for this row
-                let values: Vec<i64> = arg_arrays.iter()
-                    .map(|arr| arr.value(row_idx))
-                    .collect();
+                let values: Vec<i64> = arg_arrays.iter().map(|arr| arr.value(row_idx)).collect();
 
                 // Call WASM function - need to create new instance each time
                 let modules_guard = modules.read().unwrap();
-                let wasm_module = modules_guard.get(&module_name)
-                    .ok_or_else(|| datafusion::error::DataFusionError::Execution(
-                        format!("Module '{}' not found", module_name)
-                    ))?;
+                let wasm_module = modules_guard.get(&module_name).ok_or_else(|| {
+                    datafusion::error::DataFusionError::Execution(format!(
+                        "Module '{}' not found",
+                        module_name
+                    ))
+                })?;
 
                 // Create a new store and instance for this call
                 let mut store = Store::default();
                 let import_object = Imports::new();
                 let instance = Instance::new(&mut store, &wasm_module.module, &import_object)
-                    .map_err(|e| datafusion::error::DataFusionError::Execution(
-                        format!("Failed to create WASM instance: {}", e)
-                    ))?;
+                    .map_err(|e| {
+                        datafusion::error::DataFusionError::Execution(format!(
+                            "Failed to create WASM instance: {}",
+                            e
+                        ))
+                    })?;
 
-                let func = instance.exports.get_function(&wasm_func_name)
-                    .map_err(|e| datafusion::error::DataFusionError::Execution(
-                        format!("Function '{}' not found: {}", wasm_func_name, e)
-                    ))?;
+                let func = instance
+                    .exports
+                    .get_function(&wasm_func_name)
+                    .map_err(|e| {
+                        datafusion::error::DataFusionError::Execution(format!(
+                            "Function '{}' not found: {}",
+                            wasm_func_name, e
+                        ))
+                    })?;
 
                 // Call with dynamic arity
-                let wasm_values: Vec<wasmer::Value> = values.iter()
-                    .map(|v| wasmer::Value::I64(*v))
-                    .collect();
+                let wasm_values: Vec<wasmer::Value> =
+                    values.iter().map(|v| wasmer::Value::I64(*v)).collect();
 
-                let result = func.call(&mut store, &wasm_values)
-                    .map_err(|e| datafusion::error::DataFusionError::Execution(
-                        format!("WASM function call failed: {}", e)
-                    ))?;
+                let result = func.call(&mut store, &wasm_values).map_err(|e| {
+                    datafusion::error::DataFusionError::Execution(format!(
+                        "WASM function call failed: {}",
+                        e
+                    ))
+                })?;
 
                 let output = result[0].unwrap_i64();
                 results.push(Some(output));
@@ -715,18 +736,20 @@ impl WasmUdfManager {
 
         let func = move |args: &[ArrayRef]| -> DataFusionResult<ArrayRef> {
             if args.len() != arity {
-                return Err(datafusion::error::DataFusionError::Execution(
-                    format!("Expected {} arguments, got {}", arity, args.len())
-                ));
+                return Err(datafusion::error::DataFusionError::Execution(format!(
+                    "Expected {} arguments, got {}",
+                    arity,
+                    args.len()
+                )));
             }
 
             let mut arg_arrays = Vec::new();
             for arg in args {
-                let arr = arg.as_any()
-                    .downcast_ref::<Float64Array>()
-                    .ok_or_else(|| datafusion::error::DataFusionError::Execution(
-                        "Argument must be Float64".to_string()
-                    ))?;
+                let arr = arg.as_any().downcast_ref::<Float64Array>().ok_or_else(|| {
+                    datafusion::error::DataFusionError::Execution(
+                        "Argument must be Float64".to_string(),
+                    )
+                })?;
                 arg_arrays.push(arr);
             }
 
@@ -734,46 +757,54 @@ impl WasmUdfManager {
             let mut results = Vec::with_capacity(num_rows);
 
             for row_idx in 0..num_rows {
-                let has_null = arg_arrays.iter()
-                    .any(|arr| !arr.is_valid(row_idx));
+                let has_null = arg_arrays.iter().any(|arr| !arr.is_valid(row_idx));
 
                 if has_null {
                     results.push(None);
                     continue;
                 }
 
-                let values: Vec<f64> = arg_arrays.iter()
-                    .map(|arr| arr.value(row_idx))
-                    .collect();
+                let values: Vec<f64> = arg_arrays.iter().map(|arr| arr.value(row_idx)).collect();
 
                 // Call WASM function - need to create new instance each time
                 let modules_guard = modules.read().unwrap();
-                let wasm_module = modules_guard.get(&module_name)
-                    .ok_or_else(|| datafusion::error::DataFusionError::Execution(
-                        format!("Module '{}' not found", module_name)
-                    ))?;
+                let wasm_module = modules_guard.get(&module_name).ok_or_else(|| {
+                    datafusion::error::DataFusionError::Execution(format!(
+                        "Module '{}' not found",
+                        module_name
+                    ))
+                })?;
 
                 // Create a new store and instance for this call
                 let mut store = Store::default();
                 let import_object = Imports::new();
                 let instance = Instance::new(&mut store, &wasm_module.module, &import_object)
-                    .map_err(|e| datafusion::error::DataFusionError::Execution(
-                        format!("Failed to create WASM instance: {}", e)
-                    ))?;
+                    .map_err(|e| {
+                        datafusion::error::DataFusionError::Execution(format!(
+                            "Failed to create WASM instance: {}",
+                            e
+                        ))
+                    })?;
 
-                let func = instance.exports.get_function(&wasm_func_name)
-                    .map_err(|e| datafusion::error::DataFusionError::Execution(
-                        format!("Function '{}' not found: {}", wasm_func_name, e)
-                    ))?;
+                let func = instance
+                    .exports
+                    .get_function(&wasm_func_name)
+                    .map_err(|e| {
+                        datafusion::error::DataFusionError::Execution(format!(
+                            "Function '{}' not found: {}",
+                            wasm_func_name, e
+                        ))
+                    })?;
 
-                let wasm_values: Vec<wasmer::Value> = values.iter()
-                    .map(|v| wasmer::Value::F64(*v))
-                    .collect();
+                let wasm_values: Vec<wasmer::Value> =
+                    values.iter().map(|v| wasmer::Value::F64(*v)).collect();
 
-                let result = func.call(&mut store, &wasm_values)
-                    .map_err(|e| datafusion::error::DataFusionError::Execution(
-                        format!("WASM function call failed: {}", e)
-                    ))?;
+                let result = func.call(&mut store, &wasm_values).map_err(|e| {
+                    datafusion::error::DataFusionError::Execution(format!(
+                        "WASM function call failed: {}",
+                        e
+                    ))
+                })?;
 
                 let output = result[0].unwrap_f64();
                 results.push(Some(output));
@@ -813,19 +844,21 @@ impl WasmUdfManager {
 
         let func = move |args: &[ArrayRef]| -> DataFusionResult<ArrayRef> {
             if args.len() != arity {
-                return Err(datafusion::error::DataFusionError::Execution(
-                    format!("Expected {} arguments, got {}", arity, args.len())
-                ));
+                return Err(datafusion::error::DataFusionError::Execution(format!(
+                    "Expected {} arguments, got {}",
+                    arity,
+                    args.len()
+                )));
             }
 
             // Convert all arguments to StringArray
             let mut arg_arrays = Vec::new();
             for arg in args {
-                let arr = arg.as_any()
-                    .downcast_ref::<StringArray>()
-                    .ok_or_else(|| datafusion::error::DataFusionError::Execution(
-                        "Argument must be String/VARCHAR".to_string()
-                    ))?;
+                let arr = arg.as_any().downcast_ref::<StringArray>().ok_or_else(|| {
+                    datafusion::error::DataFusionError::Execution(
+                        "Argument must be String/VARCHAR".to_string(),
+                    )
+                })?;
                 arg_arrays.push(arr);
             }
 
@@ -836,8 +869,7 @@ impl WasmUdfManager {
 
             for row_idx in 0..num_rows {
                 // Check for NULLs in any argument
-                let has_null = arg_arrays.iter()
-                    .any(|arr| !arr.is_valid(row_idx));
+                let has_null = arg_arrays.iter().any(|arr| !arr.is_valid(row_idx));
 
                 if has_null {
                     results.push(None);
@@ -845,24 +877,27 @@ impl WasmUdfManager {
                 }
 
                 // Collect string values for this row
-                let values: Vec<&str> = arg_arrays.iter()
-                    .map(|arr| arr.value(row_idx))
-                    .collect();
+                let values: Vec<&str> = arg_arrays.iter().map(|arr| arr.value(row_idx)).collect();
 
                 // Call WASM function - need to create new instance each time
                 let modules_guard = modules.read().unwrap();
-                let wasm_module = modules_guard.get(&module_name)
-                    .ok_or_else(|| datafusion::error::DataFusionError::Execution(
-                        format!("Module '{}' not found", module_name)
-                    ))?;
+                let wasm_module = modules_guard.get(&module_name).ok_or_else(|| {
+                    datafusion::error::DataFusionError::Execution(format!(
+                        "Module '{}' not found",
+                        module_name
+                    ))
+                })?;
 
                 // Create a new store and instance for this call
                 let mut store = Store::default();
                 let import_object = Imports::new();
                 let instance = Instance::new(&mut store, &wasm_module.module, &import_object)
-                    .map_err(|e| datafusion::error::DataFusionError::Execution(
-                        format!("Failed to create WASM instance: {}", e)
-                    ))?;
+                    .map_err(|e| {
+                        datafusion::error::DataFusionError::Execution(format!(
+                            "Failed to create WASM instance: {}",
+                            e
+                        ))
+                    })?;
 
                 // Allocate and call string function
                 let result_string = match Self::call_string_internal(
@@ -873,9 +908,10 @@ impl WasmUdfManager {
                 ) {
                     Ok(s) => s,
                     Err(e) => {
-                        return Err(datafusion::error::DataFusionError::Execution(
-                            format!("WASM string call failed: {}", e)
-                        ));
+                        return Err(datafusion::error::DataFusionError::Execution(format!(
+                            "WASM string call failed: {}",
+                            e
+                        )));
                     }
                 };
 
@@ -897,7 +933,11 @@ impl WasmUdfManager {
         );
 
         ctx.register_udf(udf);
-        tracing::info!("Registered {}-argument string WASM UDF: {}", arity, udf_name);
+        tracing::info!(
+            "Registered {}-argument string WASM UDF: {}",
+            arity,
+            udf_name
+        );
 
         Ok(())
     }
@@ -962,36 +1002,46 @@ impl WasmUdfManager {
         };
 
         // Determine DataFusion input types
-        let input_types: Vec<DataType> = sig.params.iter().map(|pt| match pt {
-            WasmParamType::I64 => DataType::Int64,
-            WasmParamType::F64 => DataType::Float64,
-            WasmParamType::String => DataType::Utf8,
-        }).collect();
+        let input_types: Vec<DataType> = sig
+            .params
+            .iter()
+            .map(|pt| match pt {
+                WasmParamType::I64 => DataType::Int64,
+                WasmParamType::F64 => DataType::Float64,
+                WasmParamType::String => DataType::Utf8,
+            })
+            .collect();
 
         let num_params = sig.params.len();
 
         let func = make_scalar_function(move |args: &[ArrayRef]| {
             if args.len() != num_params {
-                return Err(datafusion::error::DataFusionError::Execution(
-                    format!("Expected {} arguments, got {}", num_params, args.len())
-                ));
+                return Err(datafusion::error::DataFusionError::Execution(format!(
+                    "Expected {} arguments, got {}",
+                    num_params,
+                    args.len()
+                )));
             }
 
             let num_rows = args[0].len();
             let modules_guard = modules.read().unwrap();
             let wasm_module = modules_guard.get(&module_name).ok_or_else(|| {
-                datafusion::error::DataFusionError::Execution(
-                    format!("Module '{}' not found", module_name)
-                )
+                datafusion::error::DataFusionError::Execution(format!(
+                    "Module '{}' not found",
+                    module_name
+                ))
             })?;
 
             // Create fresh store and instance for this execution
             let mut store = Store::default();
             let import_object = Imports::new();
-            let instance = Instance::new(&mut store, &wasm_module.module, &import_object)
-                .map_err(|e| datafusion::error::DataFusionError::Execution(
-                    format!("Failed to create instance: {}", e)
-                ))?;
+            let instance =
+                Instance::new(&mut store, &wasm_module.module, &import_object).map_err(|e| {
+                    datafusion::error::DataFusionError::Execution(format!(
+                        "Failed to create instance: {}",
+                        e
+                    ))
+                })?;
 
             // Process based on return type
             match sig.return_type {
@@ -1020,33 +1070,51 @@ impl WasmUdfManager {
                         for (arg_idx, param_type) in sig.params.iter().enumerate() {
                             match param_type {
                                 WasmParamType::I64 => {
-                                    let arr = args[arg_idx].as_any().downcast_ref::<Int64Array>()
-                                        .ok_or_else(|| datafusion::error::DataFusionError::Execution(
-                                            format!("Expected Int64Array at position {}", arg_idx)
-                                        ))?;
+                                    let arr = args[arg_idx]
+                                        .as_any()
+                                        .downcast_ref::<Int64Array>()
+                                        .ok_or_else(|| {
+                                        datafusion::error::DataFusionError::Execution(format!(
+                                            "Expected Int64Array at position {}",
+                                            arg_idx
+                                        ))
+                                    })?;
                                     let val = arr.value(row_idx);
                                     wasm_args.push(Value::I64(val));
                                 }
                                 WasmParamType::F64 => {
-                                    let arr = args[arg_idx].as_any().downcast_ref::<Float64Array>()
-                                        .ok_or_else(|| datafusion::error::DataFusionError::Execution(
-                                            format!("Expected Float64Array at position {}", arg_idx)
-                                        ))?;
+                                    let arr = args[arg_idx]
+                                        .as_any()
+                                        .downcast_ref::<Float64Array>()
+                                        .ok_or_else(|| {
+                                            datafusion::error::DataFusionError::Execution(format!(
+                                                "Expected Float64Array at position {}",
+                                                arg_idx
+                                            ))
+                                        })?;
                                     let val = arr.value(row_idx);
                                     wasm_args.push(Value::F64(val));
                                 }
                                 WasmParamType::String => {
-                                    let arr = args[arg_idx].as_any().downcast_ref::<StringArray>()
-                                        .ok_or_else(|| datafusion::error::DataFusionError::Execution(
-                                            format!("Expected StringArray at position {}", arg_idx)
-                                        ))?;
+                                    let arr = args[arg_idx]
+                                        .as_any()
+                                        .downcast_ref::<StringArray>()
+                                        .ok_or_else(|| {
+                                            datafusion::error::DataFusionError::Execution(format!(
+                                                "Expected StringArray at position {}",
+                                                arg_idx
+                                            ))
+                                        })?;
                                     let s = arr.value(row_idx);
 
                                     // Allocate string in WASM memory
-                                    let (ptr, len) = Self::allocate_wasm_string(&mut store, &instance, s)
-                                        .map_err(|e| datafusion::error::DataFusionError::Execution(
-                                            format!("Failed to allocate string: {}", e)
-                                        ))?;
+                                    let (ptr, len) =
+                                        Self::allocate_wasm_string(&mut store, &instance, s)
+                                            .map_err(|e| {
+                                                datafusion::error::DataFusionError::Execution(
+                                                    format!("Failed to allocate string: {}", e),
+                                                )
+                                            })?;
                                     allocated_ptrs.push((ptr, len));
                                     wasm_args.push(Value::I32(ptr));
                                     wasm_args.push(Value::I32(len));
@@ -1055,38 +1123,51 @@ impl WasmUdfManager {
                         }
 
                         // Call WASM function
-                        let func = instance.exports.get_function(&wasm_func_name)
-                            .map_err(|e| datafusion::error::DataFusionError::Execution(
-                                format!("Function not found: {}", e)
-                            ))?;
+                        let func = instance
+                            .exports
+                            .get_function(&wasm_func_name)
+                            .map_err(|e| {
+                                datafusion::error::DataFusionError::Execution(format!(
+                                    "Function not found: {}",
+                                    e
+                                ))
+                            })?;
 
-                        let result = func.call(&mut store, &wasm_args)
-                            .map_err(|e| datafusion::error::DataFusionError::Execution(
-                                format!("WASM execution failed: {}", e)
-                            ))?;
+                        let result = func.call(&mut store, &wasm_args).map_err(|e| {
+                            datafusion::error::DataFusionError::Execution(format!(
+                                "WASM execution failed: {}",
+                                e
+                            ))
+                        })?;
 
                         // Extract result (should be (i32, i32) for string)
                         let result_ptr = result[0].i32().ok_or_else(|| {
                             datafusion::error::DataFusionError::Execution(
-                                "Expected i32 result pointer".to_string()
+                                "Expected i32 result pointer".to_string(),
                             )
                         })?;
                         let result_len = result[1].i32().ok_or_else(|| {
                             datafusion::error::DataFusionError::Execution(
-                                "Expected i32 result length".to_string()
+                                "Expected i32 result length".to_string(),
                             )
                         })?;
 
-                        let result_string = Self::read_wasm_string(&store, &instance, result_ptr, result_len)
-                            .map_err(|e| datafusion::error::DataFusionError::Execution(
-                                format!("Failed to read result string: {}", e)
-                            ))?;
+                        let result_string =
+                            Self::read_wasm_string(&store, &instance, result_ptr, result_len)
+                                .map_err(|e| {
+                                    datafusion::error::DataFusionError::Execution(format!(
+                                        "Failed to read result string: {}",
+                                        e
+                                    ))
+                                })?;
 
                         // Cleanup
                         for (ptr, len) in &allocated_ptrs {
                             let _ = Self::deallocate_wasm_string(&mut store, &instance, *ptr, *len);
                         }
-                        let _ = Self::deallocate_wasm_string(&mut store, &instance, result_ptr, result_len);
+                        let _ = Self::deallocate_wasm_string(
+                            &mut store, &instance, result_ptr, result_len,
+                        );
 
                         results.push(Some(result_string));
                     }
@@ -1117,29 +1198,47 @@ impl WasmUdfManager {
                         for (arg_idx, param_type) in sig.params.iter().enumerate() {
                             match param_type {
                                 WasmParamType::I64 => {
-                                    let arr = args[arg_idx].as_any().downcast_ref::<Int64Array>()
-                                        .ok_or_else(|| datafusion::error::DataFusionError::Execution(
-                                            format!("Expected Int64Array at position {}", arg_idx)
-                                        ))?;
+                                    let arr = args[arg_idx]
+                                        .as_any()
+                                        .downcast_ref::<Int64Array>()
+                                        .ok_or_else(|| {
+                                        datafusion::error::DataFusionError::Execution(format!(
+                                            "Expected Int64Array at position {}",
+                                            arg_idx
+                                        ))
+                                    })?;
                                     wasm_args.push(Value::I64(arr.value(row_idx)));
                                 }
                                 WasmParamType::F64 => {
-                                    let arr = args[arg_idx].as_any().downcast_ref::<Float64Array>()
-                                        .ok_or_else(|| datafusion::error::DataFusionError::Execution(
-                                            format!("Expected Float64Array at position {}", arg_idx)
-                                        ))?;
+                                    let arr = args[arg_idx]
+                                        .as_any()
+                                        .downcast_ref::<Float64Array>()
+                                        .ok_or_else(|| {
+                                            datafusion::error::DataFusionError::Execution(format!(
+                                                "Expected Float64Array at position {}",
+                                                arg_idx
+                                            ))
+                                        })?;
                                     wasm_args.push(Value::F64(arr.value(row_idx)));
                                 }
                                 WasmParamType::String => {
-                                    let arr = args[arg_idx].as_any().downcast_ref::<StringArray>()
-                                        .ok_or_else(|| datafusion::error::DataFusionError::Execution(
-                                            format!("Expected StringArray at position {}", arg_idx)
-                                        ))?;
+                                    let arr = args[arg_idx]
+                                        .as_any()
+                                        .downcast_ref::<StringArray>()
+                                        .ok_or_else(|| {
+                                            datafusion::error::DataFusionError::Execution(format!(
+                                                "Expected StringArray at position {}",
+                                                arg_idx
+                                            ))
+                                        })?;
                                     let s = arr.value(row_idx);
-                                    let (ptr, len) = Self::allocate_wasm_string(&mut store, &instance, s)
-                                        .map_err(|e| datafusion::error::DataFusionError::Execution(
-                                            format!("Failed to allocate string: {}", e)
-                                        ))?;
+                                    let (ptr, len) =
+                                        Self::allocate_wasm_string(&mut store, &instance, s)
+                                            .map_err(|e| {
+                                                datafusion::error::DataFusionError::Execution(
+                                                    format!("Failed to allocate string: {}", e),
+                                                )
+                                            })?;
                                     allocated_ptrs.push((ptr, len));
                                     wasm_args.push(Value::I32(ptr));
                                     wasm_args.push(Value::I32(len));
@@ -1147,19 +1246,26 @@ impl WasmUdfManager {
                             }
                         }
 
-                        let func = instance.exports.get_function(&wasm_func_name)
-                            .map_err(|e| datafusion::error::DataFusionError::Execution(
-                                format!("Function not found: {}", e)
-                            ))?;
+                        let func = instance
+                            .exports
+                            .get_function(&wasm_func_name)
+                            .map_err(|e| {
+                                datafusion::error::DataFusionError::Execution(format!(
+                                    "Function not found: {}",
+                                    e
+                                ))
+                            })?;
 
-                        let result = func.call(&mut store, &wasm_args)
-                            .map_err(|e| datafusion::error::DataFusionError::Execution(
-                                format!("WASM execution failed: {}", e)
-                            ))?;
+                        let result = func.call(&mut store, &wasm_args).map_err(|e| {
+                            datafusion::error::DataFusionError::Execution(format!(
+                                "WASM execution failed: {}",
+                                e
+                            ))
+                        })?;
 
                         let result_val = result[0].i64().ok_or_else(|| {
                             datafusion::error::DataFusionError::Execution(
-                                "Expected i64 result".to_string()
+                                "Expected i64 result".to_string(),
                             )
                         })?;
 
@@ -1196,29 +1302,47 @@ impl WasmUdfManager {
                         for (arg_idx, param_type) in sig.params.iter().enumerate() {
                             match param_type {
                                 WasmParamType::I64 => {
-                                    let arr = args[arg_idx].as_any().downcast_ref::<Int64Array>()
-                                        .ok_or_else(|| datafusion::error::DataFusionError::Execution(
-                                            format!("Expected Int64Array at position {}", arg_idx)
-                                        ))?;
+                                    let arr = args[arg_idx]
+                                        .as_any()
+                                        .downcast_ref::<Int64Array>()
+                                        .ok_or_else(|| {
+                                        datafusion::error::DataFusionError::Execution(format!(
+                                            "Expected Int64Array at position {}",
+                                            arg_idx
+                                        ))
+                                    })?;
                                     wasm_args.push(Value::I64(arr.value(row_idx)));
                                 }
                                 WasmParamType::F64 => {
-                                    let arr = args[arg_idx].as_any().downcast_ref::<Float64Array>()
-                                        .ok_or_else(|| datafusion::error::DataFusionError::Execution(
-                                            format!("Expected Float64Array at position {}", arg_idx)
-                                        ))?;
+                                    let arr = args[arg_idx]
+                                        .as_any()
+                                        .downcast_ref::<Float64Array>()
+                                        .ok_or_else(|| {
+                                            datafusion::error::DataFusionError::Execution(format!(
+                                                "Expected Float64Array at position {}",
+                                                arg_idx
+                                            ))
+                                        })?;
                                     wasm_args.push(Value::F64(arr.value(row_idx)));
                                 }
                                 WasmParamType::String => {
-                                    let arr = args[arg_idx].as_any().downcast_ref::<StringArray>()
-                                        .ok_or_else(|| datafusion::error::DataFusionError::Execution(
-                                            format!("Expected StringArray at position {}", arg_idx)
-                                        ))?;
+                                    let arr = args[arg_idx]
+                                        .as_any()
+                                        .downcast_ref::<StringArray>()
+                                        .ok_or_else(|| {
+                                            datafusion::error::DataFusionError::Execution(format!(
+                                                "Expected StringArray at position {}",
+                                                arg_idx
+                                            ))
+                                        })?;
                                     let s = arr.value(row_idx);
-                                    let (ptr, len) = Self::allocate_wasm_string(&mut store, &instance, s)
-                                        .map_err(|e| datafusion::error::DataFusionError::Execution(
-                                            format!("Failed to allocate string: {}", e)
-                                        ))?;
+                                    let (ptr, len) =
+                                        Self::allocate_wasm_string(&mut store, &instance, s)
+                                            .map_err(|e| {
+                                                datafusion::error::DataFusionError::Execution(
+                                                    format!("Failed to allocate string: {}", e),
+                                                )
+                                            })?;
                                     allocated_ptrs.push((ptr, len));
                                     wasm_args.push(Value::I32(ptr));
                                     wasm_args.push(Value::I32(len));
@@ -1226,19 +1350,26 @@ impl WasmUdfManager {
                             }
                         }
 
-                        let func = instance.exports.get_function(&wasm_func_name)
-                            .map_err(|e| datafusion::error::DataFusionError::Execution(
-                                format!("Function not found: {}", e)
-                            ))?;
+                        let func = instance
+                            .exports
+                            .get_function(&wasm_func_name)
+                            .map_err(|e| {
+                                datafusion::error::DataFusionError::Execution(format!(
+                                    "Function not found: {}",
+                                    e
+                                ))
+                            })?;
 
-                        let result = func.call(&mut store, &wasm_args)
-                            .map_err(|e| datafusion::error::DataFusionError::Execution(
-                                format!("WASM execution failed: {}", e)
-                            ))?;
+                        let result = func.call(&mut store, &wasm_args).map_err(|e| {
+                            datafusion::error::DataFusionError::Execution(format!(
+                                "WASM execution failed: {}",
+                                e
+                            ))
+                        })?;
 
                         let result_val = result[0].f64().ok_or_else(|| {
                             datafusion::error::DataFusionError::Execution(
-                                "Expected f64 result".to_string()
+                                "Expected f64 result".to_string(),
                             )
                         })?;
 
@@ -1273,7 +1404,6 @@ impl WasmUdfManager {
 
         Ok(())
     }
-
 }
 
 /// Global WASM UDF manager instance
@@ -1314,9 +1444,7 @@ pub fn load_and_register_wasm_udf(
     let manager_lock = get_wasm_manager();
     let mut manager_opt = manager_lock.write().unwrap();
 
-    let manager = manager_opt
-        .as_mut()
-        .ok_or("WASM manager not initialized")?;
+    let manager = manager_opt.as_mut().ok_or("WASM manager not initialized")?;
 
     // Load module if not already loaded
     if !manager.has_module(&config.wasm_path) {
@@ -1396,14 +1524,19 @@ mod tests {
         let ctx = SessionContext::new();
 
         // This should auto-detect 2 arguments and register appropriately
-        manager.register_function(&ctx, "math", "add", "add_numbers")
+        manager
+            .register_function(&ctx, "math", "add", "add_numbers")
             .expect("Failed to register");
 
         // Verify the UDF is registered
-        let df = ctx.sql("SELECT add_numbers(5, 10) AS result").await.unwrap();
+        let df = ctx
+            .sql("SELECT add_numbers(5, 10) AS result")
+            .await
+            .unwrap();
         let batches = df.collect().await.unwrap();
 
-        let result = batches[0].column(0)
+        let result = batches[0]
+            .column(0)
             .as_any()
             .downcast_ref::<arrow::array::Int64Array>()
             .unwrap();

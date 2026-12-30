@@ -1,127 +1,139 @@
+use crate::api::auto::schema::TableSchema;
+use crate::docs::{
+    ApiInfo, BodyDoc, DocGenerator, EndpointDoc, ParameterDoc, ParameterLocation, PropertyDoc,
+    ResponseDoc, SchemaDoc,
+};
 use axum::{
     response::{Html, IntoResponse},
-    Json,
+    Extension, Json,
 };
 use serde_json::Value;
-use crate::docs::{
-    DocGenerator, ApiInfo, EndpointDoc, ParameterDoc, ParameterLocation, 
-    ResponseDoc, BodyDoc, SchemaDoc, PropertyDoc
-};
+use std::sync::Arc;
 
-/// Serves the OpenAPI 3.0 JSON spec
-pub async fn openapi_json() -> Json<Value> {
-    let mut gen = DocGenerator::new(ApiInfo {
-        title: "MiracleDb API".to_string(),
-        version: "0.1.0".to_string(),
-        description: "The Ultimate Database API - SQL, Vector, Graph, Streams. Use 'Authorize' button to add Bearer token.".to_string(),
-        contact: Some("support@miracledb.com".to_string()),
-        license: Some("Commercial".to_string()),
-    });
+fn json_body(schema: SchemaDoc, example: Option<Value>) -> BodyDoc {
+    BodyDoc {
+        content_type: "application/json".to_string(),
+        schema,
+        example,
+    }
+}
 
-    // --- Add Endpoints ---
+fn prop(
+    name: &str,
+    property_type: &str,
+    description: &str,
+    nullable: bool,
+    example: Option<Value>,
+) -> PropertyDoc {
+    PropertyDoc {
+        name: name.to_string(),
+        property_type: property_type.to_string(),
+        description: description.to_string(),
+        nullable,
+        example,
+    }
+}
 
-    // 1. Health Check
+fn path_param(name: &str, param_type: &str, description: &str) -> ParameterDoc {
+    ParameterDoc {
+        name: name.to_string(),
+        location: ParameterLocation::Path,
+        description: description.to_string(),
+        required: true,
+        param_type: param_type.to_string(),
+        default: None,
+        example: None,
+    }
+}
+
+fn query_param(
+    name: &str,
+    param_type: &str,
+    description: &str,
+    required: bool,
+    default: Option<&str>,
+) -> ParameterDoc {
+    ParameterDoc {
+        name: name.to_string(),
+        location: ParameterLocation::Query,
+        description: description.to_string(),
+        required,
+        param_type: param_type.to_string(),
+        default: default.map(str::to_string),
+        example: None,
+    }
+}
+
+fn map_column_openapi_type(data_type: &str) -> &'static str {
+    let lower = data_type.to_ascii_lowercase();
+    if lower.starts_with("int")
+        || lower.starts_with("uint")
+        || matches!(lower.as_str(), "integer" | "bigint" | "smallint")
+    {
+        "integer"
+    } else if lower.starts_with("float")
+        || lower.starts_with("decimal")
+        || matches!(lower.as_str(), "numeric" | "double" | "real")
+    {
+        "number"
+    } else if lower.starts_with("bool") {
+        "boolean"
+    } else if lower.starts_with("list")
+        || lower.starts_with("fixedsizelist")
+        || lower == "array"
+    {
+        "array"
+    } else if matches!(lower.as_str(), "json" | "jsonb" | "struct") {
+        "object"
+    } else {
+        "string"
+    }
+}
+
+fn table_row_schema_doc(table_schema: &TableSchema) -> SchemaDoc {
+    let properties = table_schema
+        .columns
+        .iter()
+        .map(|col| {
+            prop(
+                &col.name,
+                map_column_openapi_type(&col.data_type),
+                &format!("Column: {}", col.name),
+                col.nullable,
+                None,
+            )
+        })
+        .collect();
+    let required = table_schema
+        .columns
+        .iter()
+        .filter(|col| !col.nullable)
+        .map(|col| col.name.clone())
+        .collect();
+    SchemaDoc {
+        schema_type: "object".to_string(),
+        properties,
+        required,
+    }
+}
+
+fn add_system_endpoints(gen: &mut DocGenerator) {
     gen.add_endpoint(EndpointDoc {
         path: "/health".to_string(),
         method: "GET".to_string(),
         summary: "Health Check".to_string(),
-        description: "Returns 200 OK if the server is running accessible.".to_string(),
+        description: "Returns 200 OK if the server is running and accessible.".to_string(),
         parameters: vec![],
         request_body: None,
-        responses: vec![
-            ResponseDoc {
-                status_code: 200,
-                description: "Server is healthy".to_string(),
-                body: None,
-            }
-        ],
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Server is healthy".to_string(),
+            body: None,
+        }],
         tags: vec!["System".to_string()],
         deprecated: false,
     });
 
-    // 2. SQL Query
-    gen.add_endpoint(EndpointDoc {
-        path: "/api/v1/sql".to_string(),
-        method: "POST".to_string(),
-        summary: "Execute SQL".to_string(),
-        description: "Execute a SQL query against the MiracleEngine.".to_string(),
-        parameters: vec![],
-        request_body: Some(BodyDoc {
-            content_type: "application/json".to_string(),
-            schema: SchemaDoc {
-                schema_type: "object".to_string(),
-                properties: vec![
-                    PropertyDoc {
-                        name: "query".to_string(),
-                        property_type: "string".to_string(),
-                        description: "SQL query string".to_string(),
-                        nullable: false,
-                        example: Some(serde_json::json!("SELECT * FROM users")),
-                    }
-                ],
-                required: vec!["query".to_string()],
-            },
-            example: None,
-        }),
-        responses: vec![
-            ResponseDoc {
-                status_code: 200,
-                description: "Query executed successfully".to_string(),
-                body: Some(BodyDoc {
-                    content_type: "application/json".to_string(),
-                    schema: SchemaDoc {
-                        schema_type: "object".to_string(),
-                        properties: vec![
-                            PropertyDoc { name: "status".to_string(), property_type: "string".to_string(), description: "success or error".to_string(), nullable: false, example: None },
-                            PropertyDoc { name: "data".to_string(), property_type: "array".to_string(), description: "Result rows".to_string(), nullable: true, example: None },
-                            PropertyDoc { name: "error".to_string(), property_type: "string".to_string(), description: "Error message".to_string(), nullable: true, example: None },
-                        ],
-                        required: vec!["status".to_string()],
-                    },
-                    example: None,
-                }),
-            }
-        ],
-        tags: vec!["Query".to_string()],
-        deprecated: false,
-    });
-
-    // 3. RLM Agent
-    gen.add_endpoint(EndpointDoc {
-        path: "/api/v1/agent/run".to_string(),
-        method: "POST".to_string(),
-        summary: "Run RLM Agent".to_string(),
-        description: "Submit a goal to the Recursive Language Model agent.".to_string(),
-        parameters: vec![],
-        request_body: Some(BodyDoc {
-            content_type: "application/json".to_string(),
-            schema: SchemaDoc {
-                schema_type: "object".to_string(),
-                properties: vec![
-                    PropertyDoc {
-                        name: "goal".to_string(),
-                        property_type: "string".to_string(),
-                        description: "Natural language goal description".to_string(),
-                        nullable: false,
-                        example: Some(serde_json::json!("Analyze active users in the last 24h")),
-                    }
-                ],
-                required: vec!["goal".to_string()],
-            },
-            example: None,
-        }),
-        responses: vec![
-            ResponseDoc {
-                status_code: 200,
-                description: "Agent finished execution".to_string(),
-                body: None,
-            }
-        ],
-        tags: vec!["AI Agent".to_string()],
-        deprecated: false,
-    });
-
-    // 4. Metrics
     gen.add_endpoint(EndpointDoc {
         path: "/metrics".to_string(),
         method: "GET".to_string(),
@@ -129,23 +141,824 @@ pub async fn openapi_json() -> Json<Value> {
         description: "Exposes system metrics for Prometheus scraping.".to_string(),
         parameters: vec![],
         request_body: None,
-        responses: vec![
-            ResponseDoc {
-                status_code: 200,
-                description: "Metrics text".to_string(),
-                body: None,
-            }
-        ],
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Prometheus metrics exposition text".to_string(),
+            body: None,
+        }],
         tags: vec!["System".to_string()],
         deprecated: false,
     });
 
-    Json(gen.to_openapi())
+    gen.add_endpoint(EndpointDoc {
+        path: "/api/docs/openapi.json".to_string(),
+        method: "GET".to_string(),
+        summary: "OpenAPI Specification".to_string(),
+        description: "Returns the live OpenAPI 3.0 specification including introspected Auto-API table schemas.".to_string(),
+        parameters: vec![],
+        request_body: None,
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "OpenAPI 3.0 JSON document".to_string(),
+            body: Some(json_body(
+                SchemaDoc {
+                    schema_type: "object".to_string(),
+                    properties: vec![
+                        prop("openapi", "string", "OpenAPI version", false, Some(serde_json::json!("3.0.0"))),
+                        prop("info", "object", "API metadata", false, None),
+                        prop("paths", "object", "Registered API paths", false, None),
+                        prop("components", "object", "Reusable schemas and security schemes", false, None),
+                    ],
+                    required: vec!["openapi".to_string(), "info".to_string(), "paths".to_string()],
+                },
+                None,
+            )),
+        }],
+        tags: vec!["System".to_string()],
+        deprecated: false,
+    });
+}
+
+fn add_query_and_signal_endpoints(gen: &mut DocGenerator) {
+    gen.add_endpoint(EndpointDoc {
+        path: "/api/v1/sql".to_string(),
+        method: "POST".to_string(),
+        summary: "Execute SQL".to_string(),
+        description: "Execute a SQL query against the MiracleEngine.".to_string(),
+        parameters: vec![],
+        request_body: Some(json_body(
+            SchemaDoc {
+                schema_type: "object".to_string(),
+                properties: vec![prop(
+                    "query",
+                    "string",
+                    "SQL query string",
+                    false,
+                    Some(serde_json::json!("SELECT * FROM users")),
+                )],
+                required: vec!["query".to_string()],
+            },
+            None,
+        )),
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Query executed successfully".to_string(),
+            body: Some(json_body(
+                SchemaDoc {
+                    schema_type: "object".to_string(),
+                    properties: vec![
+                        prop("status", "string", "success or error", false, None),
+                        prop("data", "array", "Result rows", true, None),
+                        prop("error", "string", "Error message", true, None),
+                    ],
+                    required: vec!["status".to_string()],
+                },
+                None,
+            )),
+        }],
+        tags: vec!["Query".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/api/v1/metadata".to_string(),
+        method: "GET".to_string(),
+        summary: "Database Metadata".to_string(),
+        description: "Returns registered table names and column names for CLI/IDE discovery.".to_string(),
+        parameters: vec![],
+        request_body: None,
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Database metadata".to_string(),
+            body: Some(json_body(
+                SchemaDoc {
+                    schema_type: "object".to_string(),
+                    properties: vec![
+                        prop("tables", "array", "Registered table names", false, None),
+                        prop("columns", "array", "Discovered column names", false, None),
+                    ],
+                    required: vec!["tables".to_string(), "columns".to_string()],
+                },
+                None,
+            )),
+        }],
+        tags: vec!["Query".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/api/v1/logs/ingest".to_string(),
+        method: "POST".to_string(),
+        summary: "Ingest Log Causal Signal".to_string(),
+        description: "Ingests a structured log entry and optionally runs anomaly detection that signals Nucleus attention.".to_string(),
+        parameters: vec![],
+        request_body: Some(json_body(
+            SchemaDoc {
+                schema_type: "object".to_string(),
+                properties: vec![
+                    prop("entry", "object", "Structured log entry payload", false, None),
+                    prop(
+                        "detect_anomalies",
+                        "boolean",
+                        "Whether to run anomaly detection and signal Nucleus",
+                        false,
+                        Some(serde_json::json!(true)),
+                    ),
+                    prop(
+                        "window_size",
+                        "integer",
+                        "Rolling window size for anomaly detection",
+                        false,
+                        Some(serde_json::json!(50)),
+                    ),
+                ],
+                required: vec!["entry".to_string()],
+            },
+            None,
+        )),
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Log entry ingested".to_string(),
+            body: Some(json_body(
+                SchemaDoc {
+                    schema_type: "object".to_string(),
+                    properties: vec![
+                        prop("status", "string", "Ingestion status", false, Some(serde_json::json!("ingested"))),
+                        prop("anomalies_detected", "integer", "Number of anomalies signaled", false, Some(serde_json::json!(0))),
+                    ],
+                    required: vec!["status".to_string(), "anomalies_detected".to_string()],
+                },
+                None,
+            )),
+        }],
+        tags: vec!["Causal Signals".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/api/v1/quality/check".to_string(),
+        method: "POST".to_string(),
+        summary: "Run Data Quality Check".to_string(),
+        description: "Evaluates column completeness and outliers and signals Nucleus attention when thresholds are breached.".to_string(),
+        parameters: vec![],
+        request_body: Some(json_body(
+            SchemaDoc {
+                schema_type: "object".to_string(),
+                properties: vec![
+                    prop("table", "string", "Target table name", false, Some(serde_json::json!("orders"))),
+                    prop("column", "string", "Target column name", false, Some(serde_json::json!("amount"))),
+                    prop("values", "array", "Stringified column values to evaluate", false, None),
+                    prop("numeric_values", "array", "Optional numeric values for outlier analysis", true, None),
+                    prop(
+                        "min_completeness",
+                        "number",
+                        "Minimum completeness ratio threshold (0.0 - 1.0)",
+                        false,
+                        Some(serde_json::json!(0.95)),
+                    ),
+                ],
+                required: vec!["table".to_string(), "column".to_string(), "values".to_string()],
+            },
+            None,
+        )),
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Quality report returned".to_string(),
+            body: Some(json_body(
+                SchemaDoc {
+                    schema_type: "object".to_string(),
+                    properties: vec![
+                        prop("table", "string", "Evaluated table name", false, None),
+                        prop("column", "string", "Evaluated column name", false, None),
+                        prop("passed", "boolean", "Whether all quality checks passed", false, None),
+                    ],
+                    required: vec![],
+                },
+                None,
+            )),
+        }],
+        tags: vec!["Causal Signals".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/api/v1/agent/run".to_string(),
+        method: "POST".to_string(),
+        summary: "Run RLM Agent".to_string(),
+        description: "Submit a goal to the Recursive Language Model agent.".to_string(),
+        parameters: vec![],
+        request_body: Some(json_body(
+            SchemaDoc {
+                schema_type: "object".to_string(),
+                properties: vec![prop(
+                    "goal",
+                    "string",
+                    "Natural language goal description",
+                    false,
+                    Some(serde_json::json!("Analyze active users in the last 24h")),
+                )],
+                required: vec!["goal".to_string()],
+            },
+            None,
+        )),
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Agent finished execution".to_string(),
+            body: Some(json_body(
+                SchemaDoc {
+                    schema_type: "object".to_string(),
+                    properties: vec![
+                        prop("status", "string", "Execution status", false, Some(serde_json::json!("success"))),
+                        prop("result", "string", "Agent output", false, None),
+                    ],
+                    required: vec!["status".to_string(), "result".to_string()],
+                },
+                None,
+            )),
+        }],
+        tags: vec!["AI Agent".to_string()],
+        deprecated: false,
+    });
+}
+
+fn add_why_endpoints(gen: &mut DocGenerator) {
+    gen.add_endpoint(EndpointDoc {
+        path: "/api/why/attention".to_string(),
+        method: "GET".to_string(),
+        summary: "List Attention Cards (Why First)".to_string(),
+        description: "Returns high-urgency entities ordered by spin descending following Why -> Which -> What -> When -> Where.".to_string(),
+        parameters: vec![query_param(
+            "min_spin",
+            "number",
+            "Minimum absolute spin threshold to include",
+            false,
+            Some("0.0"),
+        )],
+        request_body: None,
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Ordered list of attention cards".to_string(),
+            body: Some(json_body(
+                SchemaDoc {
+                    schema_type: "object".to_string(),
+                    properties: vec![
+                        prop("min_spin", "number", "Applied minimum spin threshold", false, Some(serde_json::json!(0.5))),
+                        prop("items", "array", "Attention cards ordered by |spin| descending", false, None),
+                    ],
+                    required: vec!["min_spin".to_string(), "items".to_string()],
+                },
+                None,
+            )),
+        }],
+        tags: vec!["Why".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/api/why/entity/{id}".to_string(),
+        method: "GET".to_string(),
+        summary: "Walk Single Entity (Why -> How)".to_string(),
+        description: "Returns the full Why -> Which -> What -> When -> Where -> How walk card for an entity id (Nucleus atoms use nucleus:{atom_id}).".to_string(),
+        parameters: vec![path_param(
+            "id",
+            "string",
+            "Store-qualified entity identifier (e.g. nucleus:alert-1)",
+        )],
+        request_body: None,
+        responses: vec![
+            ResponseDoc {
+                status_code: 200,
+                description: "Entity walk card".to_string(),
+                body: Some(json_body(
+                    SchemaDoc {
+                        schema_type: "object".to_string(),
+                        properties: vec![
+                            prop("why", "object", "Cause and spin urgency", false, None),
+                            prop("which", "object", "Stable entity identifier", false, None),
+                            prop("what", "object", "Ontology type, label, and payload", false, None),
+                            prop("when", "object", "Last change timestamp (unix seconds)", false, None),
+                            prop("where", "object", "Source-of-truth store provenance", false, None),
+                            prop("how", "array", "Outgoing edges and follow-up links", false, None),
+                        ],
+                        required: vec![
+                            "why".to_string(),
+                            "which".to_string(),
+                            "what".to_string(),
+                            "when".to_string(),
+                            "where".to_string(),
+                            "how".to_string(),
+                        ],
+                    },
+                    None,
+                )),
+            },
+            ResponseDoc {
+                status_code: 404,
+                description: "Entity not found".to_string(),
+                body: None,
+            },
+        ],
+        tags: vec!["Why".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/api/why/which".to_string(),
+        method: "POST".to_string(),
+        summary: "Similarity Which Picker (hash-384)".to_string(),
+        description: "Finds the top-k matching knowledge graph entities for a natural language query using hash-384 embeddings.".to_string(),
+        parameters: vec![],
+        request_body: Some(json_body(
+            SchemaDoc {
+                schema_type: "object".to_string(),
+                properties: vec![
+                    prop(
+                        "text",
+                        "string",
+                        "Query text to embed and match",
+                        false,
+                        Some(serde_json::json!("payment fraud spike")),
+                    ),
+                    prop(
+                        "k",
+                        "integer",
+                        "Maximum number of similarity hits to return",
+                        false,
+                        Some(serde_json::json!(5)),
+                    ),
+                ],
+                required: vec!["text".to_string()],
+            },
+            None,
+        )),
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Similarity hits".to_string(),
+            body: Some(json_body(
+                SchemaDoc {
+                    schema_type: "object".to_string(),
+                    properties: vec![
+                        prop("query", "string", "Original query text", false, None),
+                        prop("k", "integer", "Requested hit limit", false, None),
+                        prop("hits", "array", "Ranked entity similarity hits", false, None),
+                    ],
+                    required: vec!["query".to_string(), "k".to_string(), "hits".to_string()],
+                },
+                None,
+            )),
+        }],
+        tags: vec!["Why".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/api/why/ontology".to_string(),
+        method: "GET".to_string(),
+        summary: "Inspect Automatic Ontology".to_string(),
+        description: "Returns the automatically inferred entity types, relation types, and live knowledge graph stats.".to_string(),
+        parameters: vec![],
+        request_body: None,
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Inferred ontology and graph statistics".to_string(),
+            body: Some(json_body(
+                SchemaDoc {
+                    schema_type: "object".to_string(),
+                    properties: vec![
+                        prop("ontology", "object", "Inferred entity types and relations", false, None),
+                        prop("stats", "object", "Knowledge graph counts and source breakdown", true, None),
+                    ],
+                    required: vec!["ontology".to_string()],
+                },
+                None,
+            )),
+        }],
+        tags: vec!["Why".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/api/why/rebuild".to_string(),
+        method: "POST".to_string(),
+        summary: "Rebuild Knowledge Graph".to_string(),
+        description: "Triggers a live projection rebuild of the derived knowledge graph from SQL, Tantivy, Nucleus, and petgraph sources.".to_string(),
+        parameters: vec![],
+        request_body: None,
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Rebuild completed with statistics".to_string(),
+            body: Some(json_body(
+                SchemaDoc {
+                    schema_type: "object".to_string(),
+                    properties: vec![
+                        prop("status", "string", "Rebuild status", false, Some(serde_json::json!("rebuilt"))),
+                        prop("stats", "object", "Entity and edge rebuild statistics", false, None),
+                    ],
+                    required: vec!["status".to_string()],
+                },
+                None,
+            )),
+        }],
+        tags: vec!["Why".to_string()],
+        deprecated: false,
+    });
+}
+
+fn add_nucleus_endpoints(gen: &mut DocGenerator) {
+    gen.add_endpoint(EndpointDoc {
+        path: "/nucleus/atoms".to_string(),
+        method: "GET".to_string(),
+        summary: "List Nucleus Atoms".to_string(),
+        description: "Lists reactive in-memory atoms in the Nucleus working set.".to_string(),
+        parameters: vec![
+            query_param("limit", "integer", "Maximum number of atoms to return", false, None),
+            query_param("offset", "integer", "Pagination offset", false, None),
+        ],
+        request_body: None,
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "List of atoms".to_string(),
+            body: Some(json_body(
+                SchemaDoc {
+                    schema_type: "array".to_string(),
+                    properties: vec![],
+                    required: vec![],
+                },
+                None,
+            )),
+        }],
+        tags: vec!["Nucleus".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/nucleus/atoms".to_string(),
+        method: "POST".to_string(),
+        summary: "Create Nucleus Atom".to_string(),
+        description: "Creates a new reactive atom with optional spin, electron links, and causal provenance.".to_string(),
+        parameters: vec![],
+        request_body: Some(json_body(
+            SchemaDoc {
+                schema_type: "object".to_string(),
+                properties: vec![
+                    prop("id", "string", "Raw atom identifier", false, Some(serde_json::json!("alert-1"))),
+                    prop("nucleus", "object", "JSON payload stored in the atom", false, None),
+                    prop("spin", "number", "Initial urgency spin (-1.0 to 1.0)", true, Some(serde_json::json!(0.85))),
+                    prop("electrons", "array", "Linked atom ids", true, None),
+                    prop("cause", "object", "Optional Cause provenance ({source, source_id, reason, at})", true, None),
+                ],
+                required: vec!["id".to_string(), "nucleus".to_string()],
+            },
+            None,
+        )),
+        responses: vec![ResponseDoc {
+            status_code: 201,
+            description: "Atom created".to_string(),
+            body: None,
+        }],
+        tags: vec!["Nucleus".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/nucleus/atoms/{id}".to_string(),
+        method: "GET".to_string(),
+        summary: "Get Nucleus Atom".to_string(),
+        description: "Retrieves a single atom by its raw Nucleus id.".to_string(),
+        parameters: vec![path_param("id", "string", "Raw atom identifier")],
+        request_body: None,
+        responses: vec![
+            ResponseDoc {
+                status_code: 200,
+                description: "Atom details".to_string(),
+                body: None,
+            },
+            ResponseDoc {
+                status_code: 404,
+                description: "Atom not found".to_string(),
+                body: None,
+            },
+        ],
+        tags: vec!["Nucleus".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/nucleus/atoms/{id}".to_string(),
+        method: "PUT".to_string(),
+        summary: "Update Nucleus Atom".to_string(),
+        description: "Updates an atom's nucleus payload and optionally replaces its causal provenance.".to_string(),
+        parameters: vec![path_param("id", "string", "Raw atom identifier")],
+        request_body: Some(json_body(
+            SchemaDoc {
+                schema_type: "object".to_string(),
+                properties: vec![
+                    prop("nucleus", "object", "Updated JSON payload", false, None),
+                    prop("cause", "object", "Optional Cause provenance; omitted preserves last_cause", true, None),
+                ],
+                required: vec!["nucleus".to_string()],
+            },
+            None,
+        )),
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Atom updated".to_string(),
+            body: None,
+        }],
+        tags: vec!["Nucleus".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/nucleus/atoms/{id}".to_string(),
+        method: "DELETE".to_string(),
+        summary: "Delete Nucleus Atom".to_string(),
+        description: "Removes an atom from the Nucleus working set.".to_string(),
+        parameters: vec![path_param("id", "string", "Raw atom identifier")],
+        request_body: None,
+        responses: vec![ResponseDoc {
+            status_code: 204,
+            description: "Atom deleted".to_string(),
+            body: None,
+        }],
+        tags: vec!["Nucleus".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/nucleus/atoms/{id}/spin".to_string(),
+        method: "PUT".to_string(),
+        summary: "Update Atom Spin".to_string(),
+        description: "Updates an atom's urgency spin and optional Cause provenance.".to_string(),
+        parameters: vec![path_param("id", "string", "Raw atom identifier")],
+        request_body: Some(json_body(
+            SchemaDoc {
+                schema_type: "object".to_string(),
+                properties: vec![
+                    prop("spin", "number", "New urgency spin value", false, Some(serde_json::json!(0.95))),
+                    prop("cause", "object", "Optional Cause provenance; omitted preserves last_cause", true, None),
+                ],
+                required: vec!["spin".to_string()],
+            },
+            None,
+        )),
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Spin updated".to_string(),
+            body: None,
+        }],
+        tags: vec!["Nucleus".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/nucleus/stream".to_string(),
+        method: "GET".to_string(),
+        summary: "Stream Nucleus Changes (SSE)".to_string(),
+        description: "Streams real-time AtomChange events over Server-Sent Events (text/event-stream).".to_string(),
+        parameters: vec![],
+        request_body: None,
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "SSE event stream of Nucleus changes".to_string(),
+            body: Some(BodyDoc {
+                content_type: "text/event-stream".to_string(),
+                schema: SchemaDoc {
+                    schema_type: "string".to_string(),
+                    properties: vec![],
+                    required: vec![],
+                },
+                example: None,
+            }),
+        }],
+        tags: vec!["Nucleus".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/nucleus/topology".to_string(),
+        method: "GET".to_string(),
+        summary: "Nucleus Topology".to_string(),
+        description: "Returns the current atom-and-electron topology graph snapshot.".to_string(),
+        parameters: vec![],
+        request_body: None,
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Nucleus topology graph".to_string(),
+            body: None,
+        }],
+        tags: vec!["Nucleus".to_string()],
+        deprecated: false,
+    });
+}
+
+fn add_mcp_endpoints(gen: &mut DocGenerator) {
+    gen.add_endpoint(EndpointDoc {
+        path: "/mcp/tools".to_string(),
+        method: "GET".to_string(),
+        summary: "List MCP Tools".to_string(),
+        description: "Lists Model Context Protocol tools exposed for LLM agents (SQL, schema, and Why walk tools).".to_string(),
+        parameters: vec![],
+        request_body: None,
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Array of MCP tool descriptors".to_string(),
+            body: Some(json_body(
+                SchemaDoc {
+                    schema_type: "array".to_string(),
+                    properties: vec![],
+                    required: vec![],
+                },
+                None,
+            )),
+        }],
+        tags: vec!["MCP".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/mcp/execute".to_string(),
+        method: "POST".to_string(),
+        summary: "Execute MCP Tool".to_string(),
+        description: "Executes a registered Model Context Protocol tool against the live MiracleEngine and Why knowledge graph.".to_string(),
+        parameters: vec![],
+        request_body: Some(json_body(
+            SchemaDoc {
+                schema_type: "object".to_string(),
+                properties: vec![
+                    prop("tool", "string", "Name of the MCP tool to invoke", false, Some(serde_json::json!("why_attention"))),
+                    prop("parameters", "object", "Tool-specific JSON arguments", false, Some(serde_json::json!({"min_spin": 0.5}))),
+                    prop("request_id", "string", "Optional caller correlation id", true, None),
+                ],
+                required: vec!["tool".to_string(), "parameters".to_string()],
+            },
+            None,
+        )),
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Tool execution result".to_string(),
+            body: Some(json_body(
+                SchemaDoc {
+                    schema_type: "object".to_string(),
+                    properties: vec![
+                        prop("request_id", "string", "Echoed caller request id", true, None),
+                        prop("result", "object", "Tool output payload", true, None),
+                        prop("error", "string", "Error description when execution fails", true, None),
+                    ],
+                    required: vec![],
+                },
+                None,
+            )),
+        }],
+        tags: vec!["MCP".to_string()],
+        deprecated: false,
+    });
+}
+
+fn add_auto_table_endpoints(gen: &mut DocGenerator, table_name: &str, table_schema: &TableSchema) {
+    let base_path = format!("/api/v1/auto/tables/{}", table_name);
+    let row_schema = table_row_schema_doc(table_schema);
+
+    gen.add_endpoint(EndpointDoc {
+        path: base_path.clone(),
+        method: "GET".to_string(),
+        summary: format!("List '{}' Rows", table_name),
+        description: format!(
+            "Auto-generated endpoint returning rows from table '{}'.",
+            table_name
+        ),
+        parameters: vec![
+            query_param("limit", "integer", "Maximum rows to return", false, None),
+            query_param("offset", "integer", "Row offset for pagination", false, None),
+        ],
+        request_body: None,
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: format!("Rows from '{}'", table_name),
+            body: Some(json_body(
+                SchemaDoc {
+                    schema_type: "object".to_string(),
+                    properties: vec![prop("data", "array", "Table rows", false, None)],
+                    required: vec!["data".to_string()],
+                },
+                None,
+            )),
+        }],
+        tags: vec!["Auto API".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: base_path.clone(),
+        method: "POST".to_string(),
+        summary: format!("Insert '{}' Row", table_name),
+        description: format!(
+            "Auto-generated endpoint to insert a row into table '{}'.",
+            table_name
+        ),
+        parameters: vec![],
+        request_body: Some(json_body(row_schema, None)),
+        responses: vec![ResponseDoc {
+            status_code: 201,
+            description: format!("Row inserted into '{}'", table_name),
+            body: None,
+        }],
+        tags: vec!["Auto API".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: format!("{}/schema", base_path),
+        method: "GET".to_string(),
+        summary: format!("Get '{}' Schema", table_name),
+        description: format!(
+            "Returns the discovered schema metadata for table '{}'.",
+            table_name
+        ),
+        parameters: vec![],
+        request_body: None,
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: format!("Discovered schema for '{}'", table_name),
+            body: None,
+        }],
+        tags: vec!["Auto API".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: format!("{}/search", base_path),
+        method: "POST".to_string(),
+        summary: format!("Search '{}'", table_name),
+        description: format!(
+            "Auto-generated multi-modal search endpoint for table '{}'.",
+            table_name
+        ),
+        parameters: vec![],
+        request_body: Some(json_body(
+            SchemaDoc {
+                schema_type: "object".to_string(),
+                properties: vec![
+                    prop("query", "string", "Search query text or expression", false, None),
+                    prop("search_type", "string", "Search mode (text, vector, semantic, sql)", true, None),
+                    prop("limit", "integer", "Maximum number of hits to return", true, Some(serde_json::json!(20))),
+                ],
+                required: vec!["query".to_string()],
+            },
+            None,
+        )),
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: format!("Search results for '{}'", table_name),
+            body: None,
+        }],
+        tags: vec!["Auto API".to_string()],
+        deprecated: false,
+    });
+}
+
+/// Build the live OpenAPI 3.0 specification for MiracleDb, including dynamic Auto-API table schemas.
+pub async fn build_openapi_spec(engine: &crate::engine::MiracleEngine) -> Value {
+    let mut gen = DocGenerator::new(ApiInfo {
+        title: "MiracleDb API".to_string(),
+        version: "0.1.0".to_string(),
+        description: "The Ultimate Database API - SQL, Vector, Graph, Streams, Nucleus, Why Knowledge Layer, and MCP. Use 'Authorize' button to add Bearer token.".to_string(),
+        contact: Some("support@miracledb.com".to_string()),
+        license: Some("Commercial".to_string()),
+    });
+
+    add_system_endpoints(&mut gen);
+    add_query_and_signal_endpoints(&mut gen);
+    add_why_endpoints(&mut gen);
+    add_nucleus_endpoints(&mut gen);
+    add_mcp_endpoints(&mut gen);
+
+    let tables = engine.list_tables().await;
+    for table_name in tables {
+        let discovered =
+            crate::api::auto::schema::discover_table_schema(&table_name, engine)
+                .await
+                .ok();
+        if let Some(table_schema) = discovered {
+            gen.add_schema(&table_name, table_schema.to_openapi_schema());
+            add_auto_table_endpoints(&mut gen, &table_name, &table_schema);
+        }
+    }
+
+    gen.to_openapi()
+}
+
+/// Serves the OpenAPI 3.0 JSON spec
+pub async fn openapi_json(
+    Extension(engine): Extension<Arc<crate::engine::MiracleEngine>>,
+) -> Json<Value> {
+    Json(build_openapi_spec(engine.as_ref()).await)
 }
 
 /// Serves the Swagger UI HTML
 pub async fn swagger_ui() -> impl IntoResponse {
-    Html(r#"
+    Html(
+        r#"
 <!DOCTYPE html>
 <html lang="en">
   <head>
@@ -203,5 +1016,118 @@ pub async fn swagger_ui() -> impl IntoResponse {
   </script>
   </body>
 </html>
-"#)
+"#,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arrow::array::{BooleanArray, Float64Array, Int32Array, StringArray};
+    use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
+    use arrow::record_batch::RecordBatch;
+    use datafusion::datasource::MemTable;
+    use tempfile::TempDir;
+
+    use crate::engine::{EngineConfig, MiracleEngine};
+
+    #[tokio::test]
+    async fn test_openapi_includes_why_nucleus_mcp_and_request_bodies() {
+        let temp_dir = TempDir::new().unwrap();
+        let engine = MiracleEngine::with_config(EngineConfig {
+            data_dir: temp_dir.path().to_string_lossy().to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        let schema = Arc::new(ArrowSchema::new(vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("customer", DataType::Utf8, false),
+            Field::new("amount", DataType::Float64, false),
+            Field::new("paid", DataType::Boolean, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int32Array::from(vec![1, 2])),
+                Arc::new(StringArray::from(vec!["alice", "bob"])),
+                Arc::new(Float64Array::from(vec![42.5, 99.0])),
+                Arc::new(BooleanArray::from(vec![Some(true), Some(false)])),
+            ],
+        )
+        .unwrap();
+        let table = MemTable::try_new(schema, vec![vec![batch]]).unwrap();
+        engine
+            .ctx
+            .register_table("orders", Arc::new(table))
+            .unwrap();
+
+        let spec = build_openapi_spec(&engine).await;
+        assert_eq!(spec["openapi"], "3.0.0");
+
+        let paths = spec["paths"].as_object().expect("paths should be an object");
+        for expected_path in [
+            "/health",
+            "/metrics",
+            "/api/docs/openapi.json",
+            "/api/v1/sql",
+            "/api/v1/metadata",
+            "/api/v1/logs/ingest",
+            "/api/v1/quality/check",
+            "/api/v1/agent/run",
+            "/api/why/attention",
+            "/api/why/entity/{id}",
+            "/api/why/which",
+            "/api/why/ontology",
+            "/api/why/rebuild",
+            "/nucleus/atoms",
+            "/nucleus/atoms/{id}",
+            "/nucleus/atoms/{id}/spin",
+            "/nucleus/stream",
+            "/nucleus/topology",
+            "/mcp/tools",
+            "/mcp/execute",
+            "/api/v1/auto/tables/orders",
+            "/api/v1/auto/tables/orders/schema",
+            "/api/v1/auto/tables/orders/search",
+        ] {
+            assert!(
+                paths.contains_key(expected_path),
+                "OpenAPI paths missing expected route: {}",
+                expected_path
+            );
+        }
+
+        // Verify DocGenerator::to_openapi emits requestBody and response content.
+        let sql_post = &spec["paths"]["/api/v1/sql"]["post"];
+        assert!(
+            sql_post["requestBody"].is_object(),
+            "POST /api/v1/sql should emit requestBody"
+        );
+        assert_eq!(sql_post["requestBody"]["required"], true);
+        assert_eq!(
+            sql_post["requestBody"]["content"]["application/json"]["schema"]["properties"]["query"]
+                ["type"],
+            "string"
+        );
+        assert!(
+            sql_post["responses"]["200"]["content"]["application/json"]["schema"].is_object(),
+            "POST /api/v1/sql 200 response should emit content schema"
+        );
+
+        // Verify dynamic Auto-API schema registration under components.schemas.
+        assert!(
+            spec["components"]["schemas"]["orders"].is_object(),
+            "components.schemas.orders should exist"
+        );
+        assert!(
+            spec["components"]["schemas"]["orders"]["properties"]["id"].is_object(),
+            "orders schema should include id property"
+        );
+        assert!(
+            spec["components"]["securitySchemes"]["bearerAuth"].is_object(),
+            "components.securitySchemes.bearerAuth should be preserved"
+        );
+    }
 }

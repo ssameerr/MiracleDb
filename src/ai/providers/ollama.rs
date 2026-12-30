@@ -47,7 +47,8 @@ impl LlmProvider for OllamaProvider {
             "stream": false
         });
 
-        let resp = self.client
+        let resp = self
+            .client
             .post(format!("{}/api/generate", self.base_url))
             .json(&body)
             .send()
@@ -59,7 +60,9 @@ impl LlmProvider for OllamaProvider {
         self.parse_completion_response(&json)
     }
 
-    fn name(&self) -> &str { "ollama" }
+    fn name(&self) -> &str {
+        "ollama"
+    }
 }
 
 #[async_trait]
@@ -71,7 +74,8 @@ impl EmbeddingProvider for OllamaProvider {
                 "model": self.model,
                 "prompt": text
             });
-            let resp = self.client
+            let resp = self
+                .client
                 .post(format!("{}/api/embeddings", self.base_url))
                 .json(&body)
                 .send()
@@ -80,7 +84,8 @@ impl EmbeddingProvider for OllamaProvider {
                 .error_for_status()?;
 
             let json: Value = resp.json().await?;
-            let vec = json.get("embedding")
+            let vec = json
+                .get("embedding")
                 .and_then(|v| v.as_array())
                 .ok_or_else(|| AiError::Parse("Missing 'embedding' field".to_string()))?
                 .iter()
@@ -91,9 +96,13 @@ impl EmbeddingProvider for OllamaProvider {
         Ok(results)
     }
 
-    fn dimensions(&self) -> usize { self.embedding_dims }
+    fn dimensions(&self) -> usize {
+        self.embedding_dims
+    }
 
-    fn name(&self) -> &str { "ollama" }
+    fn name(&self) -> &str {
+        "ollama"
+    }
 }
 
 #[cfg(test)]

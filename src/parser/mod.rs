@@ -1,9 +1,9 @@
 //! Parser Module - SQL Parser Integration
 //! Wraps `sqlparser` to provide AST generation for MiracleDb.
 
+use sqlparser::ast::{Statement, VisitMut, VisitorMut};
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::{Parser as SqlParser, ParserError};
-use sqlparser::ast::{Statement, VisitMut, VisitorMut};
 use std::result::Result;
 
 /// Parse SQL string into AST statements
@@ -40,7 +40,7 @@ mod tests {
         let ast = parse_sql(sql).unwrap();
         assert_eq!(ast.len(), 1);
         match &ast[0] {
-            Statement::Query(_) => {},
+            Statement::Query(_) => {}
             _ => panic!("Expected Query"),
         }
     }
@@ -51,11 +51,11 @@ mod tests {
         let ast = parse_sql(sql).unwrap();
         assert_eq!(ast.len(), 1);
         match &ast[0] {
-            Statement::Insert { .. } => {},
+            Statement::Insert { .. } => {}
             _ => panic!("Expected Insert"),
         }
     }
-    
+
     #[test]
     fn test_transaction_parse() {
         let sql = "BEGIN; INSERT INTO foo VALUES (1); COMMIT;";

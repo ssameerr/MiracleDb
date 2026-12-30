@@ -1,9 +1,9 @@
 //! Tablespace Module - Storage location management
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Tablespace
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -52,7 +52,7 @@ impl TablespaceManager {
 
         // Create default tablespaces
         let now = chrono::Utc::now().timestamp();
-        
+
         let pg_default = Tablespace {
             name: "pg_default".to_string(),
             location: data_dir.join("base"),
@@ -72,7 +72,7 @@ impl TablespaceManager {
         };
 
         // Note: These would be inserted in actual initialization
-        
+
         manager
     }
 
@@ -105,7 +105,8 @@ impl TablespaceManager {
 
         // Check if any objects use this tablespace
         let mapping = self.object_mapping.read().await;
-        let in_use: Vec<_> = mapping.iter()
+        let in_use: Vec<_> = mapping
+            .iter()
             .filter(|(_, ts)| *ts == name)
             .map(|(obj, _)| obj.clone())
             .collect();
@@ -115,7 +116,8 @@ impl TablespaceManager {
         }
 
         let mut tablespaces = self.tablespaces.write().await;
-        tablespaces.remove(name)
+        tablespaces
+            .remove(name)
             .ok_or_else(|| format!("Tablespace {} not found", name))?;
 
         Ok(())
@@ -149,7 +151,8 @@ impl TablespaceManager {
     /// Get tablespace for object
     pub async fn get_tablespace(&self, object: &str) -> String {
         let mapping = self.object_mapping.read().await;
-        mapping.get(object)
+        mapping
+            .get(object)
             .cloned()
             .unwrap_or_else(|| self.default_tablespace.clone())
     }
@@ -185,7 +188,8 @@ impl TablespaceManager {
     /// Set tablespace options
     pub async fn set_options(&self, name: &str, options: TablespaceOptions) -> Result<(), String> {
         let mut tablespaces = self.tablespaces.write().await;
-        let tablespace = tablespaces.get_mut(name)
+        let tablespace = tablespaces
+            .get_mut(name)
             .ok_or_else(|| format!("Tablespace {} not found", name))?;
 
         tablespace.options = options;

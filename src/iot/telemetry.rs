@@ -1,6 +1,6 @@
 //! IoT telemetry processing: time-series data, anomaly detection, aggregation
 
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
 /// IoT sensor reading
@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 pub struct SensorReading {
     pub device_id: String,
     pub sensor_id: String,
-    pub timestamp: i64,  // Unix timestamp ms
+    pub timestamp: i64, // Unix timestamp ms
     pub value: f64,
     pub unit: String,
     pub quality: SensorQuality,
@@ -43,14 +43,19 @@ impl TelemetryWindow {
     }
 
     pub fn mean(&self) -> f64 {
-        if self.window.is_empty() { return 0.0; }
+        if self.window.is_empty() {
+            return 0.0;
+        }
         self.window.iter().sum::<f64>() / self.window.len() as f64
     }
 
     pub fn std_dev(&self) -> f64 {
-        if self.window.len() < 2 { return 0.0; }
+        if self.window.len() < 2 {
+            return 0.0;
+        }
         let mean = self.mean();
-        let variance = self.window.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (self.window.len() - 1) as f64;
+        let variance = self.window.iter().map(|v| (v - mean).powi(2)).sum::<f64>()
+            / (self.window.len() - 1) as f64;
         variance.sqrt()
     }
 
@@ -59,13 +64,18 @@ impl TelemetryWindow {
     }
 
     pub fn max(&self) -> f64 {
-        self.window.iter().cloned().fold(f64::NEG_INFINITY, f64::max)
+        self.window
+            .iter()
+            .cloned()
+            .fold(f64::NEG_INFINITY, f64::max)
     }
 
     /// Z-score anomaly detection
     pub fn is_anomaly(&self, value: f64, threshold_sigma: f64) -> bool {
         let std = self.std_dev();
-        if std == 0.0 { return false; }
+        if std == 0.0 {
+            return false;
+        }
         let z = (value - self.mean()).abs() / std;
         z > threshold_sigma
     }
@@ -86,18 +96,23 @@ pub struct TelemetryAggregate {
 
 /// Aggregate a sorted list of readings into fixed-size time buckets
 pub fn bucket_aggregate(readings: &[SensorReading], bucket_ms: i64) -> Vec<TelemetryAggregate> {
-    if readings.is_empty() { return Vec::new(); }
+    if readings.is_empty() {
+        return Vec::new();
+    }
 
     let mut buckets: Vec<TelemetryAggregate> = Vec::new();
 
     // Group by device first
-    let mut by_device: std::collections::HashMap<String, Vec<&SensorReading>> = std::collections::HashMap::new();
+    let mut by_device: std::collections::HashMap<String, Vec<&SensorReading>> =
+        std::collections::HashMap::new();
     for r in readings {
         by_device.entry(r.device_id.clone()).or_default().push(r);
     }
 
     for (device_id, device_readings) in &by_device {
-        if device_readings.is_empty() { continue; }
+        if device_readings.is_empty() {
+            continue;
+        }
 
         let first_ts = device_readings[0].timestamp;
         let bucket_start = (first_ts / bucket_ms) * bucket_ms;
@@ -108,7 +123,12 @@ pub fn bucket_aggregate(readings: &[SensorReading], bucket_ms: i64) -> Vec<Telem
         for reading in device_readings {
             let b = (reading.timestamp / bucket_ms) * bucket_ms;
             if b != current_bucket_start && !current_values.is_empty() {
-                buckets.push(compute_aggregate(device_id, current_bucket_start, current_bucket_start + bucket_ms, &current_values));
+                buckets.push(compute_aggregate(
+                    device_id,
+                    current_bucket_start,
+                    current_bucket_start + bucket_ms,
+                    &current_values,
+                ));
                 current_values.clear();
                 current_bucket_start = b;
             }
@@ -118,7 +138,12 @@ pub fn bucket_aggregate(readings: &[SensorReading], bucket_ms: i64) -> Vec<Telem
         }
 
         if !current_values.is_empty() {
-            buckets.push(compute_aggregate(device_id, current_bucket_start, current_bucket_start + bucket_ms, &current_values));
+            buckets.push(compute_aggregate(
+                device_id,
+                current_bucket_start,
+                current_bucket_start + bucket_ms,
+                &current_values,
+            ));
         }
     }
 
@@ -130,7 +155,9 @@ fn compute_aggregate(device_id: &str, start: i64, end: i64, values: &[f64]) -> T
     let mean = values.iter().sum::<f64>() / n as f64;
     let variance = if n > 1 {
         values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1) as f64
-    } else { 0.0 };
+    } else {
+        0.0
+    };
 
     TelemetryAggregate {
         device_id: device_id.to_string(),
@@ -162,8 +189,12 @@ mod tests {
     #[test]
     fn test_anomaly_detection() {
         let mut w = TelemetryWindow::new(100);
-        for _ in 0..50 { w.push(10.0); }
-        for _ in 0..50 { w.push(11.0); }
+        for _ in 0..50 {
+            w.push(10.0);
+        }
+        for _ in 0..50 {
+            w.push(11.0);
+        }
         // Normal value
         assert!(!w.is_anomaly(10.5, 3.0));
         // Extreme outlier

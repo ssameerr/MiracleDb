@@ -1,7 +1,7 @@
 //! Diff Module - Data comparison and change detection
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use serde::{Serialize, Deserialize};
 
 /// Diff type
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -98,7 +98,8 @@ impl Differ {
         new_rows: &[serde_json::Value],
         key_field: &str,
     ) -> TableDiff {
-        let old_map: HashMap<String, &serde_json::Value> = old_rows.iter()
+        let old_map: HashMap<String, &serde_json::Value> = old_rows
+            .iter()
             .filter_map(|r| {
                 r.get(key_field)
                     .and_then(|v| v.as_str())
@@ -106,7 +107,8 @@ impl Differ {
             })
             .collect();
 
-        let new_map: HashMap<String, &serde_json::Value> = new_rows.iter()
+        let new_map: HashMap<String, &serde_json::Value> = new_rows
+            .iter()
             .filter_map(|r| {
                 r.get(key_field)
                     .and_then(|v| v.as_str())
@@ -181,7 +183,7 @@ impl Differ {
                     ops.push(PatchOperation::Insert { values });
                 }
                 DiffType::Removed => {
-                    ops.push(PatchOperation::Delete { 
+                    ops.push(PatchOperation::Delete {
                         key_field: key_field.to_string(),
                         key_value: serde_json::json!(row.key),
                     });
@@ -193,7 +195,7 @@ impl Differ {
                             updates.insert(field.field.clone(), v.clone());
                         }
                     }
-                    ops.push(PatchOperation::Update { 
+                    ops.push(PatchOperation::Update {
                         key_field: key_field.to_string(),
                         key_value: serde_json::json!(row.key),
                         updates,
@@ -210,9 +212,18 @@ impl Differ {
 /// Patch operation
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum PatchOperation {
-    Insert { values: HashMap<String, serde_json::Value> },
-    Update { key_field: String, key_value: serde_json::Value, updates: HashMap<String, serde_json::Value> },
-    Delete { key_field: String, key_value: serde_json::Value },
+    Insert {
+        values: HashMap<String, serde_json::Value>,
+    },
+    Update {
+        key_field: String,
+        key_value: serde_json::Value,
+        updates: HashMap<String, serde_json::Value>,
+    },
+    Delete {
+        key_field: String,
+        key_value: serde_json::Value,
+    },
 }
 
 #[cfg(test)]
@@ -223,7 +234,7 @@ mod tests {
     fn test_diff_rows() {
         let old = serde_json::json!({"name": "John", "age": 30});
         let new = serde_json::json!({"name": "John", "age": 31, "city": "NYC"});
-        
+
         let diffs = Differ::diff_rows(&old, &new);
         assert_eq!(diffs.len(), 2); // age modified, city added
     }

@@ -1,9 +1,9 @@
 //! Notification Module - Alert and notification system
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{RwLock, mpsc};
-use serde::{Serialize, Deserialize};
+use tokio::sync::{mpsc, RwLock};
 
 /// Notification priority
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -17,11 +17,23 @@ pub enum Priority {
 /// Notification channel type
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ChannelType {
-    Email { address: String },
-    Webhook { url: String, headers: HashMap<String, String> },
-    Slack { webhook_url: String, channel: String },
-    PagerDuty { service_key: String },
-    InApp { user_id: String },
+    Email {
+        address: String,
+    },
+    Webhook {
+        url: String,
+        headers: HashMap<String, String>,
+    },
+    Slack {
+        webhook_url: String,
+        channel: String,
+    },
+    PagerDuty {
+        service_key: String,
+    },
+    InApp {
+        user_id: String,
+    },
 }
 
 /// Alert rule
@@ -117,14 +129,20 @@ impl NotificationManager {
         drop(history);
 
         // Queue for delivery
-        self.queue.send(notification).await
+        self.queue
+            .send(notification)
+            .await
             .map_err(|e| format!("Failed to queue notification: {}", e))
     }
 
     /// Send to specific channels
-    pub async fn send_to_channels(&self, notification: Notification, channel_ids: &[String]) -> Result<(), String> {
+    pub async fn send_to_channels(
+        &self,
+        notification: Notification,
+        channel_ids: &[String],
+    ) -> Result<(), String> {
         let channels = self.channels.read().await;
-        
+
         for channel_id in channel_ids {
             if let Some(channel) = channels.get(channel_id) {
                 if channel.enabled {
@@ -137,7 +155,11 @@ impl NotificationManager {
     }
 
     /// Deliver notification to channel
-    async fn deliver(&self, notification: &Notification, channel_type: &ChannelType) -> Result<(), String> {
+    async fn deliver(
+        &self,
+        notification: &Notification,
+        channel_type: &ChannelType,
+    ) -> Result<(), String> {
         match channel_type {
             ChannelType::Email { address } => {
                 // In production: use lettre or similar
@@ -149,7 +171,10 @@ impl NotificationManager {
                 tracing::info!("Would POST to webhook {}: {}", url, notification.title);
                 Ok(())
             }
-            ChannelType::Slack { webhook_url, channel } => {
+            ChannelType::Slack {
+                webhook_url,
+                channel,
+            } => {
                 tracing::info!("Would post to Slack #{}: {}", channel, notification.title);
                 Ok(())
             }
@@ -158,7 +183,11 @@ impl NotificationManager {
                 Ok(())
             }
             ChannelType::InApp { user_id } => {
-                tracing::info!("Would show in-app notification to {}: {}", user_id, notification.title);
+                tracing::info!(
+                    "Would show in-app notification to {}: {}",
+                    user_id,
+                    notification.title
+                );
                 Ok(())
             }
         }

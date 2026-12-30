@@ -4,10 +4,10 @@
 //! linked to the previous one via SHA-256 hashing. Any tampering with a past
 //! entry breaks the chain and is immediately detectable via `verify_chain()`.
 
-use sha2::{Sha256, Digest};
-use serde::{Serialize, Deserialize};
-use std::sync::{Arc, RwLock};
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::sync::{Arc, RwLock};
 
 /// A single entry in the tamper-evident audit log.
 ///
@@ -102,13 +102,7 @@ impl AuditLog {
     ///
     /// The previous entry's `entry_hash` (or `"genesis"` if the log is empty)
     /// is automatically woven into the new entry, maintaining the chain.
-    pub fn append(
-        &self,
-        operation: &str,
-        table: &str,
-        user: &str,
-        data: &str,
-    ) -> AuditEntry {
+    pub fn append(&self, operation: &str, table: &str, user: &str, data: &str) -> AuditEntry {
         let mut entries = self.entries.write().unwrap();
         let sequence = entries.len() as u64;
         let prev_hash = entries
@@ -256,16 +250,19 @@ mod tests {
         let result = log.verify_chain();
         assert!(result.is_err());
         let msg = result.unwrap_err();
-        assert!(msg.contains("Chain broken at sequence 1"), "unexpected: {msg}");
+        assert!(
+            msg.contains("Chain broken at sequence 1"),
+            "unexpected: {msg}"
+        );
     }
 
     #[test]
     fn test_query_by_table() {
         let log = AuditLog::new();
-        log.append("INSERT", "users",    "alice", "u1");
+        log.append("INSERT", "users", "alice", "u1");
         log.append("INSERT", "products", "alice", "p1");
-        log.append("UPDATE", "users",    "alice", "u2");
-        log.append("SELECT", "products", "bob",   "p2");
+        log.append("UPDATE", "users", "alice", "u2");
+        log.append("SELECT", "products", "bob", "p2");
 
         let users = log.query_by_table("users");
         assert_eq!(users.len(), 2);
@@ -279,7 +276,7 @@ mod tests {
     fn test_query_by_user() {
         let log = AuditLog::new();
         log.append("INSERT", "users", "alice", "d1");
-        log.append("UPDATE", "users", "bob",   "d2");
+        log.append("UPDATE", "users", "bob", "d2");
         log.append("DELETE", "users", "alice", "d3");
 
         let alice_entries = log.query_by_user("alice");

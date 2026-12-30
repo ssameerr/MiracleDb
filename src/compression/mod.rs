@@ -1,7 +1,7 @@
 //! Compression Module - Data compression utilities
 
+use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
-use serde::{Serialize, Deserialize};
 
 /// Compression algorithm
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -44,8 +44,7 @@ impl Compressor {
                     CompressionLevel::Best => 19,
                     CompressionLevel::Custom(l) => l,
                 };
-                zstd::encode_all(data, level)
-                    .map_err(|e| format!("Zstd compression failed: {}", e))
+                zstd::encode_all(data, level).map_err(|e| format!("Zstd compression failed: {}", e))
             }
             CompressionAlgorithm::Lz4 => {
                 let mut encoder = lz4::EncoderBuilder::new()
@@ -57,34 +56,38 @@ impl Compressor {
                     })
                     .build(Vec::new())
                     .map_err(|e| format!("LZ4 encoder creation failed: {}", e))?;
-                
-                encoder.write_all(data)
+
+                encoder
+                    .write_all(data)
                     .map_err(|e| format!("LZ4 write failed: {}", e))?;
-                
+
                 let (output, result) = encoder.finish();
                 result.map_err(|e| format!("LZ4 finish failed: {}", e))?;
                 Ok(output)
             }
             CompressionAlgorithm::Snappy => {
                 let mut encoder = snap::raw::Encoder::new();
-                encoder.compress_vec(data)
+                encoder
+                    .compress_vec(data)
                     .map_err(|e| format!("Snappy compression failed: {}", e))
             }
             CompressionAlgorithm::Gzip => {
-                use flate2::Compression;
                 use flate2::write::GzEncoder;
-                
+                use flate2::Compression;
+
                 let level = match self.level {
                     CompressionLevel::Fast => Compression::fast(),
                     CompressionLevel::Default => Compression::default(),
                     CompressionLevel::Best => Compression::best(),
                     CompressionLevel::Custom(l) => Compression::new(l as u32),
                 };
-                
+
                 let mut encoder = GzEncoder::new(Vec::new(), level);
-                encoder.write_all(data)
+                encoder
+                    .write_all(data)
                     .map_err(|e| format!("Gzip write failed: {}", e))?;
-                encoder.finish()
+                encoder
+                    .finish()
                     .map_err(|e| format!("Gzip finish failed: {}", e))
             }
         }
@@ -95,28 +98,30 @@ impl Compressor {
         match self.algorithm {
             CompressionAlgorithm::None => Ok(data.to_vec()),
             CompressionAlgorithm::Zstd => {
-                zstd::decode_all(data)
-                    .map_err(|e| format!("Zstd decompression failed: {}", e))
+                zstd::decode_all(data).map_err(|e| format!("Zstd decompression failed: {}", e))
             }
             CompressionAlgorithm::Lz4 => {
                 let mut decoder = lz4::Decoder::new(data)
                     .map_err(|e| format!("LZ4 decoder creation failed: {}", e))?;
                 let mut output = Vec::new();
-                decoder.read_to_end(&mut output)
+                decoder
+                    .read_to_end(&mut output)
                     .map_err(|e| format!("LZ4 read failed: {}", e))?;
                 Ok(output)
             }
             CompressionAlgorithm::Snappy => {
                 let mut decoder = snap::raw::Decoder::new();
-                decoder.decompress_vec(data)
+                decoder
+                    .decompress_vec(data)
                     .map_err(|e| format!("Snappy decompression failed: {}", e))
             }
             CompressionAlgorithm::Gzip => {
                 use flate2::read::GzDecoder;
-                
+
                 let mut decoder = GzDecoder::new(data);
                 let mut output = Vec::new();
-                decoder.read_to_end(&mut output)
+                decoder
+                    .read_to_end(&mut output)
                     .map_err(|e| format!("Gzip decompression failed: {}", e))?;
                 Ok(output)
             }
@@ -163,10 +168,10 @@ mod tests {
     fn test_zstd_roundtrip() {
         let compressor = Compressor::new(CompressionAlgorithm::Zstd, CompressionLevel::Default);
         let data = b"Hello, World! This is test data for compression.".repeat(100);
-        
+
         let compressed = compressor.compress(&data).unwrap();
         let decompressed = compressor.decompress(&compressed).unwrap();
-        
+
         assert_eq!(data, decompressed.as_slice());
         assert!(compressed.len() < data.len());
     }
@@ -175,10 +180,10 @@ mod tests {
     fn test_snappy_roundtrip() {
         let compressor = Compressor::new(CompressionAlgorithm::Snappy, CompressionLevel::Default);
         let data = b"Snappy test data".repeat(50);
-        
+
         let compressed = compressor.compress(&data).unwrap();
         let decompressed = compressor.decompress(&compressed).unwrap();
-        
+
         assert_eq!(data, decompressed.as_slice());
     }
 }
@@ -189,17 +194,19 @@ mod tests {
 
 /// RLE (Run-Length Encoding) for repeated byte values
 pub fn rle_encode(data: &[u8]) -> Vec<u8> {
-    if data.is_empty() { return Vec::new(); }
+    if data.is_empty() {
+        return Vec::new();
+    }
 
     let mut result = Vec::new();
     let mut count = 1u8;
 
     for i in 1..data.len() {
-        if data[i] == data[i-1] && count < 255 {
+        if data[i] == data[i - 1] && count < 255 {
             count += 1;
         } else {
             result.push(count);
-            result.push(data[i-1]);
+            result.push(data[i - 1]);
             count = 1;
         }
     }
@@ -213,7 +220,7 @@ pub fn rle_decode(data: &[u8]) -> Vec<u8> {
     let mut i = 0;
     while i + 1 < data.len() {
         let count = data[i] as usize;
-        let value = data[i+1];
+        let value = data[i + 1];
         for _ in 0..count {
             result.push(value);
         }
@@ -224,19 +231,23 @@ pub fn rle_decode(data: &[u8]) -> Vec<u8> {
 
 /// Delta encoding for time-series integer data (e.g. Unix timestamps)
 pub fn delta_encode_i64(data: &[i64]) -> Vec<i64> {
-    if data.is_empty() { return Vec::new(); }
+    if data.is_empty() {
+        return Vec::new();
+    }
     let mut result = vec![data[0]];
     for i in 1..data.len() {
-        result.push(data[i] - data[i-1]);
+        result.push(data[i] - data[i - 1]);
     }
     result
 }
 
 pub fn delta_decode_i64(data: &[i64]) -> Vec<i64> {
-    if data.is_empty() { return Vec::new(); }
+    if data.is_empty() {
+        return Vec::new();
+    }
     let mut result = vec![data[0]];
     for i in 1..data.len() {
-        result.push(result[i-1] + data[i]);
+        result.push(result[i - 1] + data[i]);
     }
     result
 }
@@ -287,7 +298,11 @@ pub fn bit_pack(values: &[u32], bits_per_value: u8) -> Vec<u8> {
     let total_bits = values.len() * bits_per_value as usize;
     let total_bytes = (total_bits + 7) / 8;
     let mut result = vec![0u8; total_bytes];
-    let mask: u32 = if bits_per_value == 32 { u32::MAX } else { (1u32 << bits_per_value) - 1 };
+    let mask: u32 = if bits_per_value == 32 {
+        u32::MAX
+    } else {
+        (1u32 << bits_per_value) - 1
+    };
 
     for (i, &val) in values.iter().enumerate() {
         let v = val & mask;
@@ -318,7 +333,11 @@ impl CompressionStats {
         CompressionStats {
             original_size: original,
             compressed_size: compressed,
-            ratio: if original > 0 { compressed as f64 / original as f64 } else { 1.0 },
+            ratio: if original > 0 {
+                compressed as f64 / original as f64
+            } else {
+                1.0
+            },
         }
     }
 

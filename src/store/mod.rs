@@ -1,14 +1,14 @@
 //! Store Module - Object/Blob storage with metadata extraction and streaming
 
+use object_store::local::LocalFileSystem;
+use object_store::{path::Path as StorePath, ObjectStore};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use tokio::sync::RwLock;
-use tokio::fs;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, AsyncSeekExt};
-use serde::{Serialize, Deserialize};
-use object_store::{ObjectStore, path::Path as StorePath};
-use object_store::local::LocalFileSystem;
 use std::sync::Arc;
+use tokio::fs;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::sync::RwLock;
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct BlobMetadata {
@@ -47,8 +47,10 @@ pub struct BlobStore {
 impl BlobStore {
     pub fn new(base_path: &str) -> Self {
         let backend = StorageBackend::Local(PathBuf::from(base_path));
-        let object_store = Some(Arc::new(LocalFileSystem::new_with_prefix(base_path).unwrap()) as Arc<dyn ObjectStore>);
-        
+        let object_store = Some(
+            Arc::new(LocalFileSystem::new_with_prefix(base_path).unwrap()) as Arc<dyn ObjectStore>,
+        );
+
         Self {
             metadata: RwLock::new(HashMap::new()),
             backend,
@@ -66,7 +68,8 @@ impl BlobStore {
 
         let object_store = match &backend {
             StorageBackend::Local(path) => {
-                Some(Arc::new(LocalFileSystem::new_with_prefix(path).unwrap()) as Arc<dyn ObjectStore>)
+                Some(Arc::new(LocalFileSystem::new_with_prefix(path).unwrap())
+                    as Arc<dyn ObjectStore>)
             }
             _ => None,
         };
@@ -80,9 +83,14 @@ impl BlobStore {
     }
 
     /// Store a blob with automatic metadata extraction
-    pub async fn put(&self, id: &str, data: Vec<u8>, content_type: &str) -> Result<BlobMetadata, String> {
+    pub async fn put(
+        &self,
+        id: &str,
+        data: Vec<u8>,
+        content_type: &str,
+    ) -> Result<BlobMetadata, String> {
         // Calculate hash
-        use sha2::{Sha256, Digest};
+        use sha2::{Digest, Sha256};
         let hash = format!("{:x}", Sha256::digest(&data));
 
         // Extract metadata based on content type
@@ -102,10 +110,12 @@ impl BlobStore {
             StorageBackend::Local(_) => {
                 let path = PathBuf::from(&self.base_path).join(id);
                 if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent).await
+                    fs::create_dir_all(parent)
+                        .await
                         .map_err(|e| format!("Failed to create directory: {}", e))?;
                 }
-                fs::write(&path, &data).await
+                fs::write(&path, &data)
+                    .await
                     .map_err(|e| format!("Failed to write blob: {}", e))?;
             }
             StorageBackend::Memory => {
@@ -158,7 +168,8 @@ impl BlobStore {
             StorageBackend::Local(_) => {
                 let path = PathBuf::from(&self.base_path).join(id);
                 if path.exists() {
-                    fs::remove_file(&path).await
+                    fs::remove_file(&path)
+                        .await
                         .map_err(|e| format!("Failed to delete blob: {}", e))?;
                 }
             }
@@ -175,13 +186,15 @@ impl BlobStore {
             StorageBackend::Local(_) => {
                 let path = PathBuf::from(&self.base_path).join(id);
                 let mut file = fs::File::open(&path).await.ok()?;
-                
-                file.seek(std::io::SeekFrom::Start(start as u64)).await.ok()?;
-                
+
+                file.seek(std::io::SeekFrom::Start(start as u64))
+                    .await
+                    .ok()?;
+
                 let length = (end - start).min(1024 * 1024); // Max 1MB per request
                 let mut buffer = vec![0u8; length];
                 file.read_exact(&mut buffer).await.ok()?;
-                
+
                 Some(buffer)
             }
             _ => None,
@@ -230,8 +243,7 @@ impl BlobStore {
 
     /// Generate thumbnail for images/videos
     pub async fn generate_thumbnail(&self, id: &str, size: u32) -> Result<Vec<u8>, String> {
-        let (meta, data) = self.get(id).await
-            .ok_or("Blob not found".to_string())?;
+        let (meta, data) = self.get(id).await.ok_or("Blob not found".to_string())?;
 
         if meta.content_type.starts_with("image/") {
             // In production: use `image` crate for thumbnails
@@ -257,16 +269,19 @@ mod tests {
     async fn test_blob_storage() {
         let dir = tempdir().unwrap();
         let store = BlobStore::new(dir.path().to_str().unwrap());
-        
+
         let data = b"Hello, World!".to_vec();
-        let meta = store.put("test.txt", data.clone(), "text/plain").await.unwrap();
-        
+        let meta = store
+            .put("test.txt", data.clone(), "text/plain")
+            .await
+            .unwrap();
+
         assert_eq!(meta.size, 13);
         assert!(meta.hash.is_some());
-        
+
         let (retrieved_meta, retrieved_data) = store.get("test.txt").await.unwrap();
         assert_eq!(retrieved_data, data);
-        
+
         store.delete("test.txt").await.unwrap();
     }
 
@@ -274,13 +289,13 @@ mod tests {
     async fn test_range_request() {
         let dir = tempdir().unwrap();
         let store = BlobStore::new(dir.path().to_str().unwrap());
-        
+
         let data = b"0123456789".to_vec();
         store.put("range.txt", data, "text/plain").await.unwrap();
-        
+
         let range = store.get_range("range.txt", 2, 5).await.unwrap();
         assert_eq!(range, b"234");
-        
+
         store.delete("range.txt").await.unwrap();
     }
 }

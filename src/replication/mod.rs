@@ -1,9 +1,9 @@
 //! Replication Module - Primary-replica and multi-master replication
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Replication node
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -117,10 +117,7 @@ impl ReplicationManager {
     /// Get WAL entries since LSN
     pub async fn get_wal_since(&self, since_lsn: u64) -> Vec<WALEntry> {
         let wal = self.wal.read().await;
-        wal.iter()
-            .filter(|e| e.lsn > since_lsn)
-            .cloned()
-            .collect()
+        wal.iter().filter(|e| e.lsn > since_lsn).cloned().collect()
     }
 
     /// Apply WAL entries (on replica)
@@ -160,8 +157,9 @@ impl ReplicationManager {
     pub async fn get_replication_lag(&self) -> HashMap<String, u64> {
         let current = *self.current_lsn.read().await;
         let replicas = self.replicas.read().await;
-        
-        replicas.iter()
+
+        replicas
+            .iter()
             .map(|(id, node)| (id.clone(), current.saturating_sub(node.lag_bytes)))
             .collect()
     }
@@ -184,7 +182,7 @@ impl ReplicationManager {
         }
 
         self.set_role(NodeRole::Primary).await;
-        
+
         // Would notify other nodes of new primary
         Ok(())
     }

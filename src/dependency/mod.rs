@@ -1,8 +1,8 @@
 //! Dependency Module - Object dependency tracking
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Dependency type
 #[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
@@ -95,7 +95,8 @@ impl DependencyGraph {
     /// Get objects that depend on this object
     pub async fn get_dependents(&self, obj: &ObjectRef) -> Vec<ObjectRef> {
         let edges = self.edges.read().await;
-        edges.iter()
+        edges
+            .iter()
             .filter(|d| &d.to == obj)
             .map(|d| d.from.clone())
             .collect()
@@ -104,7 +105,8 @@ impl DependencyGraph {
     /// Get objects this object depends on
     pub async fn get_dependencies(&self, obj: &ObjectRef) -> Vec<ObjectRef> {
         let edges = self.edges.read().await;
-        edges.iter()
+        edges
+            .iter()
             .filter(|d| &d.from == obj)
             .map(|d| d.to.clone())
             .collect()
@@ -130,7 +132,7 @@ impl DependencyGraph {
     /// Check if dropping object would cause issues
     pub async fn can_drop(&self, obj: &ObjectRef) -> DropAnalysis {
         let dependents = self.get_all_dependents(obj).await;
-        
+
         DropAnalysis {
             can_drop: dependents.is_empty(),
             affected_objects: dependents.iter().cloned().collect(),
@@ -139,7 +141,11 @@ impl DependencyGraph {
     }
 
     /// Get dependency chain
-    pub async fn get_dependency_chain(&self, from: &ObjectRef, to: &ObjectRef) -> Option<Vec<ObjectRef>> {
+    pub async fn get_dependency_chain(
+        &self,
+        from: &ObjectRef,
+        to: &ObjectRef,
+    ) -> Option<Vec<ObjectRef>> {
         let mut visited = HashSet::new();
         let mut queue = vec![(from.clone(), vec![from.clone()])];
 

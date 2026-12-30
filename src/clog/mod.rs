@@ -1,8 +1,8 @@
 //! Clog Module - Commit Log (Transaction Status)
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Transaction status bits
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -67,7 +67,8 @@ impl ClogPage {
 
         if byte_offset < self.data.len() {
             let mask = !(0x03 << bit_offset);
-            self.data[byte_offset] = (self.data[byte_offset] & mask) | (status.to_bits() << bit_offset);
+            self.data[byte_offset] =
+                (self.data[byte_offset] & mask) | (status.to_bits() << bit_offset);
         }
     }
 }
@@ -107,7 +108,9 @@ impl CommitLog {
         let page_num = Self::get_page_number(xid);
         let mut pages = self.pages.write().await;
 
-        let page = pages.entry(page_num).or_insert_with(|| ClogPage::new(page_num));
+        let page = pages
+            .entry(page_num)
+            .or_insert_with(|| ClogPage::new(page_num));
         page.set_status(xid, status);
     }
 

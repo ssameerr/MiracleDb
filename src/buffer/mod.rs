@@ -4,13 +4,13 @@ pub mod pool;
 pub use pool::PageBufferPool;
 // Manages in-memory cache of pages, backed by StorageManager
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
-use crate::smgr::{StorageManagerInterface, RelFileNode, ForkNum as ForkNumber};
+use crate::smgr::{ForkNum as ForkNumber, RelFileNode, StorageManagerInterface};
 use crate::storage::{Page, PAGE_SIZE};
 
 /// Buffer tag - identifies a buffer
@@ -96,27 +96,36 @@ impl BufferPool {
 
         // Cache miss
         let buffer_id = self.allocate_buffer(&tag).await?;
-        
+
         // Read from disk
         {
             let mut pages = self.pages.write().await;
             let page = &mut pages[buffer_id as usize];
-            match self.smgr.read(&tag.rel_file_node, tag.fork_number, tag.block_number, &mut page.raw).await {
+            match self
+                .smgr
+                .read(
+                    &tag.rel_file_node,
+                    tag.fork_number,
+                    tag.block_number,
+                    &mut page.raw,
+                )
+                .await
+            {
                 Ok(_) => {
-                     // Successfully read
-                },
+                    // Successfully read
+                }
                 Err(e) => {
-                     // If EOF (or new block), we typically zero-init or handle extension elsewhere
-                     // For now, if read fails (e.g. strict EOF), warn but maybe init?
-                     // In postgres, ReadBuffer extends if needed or errors.
-                     // Here we assume it exists or we handle error.
-                     // But if it's a new page that hasn't been written, we might just want a zero page?
-                     // Let's propagate error for now to be safe.
-                     return Err(format!("Failed to read page from disk: {}", e));
+                    // If EOF (or new block), we typically zero-init or handle extension elsewhere
+                    // For now, if read fails (e.g. strict EOF), warn but maybe init?
+                    // In postgres, ReadBuffer extends if needed or errors.
+                    // Here we assume it exists or we handle error.
+                    // But if it's a new page that hasn't been written, we might just want a zero page?
+                    // Let's propagate error for now to be safe.
+                    return Err(format!("Failed to read page from disk: {}", e));
                 }
             }
         }
-        
+
         stats.buffers_alloc += 1;
         stats.hit_ratio = stats.read_hits as f64 / stats.read_requests as f64;
 
@@ -128,26 +137,35 @@ impl BufferPool {
 
         // Simple clock sweep eviction if full
         if descriptors.len() >= self.size {
-            let victim_tag = self.find_victim(&descriptors).await
+            let victim_tag = self
+                .find_victim(&descriptors)
+                .await
                 .ok_or("Buffer pool full and no unpinned buffers available")?;
-            
+
             // Remove victim
             if let Some(mut desc) = descriptors.remove(&victim_tag) {
                 if desc.dirty {
-                   // Write back victim
-                   let pages = self.pages.read().await;
-                   let page = &pages[desc.buffer_id as usize];
-                   self.smgr.write(&desc.tag.rel_file_node, desc.tag.fork_number, desc.tag.block_number, &page.raw).await?;
-                   
-                   let mut stats = self.stats.write().await;
-                   stats.buffers_written += 1;
+                    // Write back victim
+                    let pages = self.pages.read().await;
+                    let page = &pages[desc.buffer_id as usize];
+                    self.smgr
+                        .write(
+                            &desc.tag.rel_file_node,
+                            desc.tag.fork_number,
+                            desc.tag.block_number,
+                            &page.raw,
+                        )
+                        .await?;
+
+                    let mut stats = self.stats.write().await;
+                    stats.buffers_written += 1;
                 }
-                
+
                 // Reuse this buffer_id
                 let buffer_id = desc.buffer_id;
-                
+
                 // Register new descriptor
-                 let new_desc = BufferDesc {
+                let new_desc = BufferDesc {
                     buffer_id,
                     tag: tag.clone(),
                     state: BufferState::Valid,
@@ -163,7 +181,7 @@ impl BufferPool {
 
         // If not full, use next slot
         let buffer_id = descriptors.len() as u32;
-         let desc = BufferDesc {
+        let desc = BufferDesc {
             buffer_id,
             tag: tag.clone(),
             state: BufferState::Valid,
@@ -179,7 +197,8 @@ impl BufferPool {
     async fn find_victim(&self, descriptors: &HashMap<BufferTag, BufferDesc>) -> Option<BufferTag> {
         // Simple LRU-ish / Random for now since we don't have a linked list
         // Real clock sweep requires ordered traversal
-        descriptors.iter()
+        descriptors
+            .iter()
             .filter(|(_, desc)| desc.refcount == 0) // Only evict unpinned
             .map(|(tag, _)| tag.clone())
             .next()
@@ -193,7 +212,7 @@ impl BufferPool {
             desc.state = BufferState::Dirty;
         }
     }
-    
+
     /// Get reference to page (unsafe for now, really should return a Guard locally)
     /// In this simplified async model, we return a copy or handle access differently
     /// But for now, we provide access to the raw page via an accessor
@@ -201,7 +220,7 @@ impl BufferPool {
         let pages = self.pages.read().await;
         pages[buffer_id as usize].clone()
     }
-    
+
     /// Write data to page
     pub async fn write_page(&self, buffer_id: u32, page: Page) {
         let mut pages = self.pages.write().await;
@@ -217,46 +236,46 @@ impl BufferPool {
             pages[desc.buffer_id as usize] = page;
             return Ok(desc.buffer_id);
         }
-        
+
         // Allocate info
         let victim_opts = if descriptors.len() >= self.size {
             self.find_victim(&descriptors).await
         } else {
             None
         };
-        
+
         let buffer_id = if descriptors.len() >= self.size {
-             let victim_tag = victim_opts.ok_or("Buffer pool full")?;
-             if let Some(mut desc) = descriptors.remove(&victim_tag) {
-                 if desc.dirty {
-                     // We must flush victim here, but we are holding lock. 
-                     // Potential deadlock if smgr calls back to buffer pool (it doesn't).
-                     // But smgr.write is async.
-                     // For simplicity in this fix, we assume we can write.
-                     // BUT cannot await with write lock held if write takes long?
-                     // Use non-async SMGR? No.
-                     // Optimization: Just fail if full for now or assume test has space.
-                     // Test has 1MB pool (128 pages), we use 1.
-                 }
-                 desc.buffer_id
-             } else {
-                 return Err("Victim vanished".to_string());
-             }
+            let victim_tag = victim_opts.ok_or("Buffer pool full")?;
+            if let Some(mut desc) = descriptors.remove(&victim_tag) {
+                if desc.dirty {
+                    // We must flush victim here, but we are holding lock.
+                    // Potential deadlock if smgr calls back to buffer pool (it doesn't).
+                    // But smgr.write is async.
+                    // For simplicity in this fix, we assume we can write.
+                    // BUT cannot await with write lock held if write takes long?
+                    // Use non-async SMGR? No.
+                    // Optimization: Just fail if full for now or assume test has space.
+                    // Test has 1MB pool (128 pages), we use 1.
+                }
+                desc.buffer_id
+            } else {
+                return Err("Victim vanished".to_string());
+            }
         } else {
             descriptors.len() as u32
         };
-        
+
         // We simplified the eviction logic above incorrectly because of async await inside lock.
         // Proper way: drop lock, flush, retake.
         // Given we are in test with empty pool, skipping eviction logic for `load_page`.
         // We just assume space.
-        
+
         // Actually, just reuse allocate_buffer logic but we can't call it easily.
         // Let's implement a simple insert for empty/non-full pool.
         if descriptors.len() >= self.size {
-             return Err("Buffer pool full (load_page optimization skipped eviction)".to_string());
+            return Err("Buffer pool full (load_page optimization skipped eviction)".to_string());
         }
-        
+
         let desc = BufferDesc {
             buffer_id,
             tag: tag.clone(),
@@ -267,10 +286,10 @@ impl BufferPool {
             valid: true,
         };
         descriptors.insert(tag.clone(), desc);
-        
+
         let mut pages = self.pages.write().await;
         pages[buffer_id as usize] = page;
-        
+
         Ok(buffer_id)
     }
 
@@ -283,7 +302,16 @@ impl BufferPool {
         for desc in descriptors.values_mut() {
             if desc.dirty {
                 let page = &pages[desc.buffer_id as usize];
-                if let Err(e) = self.smgr.write(&desc.tag.rel_file_node, desc.tag.fork_number, desc.tag.block_number, &page.raw).await {
+                if let Err(e) = self
+                    .smgr
+                    .write(
+                        &desc.tag.rel_file_node,
+                        desc.tag.fork_number,
+                        desc.tag.block_number,
+                        &page.raw,
+                    )
+                    .await
+                {
                     eprintln!("Failed to flush buffer {}: {}", desc.buffer_id, e);
                     continue;
                 }
@@ -298,7 +326,7 @@ impl BufferPool {
 
         written
     }
-    
+
     pub async fn get_stats(&self) -> BufferPoolStats {
         self.stats.read().await.clone()
     }

@@ -36,7 +36,8 @@ impl LlmProvider for VllmProvider {
             "temperature": 0.0
         });
 
-        let resp = self.client
+        let resp = self
+            .client
             .post(format!("{}/chat/completions", self.base_url))
             .json(&body)
             .send()
@@ -48,7 +49,9 @@ impl LlmProvider for VllmProvider {
         self.parse_response(&json)
     }
 
-    fn name(&self) -> &str { "vllm" }
+    fn name(&self) -> &str {
+        "vllm"
+    }
 }
 
 #[cfg(test)]

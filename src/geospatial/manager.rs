@@ -1,13 +1,13 @@
 //! Spatial Index Manager - Manages R-tree spatial indexes for geospatial queries
 
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use serde::{Serialize, Deserialize};
-use chrono::{DateTime, Utc};
 
-use super::{SpatialIndex, PointData, RowId};
 use super::config::SpatialIndexConfig;
+use super::{PointData, RowId, SpatialIndex};
 
 /// Metadata for a spatial index
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -63,7 +63,7 @@ impl SpatialIndexManager {
 
     /// Generate index key from table and column names
     fn index_key(table_name: &str, column_x: &str, column_y: &str) -> String {
-        format!("{}_{}_{}",  table_name, column_x, column_y)
+        format!("{}_{}_{}", table_name, column_x, column_y)
     }
 
     /// Create a new spatial index for a table
@@ -83,7 +83,11 @@ impl SpatialIndexManager {
         {
             let indexes = self.indexes.read().unwrap();
             if indexes.contains_key(&key) {
-                return Err(format!("Spatial index already exists for {}.{},{}", table_name, column_x, column_y).into());
+                return Err(format!(
+                    "Spatial index already exists for {}.{},{}",
+                    table_name, column_x, column_y
+                )
+                .into());
             }
         }
 
@@ -124,7 +128,12 @@ impl SpatialIndexManager {
         // Persist empty index
         self.persist_index(&key)?;
 
-        tracing::info!("Created spatial index for {}.{},{}", table_name, column_x, column_y);
+        tracing::info!(
+            "Created spatial index for {}.{},{}",
+            table_name,
+            column_x,
+            column_y
+        );
 
         Ok(metadata)
     }
@@ -141,8 +150,12 @@ impl SpatialIndexManager {
         // Get index path before removing
         let index_path = {
             let indexes = self.indexes.read().unwrap();
-            let managed_index = indexes.get(&key)
-                .ok_or_else(|| format!("Spatial index not found for {}.{},{}", table_name, column_x, column_y))?;
+            let managed_index = indexes.get(&key).ok_or_else(|| {
+                format!(
+                    "Spatial index not found for {}.{},{}",
+                    table_name, column_x, column_y
+                )
+            })?;
             let guard = managed_index.read().unwrap();
             guard.metadata.index_path.clone()
         };
@@ -159,7 +172,12 @@ impl SpatialIndexManager {
             tracing::info!("Deleted spatial index file: {:?}", index_path);
         }
 
-        tracing::info!("Dropped spatial index for {}.{},{}", table_name, column_x, column_y);
+        tracing::info!(
+            "Dropped spatial index for {}.{},{}",
+            table_name,
+            column_x,
+            column_y
+        );
 
         Ok(())
     }
@@ -174,8 +192,12 @@ impl SpatialIndexManager {
         let key = Self::index_key(table_name, column_x, column_y);
         let indexes = self.indexes.read().unwrap();
 
-        let managed_index = indexes.get(&key)
-            .ok_or_else(|| format!("Spatial index not found for {}.{},{}", table_name, column_x, column_y))?;
+        let managed_index = indexes.get(&key).ok_or_else(|| {
+            format!(
+                "Spatial index not found for {}.{},{}",
+                table_name, column_x, column_y
+            )
+        })?;
 
         let guard = managed_index.read().unwrap();
         Ok(guard.metadata.clone())
@@ -184,7 +206,8 @@ impl SpatialIndexManager {
     /// List all spatial indexes
     pub fn list_indexes(&self) -> Vec<SpatialIndexMetadata> {
         let indexes = self.indexes.read().unwrap();
-        indexes.values()
+        indexes
+            .values()
             .map(|managed_index| {
                 let guard = managed_index.read().unwrap();
                 guard.metadata.clone()
@@ -195,7 +218,8 @@ impl SpatialIndexManager {
     /// List spatial indexes for a specific table
     pub fn list_table_indexes(&self, table_name: &str) -> Vec<SpatialIndexMetadata> {
         let indexes = self.indexes.read().unwrap();
-        indexes.values()
+        indexes
+            .values()
             .filter_map(|managed_index| {
                 let guard = managed_index.read().unwrap();
                 if guard.metadata.table_name == table_name {
@@ -221,8 +245,12 @@ impl SpatialIndexManager {
         let key = Self::index_key(table_name, column_x, column_y);
         let indexes = self.indexes.read().unwrap();
 
-        let managed_index = indexes.get(&key)
-            .ok_or_else(|| format!("Spatial index not found for {}.{},{}", table_name, column_x, column_y))?;
+        let managed_index = indexes.get(&key).ok_or_else(|| {
+            format!(
+                "Spatial index not found for {}.{},{}",
+                table_name, column_x, column_y
+            )
+        })?;
 
         let guard = managed_index.read().unwrap();
         Ok(guard.index.search_box(min_x, min_y, max_x, max_y))
@@ -240,8 +268,12 @@ impl SpatialIndexManager {
         let key = Self::index_key(table_name, column_x, column_y);
         let indexes = self.indexes.read().unwrap();
 
-        let managed_index = indexes.get(&key)
-            .ok_or_else(|| format!("Spatial index not found for {}.{},{}", table_name, column_x, column_y))?;
+        let managed_index = indexes.get(&key).ok_or_else(|| {
+            format!(
+                "Spatial index not found for {}.{},{}",
+                table_name, column_x, column_y
+            )
+        })?;
 
         let guard = managed_index.read().unwrap();
         Ok(guard.index.nearest_neighbor(x, y))
@@ -260,8 +292,12 @@ impl SpatialIndexManager {
         let key = Self::index_key(table_name, column_x, column_y);
         let indexes = self.indexes.read().unwrap();
 
-        let managed_index = indexes.get(&key)
-            .ok_or_else(|| format!("Spatial index not found for {}.{},{}", table_name, column_x, column_y))?;
+        let managed_index = indexes.get(&key).ok_or_else(|| {
+            format!(
+                "Spatial index not found for {}.{},{}",
+                table_name, column_x, column_y
+            )
+        })?;
 
         {
             let mut guard = managed_index.write().unwrap();
@@ -283,7 +319,10 @@ impl SpatialIndexManager {
         row_id: RowId,
     ) -> Result<(), Box<dyn std::error::Error>> {
         // For now, we'll log a warning. Full implementation would require rebuilding the tree
-        tracing::warn!("delete_point called for row_id {} - requires index rebuild for full effect", row_id);
+        tracing::warn!(
+            "delete_point called for row_id {} - requires index rebuild for full effect",
+            row_id
+        );
 
         // Update metadata
         let key = Self::index_key(table_name, column_x, column_y);
@@ -331,8 +370,12 @@ impl SpatialIndexManager {
         let key = Self::index_key(table_name, column_x, column_y);
         let indexes = self.indexes.read().unwrap();
 
-        let managed_index = indexes.get(&key)
-            .ok_or_else(|| format!("Spatial index not found for {}.{},{}", table_name, column_x, column_y))?;
+        let managed_index = indexes.get(&key).ok_or_else(|| {
+            format!(
+                "Spatial index not found for {}.{},{}",
+                table_name, column_x, column_y
+            )
+        })?;
 
         {
             let mut guard = managed_index.write().unwrap();
@@ -354,8 +397,13 @@ impl SpatialIndexManager {
         // Persist to disk
         self.persist_index(&key)?;
 
-        tracing::info!("Rebuilt spatial index for {}.{},{} with {} points",
-            table_name, column_x, column_y, points.len());
+        tracing::info!(
+            "Rebuilt spatial index for {}.{},{} with {} points",
+            table_name,
+            column_x,
+            column_y,
+            points.len()
+        );
 
         Ok(())
     }
@@ -364,7 +412,8 @@ impl SpatialIndexManager {
     fn persist_index(&self, key: &str) -> Result<(), Box<dyn std::error::Error>> {
         let indexes = self.indexes.read().unwrap();
 
-        let managed_index = indexes.get(key)
+        let managed_index = indexes
+            .get(key)
             .ok_or_else(|| format!("Spatial index not found for key: {}", key))?;
 
         let guard = managed_index.read().unwrap();
@@ -404,7 +453,11 @@ impl SpatialIndexManager {
 
         // Check if files exist
         if !index_path.exists() || !metadata_path.exists() {
-            return Err(format!("Spatial index files not found for {}.{},{}", table_name, column_x, column_y).into());
+            return Err(format!(
+                "Spatial index files not found for {}.{},{}",
+                table_name, column_x, column_y
+            )
+            .into());
         }
 
         // Load index
@@ -414,10 +467,7 @@ impl SpatialIndexManager {
         let metadata_json = std::fs::read_to_string(&metadata_path)?;
         let metadata: SpatialIndexMetadata = serde_json::from_str(&metadata_json)?;
 
-        let managed_index = ManagedSpatialIndex {
-            index,
-            metadata,
-        };
+        let managed_index = ManagedSpatialIndex { index, metadata };
 
         // Store in memory
         {
@@ -425,7 +475,12 @@ impl SpatialIndexManager {
             indexes.insert(key.clone(), Arc::new(RwLock::new(managed_index)));
         }
 
-        tracing::info!("Loaded spatial index for {}.{},{}", table_name, column_x, column_y);
+        tracing::info!(
+            "Loaded spatial index for {}.{},{}",
+            table_name,
+            column_x,
+            column_y
+        );
 
         Ok(())
     }
@@ -440,17 +495,28 @@ impl SpatialIndexManager {
                 let path = entry.path();
 
                 if path.extension().and_then(|s| s.to_str()) == Some("json")
-                    && path.file_stem()
+                    && path
+                        .file_stem()
                         .and_then(|s| s.to_str())
                         .map(|s| s.ends_with(".meta"))
                         .unwrap_or(false)
                 {
                     // Parse metadata to get table and column names
                     if let Ok(metadata_json) = std::fs::read_to_string(&path) {
-                        if let Ok(metadata) = serde_json::from_str::<SpatialIndexMetadata>(&metadata_json) {
-                            match self.load_index(&metadata.table_name, &metadata.column_x, &metadata.column_y) {
+                        if let Ok(metadata) =
+                            serde_json::from_str::<SpatialIndexMetadata>(&metadata_json)
+                        {
+                            match self.load_index(
+                                &metadata.table_name,
+                                &metadata.column_x,
+                                &metadata.column_y,
+                            ) {
                                 Ok(_) => loaded_count += 1,
-                                Err(e) => tracing::warn!("Failed to load spatial index from {:?}: {}", path, e),
+                                Err(e) => tracing::warn!(
+                                    "Failed to load spatial index from {:?}: {}",
+                                    path,
+                                    e
+                                ),
                             }
                         }
                     }
@@ -477,12 +543,15 @@ mod tests {
         let manager = SpatialIndexManager::new(temp_dir.path().to_str().unwrap());
 
         // Create index
-        let metadata = manager.create_index(
-            "test_table",
-            "longitude",
-            "latitude",
-            SpatialIndexConfig::default(),
-        ).await.unwrap();
+        let metadata = manager
+            .create_index(
+                "test_table",
+                "longitude",
+                "latitude",
+                SpatialIndexConfig::default(),
+            )
+            .await
+            .unwrap();
 
         assert_eq!(metadata.table_name, "test_table");
         assert_eq!(metadata.column_x, "longitude");
@@ -490,10 +559,14 @@ mod tests {
         assert_eq!(metadata.point_count, 0);
 
         // Drop index
-        manager.drop_index("test_table", "longitude", "latitude").unwrap();
+        manager
+            .drop_index("test_table", "longitude", "latitude")
+            .unwrap();
 
         // Verify it's gone
-        assert!(manager.get_metadata("test_table", "longitude", "latitude").is_err());
+        assert!(manager
+            .get_metadata("test_table", "longitude", "latitude")
+            .is_err());
     }
 
     #[tokio::test]
@@ -502,20 +575,26 @@ mod tests {
         let manager = SpatialIndexManager::new(temp_dir.path().to_str().unwrap());
 
         // Create index
-        manager.create_index(
-            "locations",
-            "lon",
-            "lat",
-            SpatialIndexConfig::default(),
-        ).await.unwrap();
+        manager
+            .create_index("locations", "lon", "lat", SpatialIndexConfig::default())
+            .await
+            .unwrap();
 
         // Insert points (NYC, LA, Chicago)
-        manager.insert_point("locations", "lon", "lat", -74.0060, 40.7128, 1).unwrap();
-        manager.insert_point("locations", "lon", "lat", -118.2437, 34.0522, 2).unwrap();
-        manager.insert_point("locations", "lon", "lat", -87.6298, 41.8781, 3).unwrap();
+        manager
+            .insert_point("locations", "lon", "lat", -74.0060, 40.7128, 1)
+            .unwrap();
+        manager
+            .insert_point("locations", "lon", "lat", -118.2437, 34.0522, 2)
+            .unwrap();
+        manager
+            .insert_point("locations", "lon", "lat", -87.6298, 41.8781, 3)
+            .unwrap();
 
         // Search box covering NYC and Chicago (roughly)
-        let results = manager.search_box("locations", "lon", "lat", -90.0, 40.0, -70.0, 42.0).unwrap();
+        let results = manager
+            .search_box("locations", "lon", "lat", -90.0, 40.0, -70.0, 42.0)
+            .unwrap();
 
         assert_eq!(results.len(), 2);
         assert!(results.contains(&1)); // NYC
@@ -528,19 +607,23 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let manager = SpatialIndexManager::new(temp_dir.path().to_str().unwrap());
 
-        manager.create_index(
-            "locations",
-            "lon",
-            "lat",
-            SpatialIndexConfig::default(),
-        ).await.unwrap();
+        manager
+            .create_index("locations", "lon", "lat", SpatialIndexConfig::default())
+            .await
+            .unwrap();
 
         // Insert points
-        manager.insert_point("locations", "lon", "lat", -74.0, 40.7, 1).unwrap();
-        manager.insert_point("locations", "lon", "lat", -118.2, 34.0, 2).unwrap();
+        manager
+            .insert_point("locations", "lon", "lat", -74.0, 40.7, 1)
+            .unwrap();
+        manager
+            .insert_point("locations", "lon", "lat", -118.2, 34.0, 2)
+            .unwrap();
 
         // Find nearest to a point close to NYC
-        let nearest = manager.nearest_neighbor("locations", "lon", "lat", -74.1, 40.8).unwrap();
+        let nearest = manager
+            .nearest_neighbor("locations", "lon", "lat", -74.1, 40.8)
+            .unwrap();
 
         assert_eq!(nearest, Some(1)); // Should be NYC
     }
@@ -550,28 +633,26 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let manager = SpatialIndexManager::new(temp_dir.path().to_str().unwrap());
 
-        manager.create_index(
-            "locations",
-            "lon",
-            "lat",
-            SpatialIndexConfig::default(),
-        ).await.unwrap();
+        manager
+            .create_index("locations", "lon", "lat", SpatialIndexConfig::default())
+            .await
+            .unwrap();
 
         // Rebuild with bulk points
-        let points = vec![
-            (-74.0, 40.7, 1),
-            (-118.2, 34.0, 2),
-            (-87.6, 41.9, 3),
-        ];
+        let points = vec![(-74.0, 40.7, 1), (-118.2, 34.0, 2), (-87.6, 41.9, 3)];
 
-        manager.rebuild_index("locations", "lon", "lat", points).unwrap();
+        manager
+            .rebuild_index("locations", "lon", "lat", points)
+            .unwrap();
 
         // Verify point count
         let metadata = manager.get_metadata("locations", "lon", "lat").unwrap();
         assert_eq!(metadata.point_count, 3);
 
         // Verify search works
-        let results = manager.search_box("locations", "lon", "lat", -90.0, 40.0, -70.0, 42.0).unwrap();
+        let results = manager
+            .search_box("locations", "lon", "lat", -90.0, 40.0, -70.0, 42.0)
+            .unwrap();
         assert_eq!(results.len(), 2);
     }
 }

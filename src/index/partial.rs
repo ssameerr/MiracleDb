@@ -1,4 +1,4 @@
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// A partial index only covers rows matching a filter predicate.
@@ -8,7 +8,7 @@ pub struct PartialIndex {
     pub name: String,
     pub table: String,
     pub columns: Vec<String>,
-    pub filter: String,         // SQL WHERE clause
+    pub filter: String, // SQL WHERE clause
     pub indexed_row_ids: Vec<u64>,
 }
 
@@ -54,7 +54,9 @@ pub struct PartialIndexManager {
 
 impl PartialIndexManager {
     pub fn new() -> Self {
-        Self { indexes: HashMap::new() }
+        Self {
+            indexes: HashMap::new(),
+        }
     }
 
     /// Register a new partial index definition.

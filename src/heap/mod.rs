@@ -1,13 +1,13 @@
 //! Heap Module - Heap table access
 //! Implements Slotted Page layout on top of BufferPool
 
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 use crate::buffer::{BufferPool, BufferTag};
-use crate::smgr::{RelFileNode, ForkNum as ForkNumber};
-use crate::storage::{PAGE_SIZE, Page, PageHeader, ItemPointer};
+use crate::smgr::{ForkNum as ForkNumber, RelFileNode};
+use crate::storage::{ItemPointer, Page, PageHeader, PAGE_SIZE};
 
 /// Heap tuple header
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -135,25 +135,27 @@ impl<'a> SlottedPage<'a> {
     fn set_upper(&mut self, val: u16) {
         self.page.raw[14..16].copy_from_slice(&val.to_le_bytes());
     }
-    
+
     // Init page if empty
     fn init_if_new(&mut self) {
         if self.get_upper() == 0 {
-             self.set_lower(HEADER_SIZE as u16);
-             self.set_upper(PAGE_SIZE as u16);
+            self.set_lower(HEADER_SIZE as u16);
+            self.set_upper(PAGE_SIZE as u16);
         }
     }
 
     fn free_space(&self) -> usize {
         let lower = self.get_lower() as usize;
         let upper = self.get_upper() as usize;
-        if upper < lower { return 0; }
+        if upper < lower {
+            return 0;
+        }
         upper - lower
     }
 
     fn add_item(&mut self, data: &[u8]) -> Option<u16> {
         self.init_if_new();
-        
+
         // Need space for itemId (4 bytes) + data
         if self.free_space() < data.len() + ITEM_ID_SIZE {
             return None;
@@ -161,43 +163,53 @@ impl<'a> SlottedPage<'a> {
 
         let lower = self.get_lower() as usize;
         let upper = self.get_upper() as usize;
-        
+
         let new_upper = upper - data.len();
-        
+
         // Write data
         self.page.raw[new_upper..upper].copy_from_slice(data);
         self.set_upper(new_upper as u16);
-        
+
         // Write ItemId at lower
         let item_idx = (lower - HEADER_SIZE) / ITEM_ID_SIZE;
         let offset = new_upper as u16;
         let len = data.len() as u16;
-        
+
         // ItemId = offset(2) + len(2)
-        self.page.raw[lower..lower+2].copy_from_slice(&offset.to_le_bytes());
-        self.page.raw[lower+2..lower+4].copy_from_slice(&len.to_le_bytes());
-        
+        self.page.raw[lower..lower + 2].copy_from_slice(&offset.to_le_bytes());
+        self.page.raw[lower + 2..lower + 4].copy_from_slice(&len.to_le_bytes());
+
         self.set_lower((lower + ITEM_ID_SIZE) as u16);
-        
+
         Some(item_idx as u16)
     }
 
     fn get_item(&self, index: u16) -> Option<Vec<u8>> {
-         let lower = self.get_lower() as usize;
-         let item_offset = HEADER_SIZE + (index as usize * ITEM_ID_SIZE);
-         
-         if item_offset + ITEM_ID_SIZE > lower {
-             return None; // Index out of bounds
-         }
-         
-         let offset = u16::from_le_bytes(self.page.raw[item_offset..item_offset+2].try_into().unwrap()) as usize;
-         let len = u16::from_le_bytes(self.page.raw[item_offset+2..item_offset+4].try_into().unwrap()) as usize;
-         
-         if offset == 0 || len == 0 { return None; } // Unused/Deleted
-         
-         Some(self.page.raw[offset..offset+len].to_vec())
+        let lower = self.get_lower() as usize;
+        let item_offset = HEADER_SIZE + (index as usize * ITEM_ID_SIZE);
+
+        if item_offset + ITEM_ID_SIZE > lower {
+            return None; // Index out of bounds
+        }
+
+        let offset = u16::from_le_bytes(
+            self.page.raw[item_offset..item_offset + 2]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let len = u16::from_le_bytes(
+            self.page.raw[item_offset + 2..item_offset + 4]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+
+        if offset == 0 || len == 0 {
+            return None;
+        } // Unused/Deleted
+
+        Some(self.page.raw[offset..offset + len].to_vec())
     }
-    
+
     fn item_count(&self) -> u16 {
         let lower = self.get_lower() as usize;
         if lower < HEADER_SIZE {
@@ -226,9 +238,13 @@ impl HeapRelation {
             smgr: None,
         }
     }
-    
+
     /// Create with SMGR reference for full functionality
-    pub fn with_smgr(rel_file_node: RelFileNode, buffer_pool: Arc<BufferPool>, smgr: Arc<crate::smgr::StorageManagerInterface>) -> Self {
+    pub fn with_smgr(
+        rel_file_node: RelFileNode,
+        buffer_pool: Arc<BufferPool>,
+        smgr: Arc<crate::smgr::StorageManagerInterface>,
+    ) -> Self {
         Self {
             rel_file_node,
             buffer_pool,
@@ -236,7 +252,7 @@ impl HeapRelation {
             smgr: Some(smgr),
         }
     }
-    
+
     /// Get or refresh last block number
     async fn get_last_block(&self) -> u64 {
         let cached = self.last_block.read().await;
@@ -244,7 +260,7 @@ impl HeapRelation {
             return block;
         }
         drop(cached);
-        
+
         // Query smgr for actual block count
         if let Some(ref smgr) = self.smgr {
             if let Ok(nblocks) = smgr.nblocks(&self.rel_file_node, ForkNumber::Main).await {
@@ -258,7 +274,7 @@ impl HeapRelation {
         }
         0
     }
-    
+
     /// Update last block cache after extension
     async fn update_last_block(&self, block: u64) {
         let mut cached = self.last_block.write().await;
@@ -275,19 +291,19 @@ impl HeapRelation {
         // Start with cached last block for efficiency
         let mut block = self.get_last_block().await;
         let mut attempts = 0;
-        
+
         loop {
             let tag = BufferTag {
                 rel_file_node: self.rel_file_node.clone(),
                 fork_number: ForkNumber::Main,
                 block_number: block,
             };
-            
+
             match self.buffer_pool.read_buffer(tag.clone()).await {
                 Ok(buf_id) => {
                     let mut page = self.buffer_pool.get_page(buf_id).await;
                     let mut slotted = SlottedPage::new(&mut page);
-                    
+
                     if let Some(offset) = slotted.add_item(&encoded) {
                         self.buffer_pool.write_page(buf_id, page).await;
                         self.buffer_pool.mark_dirty(&tag).await;
@@ -305,10 +321,13 @@ impl HeapRelation {
                         let mut page = Page::new();
                         let mut slotted = SlottedPage::new(&mut page);
                         slotted.init_if_new();
-                        
+
                         if let Some(offset) = slotted.add_item(&encoded) {
                             // Extend relation via SMGR
-                            match smgr.extend(&self.rel_file_node, ForkNumber::Main, &page.raw).await {
+                            match smgr
+                                .extend(&self.rel_file_node, ForkNumber::Main, &page.raw)
+                                .await
+                            {
                                 Ok(new_block) => {
                                     // Pre-load into buffer pool to ensure visibility
                                     let tag = BufferTag {
@@ -334,7 +353,7 @@ impl HeapRelation {
                         let mut page = Page::new();
                         let mut slotted = SlottedPage::new(&mut page);
                         slotted.init_if_new();
-                        
+
                         if slotted.add_item(&encoded).is_some() {
                             // Write through buffer pool (will create on flush)
                             let new_tag = BufferTag {
@@ -343,7 +362,12 @@ impl HeapRelation {
                                 block_number: block,
                             };
                             // Force allocation in buffer pool
-                            if let Ok(buf_id) = self.buffer_pool.read_buffer(new_tag.clone()).await.or_else(|_| Ok::<u32, String>(0)) {
+                            if let Ok(buf_id) = self
+                                .buffer_pool
+                                .read_buffer(new_tag.clone())
+                                .await
+                                .or_else(|_| Ok::<u32, String>(0))
+                            {
                                 self.buffer_pool.write_page(buf_id, page).await;
                                 self.buffer_pool.mark_dirty(&new_tag).await;
                                 self.update_last_block(block).await;
@@ -354,42 +378,50 @@ impl HeapRelation {
                     }
                 }
             }
-            
+
             attempts += 1;
             // Limit loop for safety
-            if attempts > 1000 { return Err("Heap Full (alloc limit)".to_string()); }
+            if attempts > 1000 {
+                return Err("Heap Full (alloc limit)".to_string());
+            }
         }
     }
-    
+
     /// Scan all tuples visible to the snapshot
     pub async fn scan(&self, xmin: u64, xmax: u64, active_xids: &[u64]) -> Vec<HeapTuple> {
         let mut tuples = Vec::new();
         let mut block = 0;
-        
+
         loop {
-             let tag = BufferTag {
+            let tag = BufferTag {
                 rel_file_node: self.rel_file_node.clone(),
                 fork_number: ForkNumber::Main,
                 block_number: block,
             };
-            
+
             if let Ok(buf_id) = self.buffer_pool.read_buffer(tag).await {
                 let page = self.buffer_pool.get_page(buf_id).await;
                 let mut page_clone = page.clone();
                 let mut slotted = SlottedPage::new(&mut page_clone); // operate on clone
-                
+
                 let count = slotted.item_count();
                 for i in 0..count {
                     if let Some(data) = slotted.get_item(i) {
                         // Deserialize
                         // Header is fixed size (approx) or use bincode
                         // We used bincode for header
-                        let header_size = bincode::serialized_size(&HeapTupleHeader::default()).unwrap() as usize; 
-                        
+                        let header_size =
+                            bincode::serialized_size(&HeapTupleHeader::default()).unwrap() as usize;
+
                         if data.len() >= header_size {
-                            if let Ok(header) = bincode::deserialize::<HeapTupleHeader>(&data[..header_size]) {
+                            if let Ok(header) =
+                                bincode::deserialize::<HeapTupleHeader>(&data[..header_size])
+                            {
                                 let tuple_data = data[header_size..].to_vec();
-                                let tuple = HeapTuple { header, data: tuple_data };
+                                let tuple = HeapTuple {
+                                    header,
+                                    data: tuple_data,
+                                };
                                 if tuple.is_visible(xmin, xmax, active_xids) {
                                     tuples.push(tuple);
                                 }
@@ -402,8 +434,7 @@ impl HeapRelation {
                 break; // EOF
             }
         }
-        
+
         tuples
     }
 }
-

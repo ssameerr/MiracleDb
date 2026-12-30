@@ -6,14 +6,14 @@
 //! - Backup rotation and cleanup
 //! - Health monitoring
 
+use chrono::{DateTime, Datelike, Timelike, Utc};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
-use chrono::{DateTime, Utc, Datelike, Timelike};
-use serde::{Serialize, Deserialize};
-use tokio::time::interval;
 use tokio::sync::RwLock;
+use tokio::time::interval;
 
-use super::{BackupManager, BackupType, BackupMetadata};
+use super::{BackupManager, BackupMetadata, BackupType};
 
 /// Backup schedule configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,7 +114,10 @@ impl BackupScheduler {
 
                             // Record backup metrics
                             crate::observability::metrics::BACKUP_TOTAL
-                                .with_label_values(&[&format!("{:?}", schedule_clone.backup_type), "success"])
+                                .with_label_values(&[
+                                    &format!("{:?}", schedule_clone.backup_type),
+                                    "success",
+                                ])
                                 .inc();
 
                             crate::observability::metrics::BACKUP_SIZE_BYTES
@@ -122,10 +125,17 @@ impl BackupScheduler {
                                 .set(metadata.size_bytes as f64);
                         }
                         Err(e) => {
-                            tracing::error!("Scheduled backup '{}' failed: {}", schedule_clone.name, e);
+                            tracing::error!(
+                                "Scheduled backup '{}' failed: {}",
+                                schedule_clone.name,
+                                e
+                            );
 
                             crate::observability::metrics::BACKUP_TOTAL
-                                .with_label_values(&[&format!("{:?}", schedule_clone.backup_type), "error"])
+                                .with_label_values(&[
+                                    &format!("{:?}", schedule_clone.backup_type),
+                                    "error",
+                                ])
                                 .inc();
                         }
                     }
@@ -249,14 +259,14 @@ impl BackupScheduler {
                     .max_by_key(|b| b.created_at);
 
                 if let Some(base) = latest_full {
-                    backup_manager.create_incremental_backup(&base.id, data_dir).await
+                    backup_manager
+                        .create_incremental_backup(&base.id, data_dir)
+                        .await
                 } else {
                     Err("No full backup found for incremental backup".to_string())
                 }
             }
-            BackupType::Snapshot => {
-                Err("Snapshot backups not yet implemented".to_string())
-            }
+            BackupType::Snapshot => Err("Snapshot backups not yet implemented".to_string()),
         }
     }
 
@@ -270,7 +280,11 @@ impl BackupScheduler {
 
         for backup in backups {
             if backup.created_at < cutoff_time {
-                tracing::info!("Deleting old backup: {} (created: {})", backup.id, backup.created_at);
+                tracing::info!(
+                    "Deleting old backup: {} (created: {})",
+                    backup.id,
+                    backup.created_at
+                );
 
                 if let Err(e) = self.backup_manager.delete_backup(&backup.id).await {
                     tracing::error!("Failed to delete backup {}: {}", backup.id, e);

@@ -8,14 +8,14 @@
 //! - Adaptive eviction using access patterns
 //! - Write-through and Write-back policies
 
+use lru::LruCache;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use tokio::sync::RwLock;
-use lru::LruCache;
 use std::num::NonZeroUsize;
-use serde::{Serialize, Deserialize};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use tokio::sync::RwLock;
 
 // =============================================================================
 // Core Cache Entry
@@ -72,14 +72,24 @@ pub struct CacheMetrics {
 }
 
 impl CacheMetrics {
-    pub fn hit(&self) { self.hits.fetch_add(1, Ordering::Relaxed); }
-    pub fn miss(&self) { self.misses.fetch_add(1, Ordering::Relaxed); }
-    pub fn evict(&self) { self.evictions.fetch_add(1, Ordering::Relaxed); }
-    
+    pub fn hit(&self) {
+        self.hits.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn miss(&self) {
+        self.misses.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn evict(&self) {
+        self.evictions.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn hit_rate(&self) -> f64 {
         let h = self.hits.load(Ordering::Relaxed);
         let m = self.misses.load(Ordering::Relaxed);
-        if h + m == 0 { 0.0 } else { h as f64 / (h + m) as f64 }
+        if h + m == 0 {
+            0.0
+        } else {
+            h as f64 / (h + m) as f64
+        }
     }
 }
 
@@ -92,7 +102,7 @@ impl CacheMetrics {
 pub struct LruKCache<K: Hash + Eq + Clone, V: Clone> {
     data: RwLock<HashMap<K, CacheEntry<V>>>,
     history: RwLock<HashMap<K, Vec<u64>>>, // Access timestamps
-    k: usize, // Number of accesses to track
+    k: usize,                              // Number of accesses to track
     capacity: usize,
     metrics: CacheMetrics,
 }
@@ -130,7 +140,7 @@ impl<K: Hash + Eq + Clone, V: Clone> LruKCache<K, V> {
     pub async fn put(&self, key: K, value: V, ttl: Option<i64>) {
         let size = std::mem::size_of::<V>();
         let entry = CacheEntry::new(value, ttl, size);
-        
+
         let mut data = self.data.write().await;
         if data.len() >= self.capacity {
             self.evict_lru_k(&mut data).await;
@@ -151,17 +161,19 @@ impl<K: Hash + Eq + Clone, V: Clone> LruKCache<K, V> {
 
     async fn evict_lru_k(&self, data: &mut HashMap<K, CacheEntry<V>>) {
         let history = self.history.read().await;
-        
+
         // Find entry with oldest k-th access (or oldest if < k accesses)
-        let victim = data.keys()
+        let victim = data
+            .keys()
             .min_by_key(|k| {
-                history.get(*k)
+                history
+                    .get(*k)
                     .and_then(|times| times.first())
                     .copied()
                     .unwrap_or(0)
             })
             .cloned();
-        
+
         if let Some(key) = victim {
             data.remove(&key);
             self.metrics.evict();
@@ -181,10 +193,10 @@ impl<K: Hash + Eq + Clone, V: Clone> LruKCache<K, V> {
 /// Three-tier cache: L1 (hot), L2 (warm), L3 (cold)
 /// Automatic promotion/demotion based on access patterns
 pub struct TieredCache<K: Hash + Eq + Clone + Send + Sync, V: Clone + Send + Sync> {
-    l1: RwLock<LruCache<K, CacheEntry<V>>>,  // Hot: Small, fast
-    l2: RwLock<LruCache<K, CacheEntry<V>>>,  // Warm: Medium
-    l3: RwLock<LruCache<K, CacheEntry<V>>>,  // Cold: Large, slower
-    promotion_threshold: u64,  // Accesses needed to promote
+    l1: RwLock<LruCache<K, CacheEntry<V>>>, // Hot: Small, fast
+    l2: RwLock<LruCache<K, CacheEntry<V>>>, // Warm: Medium
+    l3: RwLock<LruCache<K, CacheEntry<V>>>, // Cold: Large, slower
+    promotion_threshold: u64,               // Accesses needed to promote
     metrics: CacheMetrics,
 }
 
@@ -228,7 +240,7 @@ impl<K: Hash + Eq + Clone + Send + Sync, V: Clone + Send + Sync> TieredCache<K, 
                 None
             }
         };
-        
+
         if let Some((value, entry_clone, should_promote)) = l2_result {
             if should_promote {
                 self.promote_to_l1(key.clone(), entry_clone).await;
@@ -253,7 +265,7 @@ impl<K: Hash + Eq + Clone + Send + Sync, V: Clone + Send + Sync> TieredCache<K, 
                 None
             }
         };
-        
+
         if let Some((value, entry_clone, should_promote)) = l3_result {
             if should_promote {
                 self.promote_to_l2(key.clone(), entry_clone).await;
@@ -324,7 +336,7 @@ impl LLMCache {
     pub async fn get(&self, prompt: &str, model: &str, temperature: f32) -> Option<String> {
         let hash = Self::hash_prompt(prompt, model, temperature);
         let mut cache = self.cache.write().await;
-        
+
         if let Some(entry) = cache.get(&hash) {
             self.metrics.hit();
             Some(entry.response.clone())
@@ -334,7 +346,15 @@ impl LLMCache {
         }
     }
 
-    pub async fn put(&self, prompt: &str, model: &str, temperature: f32, response: String, tokens: u32, latency_ms: u32) {
+    pub async fn put(
+        &self,
+        prompt: &str,
+        model: &str,
+        temperature: f32,
+        response: String,
+        tokens: u32,
+        latency_ms: u32,
+    ) {
         let hash = Self::hash_prompt(prompt, model, temperature);
         let entry = LLMCacheEntry {
             prompt_hash: hash,
@@ -344,7 +364,7 @@ impl LLMCache {
             latency_ms,
             created_at: chrono::Utc::now().timestamp(),
         };
-        
+
         let mut cache = self.cache.write().await;
         cache.put(hash, entry);
     }
@@ -393,7 +413,7 @@ impl EmbeddingCache {
     pub async fn get(&self, text: &str) -> Option<Vec<f32>> {
         let hash = Self::hash_text(text);
         let mut cache = self.cache.write().await;
-        
+
         if let Some(entry) = cache.get(&hash) {
             self.metrics.hit();
             Some(entry.embedding.clone())
@@ -406,17 +426,17 @@ impl EmbeddingCache {
     pub async fn put(&self, text: &str, embedding: Vec<f32>, model: &str) {
         let hash = Self::hash_text(text);
         let dim = embedding.len();
-        
+
         let entry = EmbeddingEntry {
             text_hash: hash,
             embedding: embedding.clone(),
             model: model.to_string(),
             dimension: dim,
         };
-        
+
         let mut cache = self.cache.write().await;
         cache.put(hash, entry);
-        
+
         // Add to similarity index
         let mut vectors = self.vectors.write().await;
         vectors.push((hash, embedding));
@@ -426,13 +446,19 @@ impl EmbeddingCache {
     }
 
     /// Find similar embeddings by cosine similarity
-    pub async fn find_similar(&self, query: &[f32], top_k: usize, threshold: f32) -> Vec<(u64, f32)> {
+    pub async fn find_similar(
+        &self,
+        query: &[f32],
+        top_k: usize,
+        threshold: f32,
+    ) -> Vec<(u64, f32)> {
         let vectors = self.vectors.read().await;
-        let mut similarities: Vec<(u64, f32)> = vectors.iter()
+        let mut similarities: Vec<(u64, f32)> = vectors
+            .iter()
             .map(|(hash, vec)| (*hash, cosine_similarity(query, vec)))
             .filter(|(_, sim)| *sim >= threshold)
             .collect();
-        
+
         similarities.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         similarities.truncate(top_k);
         similarities
@@ -440,13 +466,19 @@ impl EmbeddingCache {
 }
 
 fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
-    if a.len() != b.len() { return 0.0; }
-    
+    if a.len() != b.len() {
+        return 0.0;
+    }
+
     let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
     let norm_a: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
     let norm_b: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
-    
-    if norm_a == 0.0 || norm_b == 0.0 { 0.0 } else { dot / (norm_a * norm_b) }
+
+    if norm_a == 0.0 || norm_b == 0.0 {
+        0.0
+    } else {
+        dot / (norm_a * norm_b)
+    }
 }
 
 // =============================================================================
@@ -455,8 +487,8 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
 
 /// Cache that matches semantically similar queries
 pub struct SemanticCache {
-    queries: RwLock<HashMap<u64, (String, Vec<f32>)>>,  // hash -> (query, embedding)
-    results: RwLock<HashMap<u64, Vec<u8>>>,  // hash -> result
+    queries: RwLock<HashMap<u64, (String, Vec<f32>)>>, // hash -> (query, embedding)
+    results: RwLock<HashMap<u64, Vec<u8>>>,            // hash -> result
     similarity_threshold: f32,
     metrics: CacheMetrics,
 }
@@ -474,7 +506,7 @@ impl SemanticCache {
     /// Find cached result for semantically similar query
     pub async fn get_similar(&self, query_embedding: &[f32]) -> Option<Vec<u8>> {
         let queries = self.queries.read().await;
-        
+
         for (hash, (_, embedding)) in queries.iter() {
             let sim = cosine_similarity(query_embedding, embedding);
             if sim >= self.similarity_threshold {
@@ -485,17 +517,17 @@ impl SemanticCache {
                 }
             }
         }
-        
+
         self.metrics.miss();
         None
     }
 
     pub async fn put(&self, query: &str, embedding: Vec<f32>, result: Vec<u8>) {
         let hash = EmbeddingCache::hash_text(query);
-        
+
         let mut queries = self.queries.write().await;
         queries.insert(hash, (query.to_string(), embedding));
-        
+
         let mut results = self.results.write().await;
         results.insert(hash, result);
     }
@@ -555,15 +587,16 @@ impl KVStore {
     pub async fn set(&self, key: &str, value: KVValue, ttl: Option<i64>) {
         let size = std::mem::size_of_val(&value);
         let entry = CacheEntry::new(value, ttl, size);
-        
+
         // Evict if over memory limit
         while self.current_memory.load(Ordering::Relaxed) + size > self.max_memory {
             self.evict_one().await;
         }
-        
+
         let mut data = self.data.write().await;
         if let Some(old) = data.insert(key.to_string(), entry) {
-            self.current_memory.fetch_sub(old.size_bytes, Ordering::Relaxed);
+            self.current_memory
+                .fetch_sub(old.size_bytes, Ordering::Relaxed);
         }
         self.current_memory.fetch_add(size, Ordering::Relaxed);
     }
@@ -571,7 +604,8 @@ impl KVStore {
     pub async fn del(&self, key: &str) -> bool {
         let mut data = self.data.write().await;
         if let Some(entry) = data.remove(key) {
-            self.current_memory.fetch_sub(entry.size_bytes, Ordering::Relaxed);
+            self.current_memory
+                .fetch_sub(entry.size_bytes, Ordering::Relaxed);
             true
         } else {
             false
@@ -582,13 +616,16 @@ impl KVStore {
         let mut data = self.data.write().await;
         let new_val = if let Some(entry) = data.get_mut(key) {
             match &mut entry.value {
-                KVValue::Integer(v) => { *v += delta; *v }
+                KVValue::Integer(v) => {
+                    *v += delta;
+                    *v
+                }
                 _ => delta,
             }
         } else {
             delta
         };
-        
+
         if !data.contains_key(key) {
             let entry = CacheEntry::new(KVValue::Integer(new_val), None, 8);
             data.insert(key.to_string(), entry);
@@ -637,13 +674,15 @@ impl KVStore {
     async fn evict_one(&self) {
         let mut data = self.data.write().await;
         // Evict least recently used
-        let victim = data.iter()
+        let victim = data
+            .iter()
             .min_by_key(|(_, e)| e.last_access)
             .map(|(k, _)| k.clone());
-        
+
         if let Some(key) = victim {
             if let Some(entry) = data.remove(&key) {
-                self.current_memory.fetch_sub(entry.size_bytes, Ordering::Relaxed);
+                self.current_memory
+                    .fetch_sub(entry.size_bytes, Ordering::Relaxed);
                 self.metrics.evict();
             }
         }
@@ -651,18 +690,15 @@ impl KVStore {
 
     pub async fn keys(&self, pattern: &str) -> Vec<String> {
         let data = self.data.read().await;
-        let regex = regex::Regex::new(&pattern.replace("*", ".*")).unwrap_or_else(|_| regex::Regex::new(".*").unwrap());
-        data.keys()
-            .filter(|k| regex.is_match(k))
-            .cloned()
-            .collect()
+        let regex = regex::Regex::new(&pattern.replace("*", ".*"))
+            .unwrap_or_else(|_| regex::Regex::new(".*").unwrap());
+        data.keys().filter(|k| regex.is_match(k)).cloned().collect()
     }
 
     pub async fn ttl(&self, key: &str) -> Option<i64> {
         let data = self.data.read().await;
-        data.get(key).and_then(|e| {
-            e.expires_at.map(|exp| exp - chrono::Utc::now().timestamp())
-        })
+        data.get(key)
+            .and_then(|e| e.expires_at.map(|exp| exp - chrono::Utc::now().timestamp()))
     }
 }
 
@@ -683,7 +719,7 @@ struct AccessPattern {
     frequency: u64,
     recency: u64,
     size: usize,
-    access_times: Vec<u64>,  // Recent access timestamps
+    access_times: Vec<u64>, // Recent access timestamps
 }
 
 impl AccessPattern {
@@ -691,13 +727,13 @@ impl AccessPattern {
         // Combine frequency, recency, and size for eviction score
         // Higher score = more likely to keep
         let freq_score = (self.frequency as f64).ln().max(0.0);
-        let recency_score = if now > self.recency { 
-            1.0 / ((now - self.recency) as f64 + 1.0) 
-        } else { 
-            1.0 
+        let recency_score = if now > self.recency {
+            1.0 / ((now - self.recency) as f64 + 1.0)
+        } else {
+            1.0
         };
         let size_penalty = 1.0 / (self.size as f64 + 1.0);
-        
+
         freq_score * 0.4 + recency_score * 0.5 + size_penalty * 0.1
     }
 }
@@ -721,7 +757,7 @@ impl<K: Hash + Eq + Clone, V: Clone> AdaptiveCache<K, V> {
                 self.metrics.miss();
                 return None;
             }
-            
+
             // Update access pattern
             self.update_pattern(key, entry.size_bytes).await;
             self.metrics.hit();
@@ -734,13 +770,13 @@ impl<K: Hash + Eq + Clone, V: Clone> AdaptiveCache<K, V> {
 
     pub async fn put(&self, key: K, value: V, ttl: Option<i64>) {
         let size = std::mem::size_of::<V>();
-        
+
         // Evict if needed
         let mut data = self.data.write().await;
         while data.len() >= self.capacity {
             self.evict_adaptive(&mut data).await;
         }
-        
+
         let entry = CacheEntry::new(value, ttl, size);
         data.insert(key.clone(), entry);
         self.update_pattern(&key, size).await;
@@ -762,16 +798,19 @@ impl<K: Hash + Eq + Clone, V: Clone> AdaptiveCache<K, V> {
     async fn evict_adaptive(&self, data: &mut HashMap<K, CacheEntry<V>>) {
         let now = chrono::Utc::now().timestamp() as u64;
         let patterns = self.access_history.read().await;
-        
+
         // Find entry with lowest adaptive score
-        let victim = data.keys()
+        let victim = data
+            .keys()
             .min_by(|a, b| {
                 let score_a = patterns.get(*a).map(|p| p.score(now)).unwrap_or(0.0);
                 let score_b = patterns.get(*b).map(|p| p.score(now)).unwrap_or(0.0);
-                score_a.partial_cmp(&score_b).unwrap_or(std::cmp::Ordering::Equal)
+                score_a
+                    .partial_cmp(&score_b)
+                    .unwrap_or(std::cmp::Ordering::Equal)
             })
             .cloned();
-        
+
         if let Some(key) = victim {
             data.remove(&key);
             self.metrics.evict();
@@ -789,20 +828,25 @@ impl<K: Hash + Eq + Clone, V: Clone> AdaptiveCache<K, V> {
 // =============================================================================
 
 pub enum WritePolicy {
-    WriteThrough,  // Write to cache and backing store immediately
-    WriteBack,     // Write to cache, lazy flush to backing store
+    WriteThrough, // Write to cache and backing store immediately
+    WriteBack,    // Write to cache, lazy flush to backing store
 }
 
 /// Cache with configurable write policy
-pub struct WriteCache<K: Hash + Eq + Clone + Send + Sync + 'static, V: Clone + Send + Sync + 'static> {
+pub struct WriteCache<
+    K: Hash + Eq + Clone + Send + Sync + 'static,
+    V: Clone + Send + Sync + 'static,
+> {
     cache: RwLock<HashMap<K, CacheEntry<V>>>,
-    dirty: RwLock<Vec<K>>,  // Keys that need flushing (write-back)
+    dirty: RwLock<Vec<K>>, // Keys that need flushing (write-back)
     policy: WritePolicy,
     flush_threshold: usize,
     metrics: CacheMetrics,
 }
 
-impl<K: Hash + Eq + Clone + Send + Sync + 'static, V: Clone + Send + Sync + 'static> WriteCache<K, V> {
+impl<K: Hash + Eq + Clone + Send + Sync + 'static, V: Clone + Send + Sync + 'static>
+    WriteCache<K, V>
+{
     pub fn new(policy: WritePolicy, flush_threshold: usize) -> Self {
         Self {
             cache: RwLock::new(HashMap::new()),
@@ -826,7 +870,7 @@ impl<K: Hash + Eq + Clone + Send + Sync + 'static, V: Clone + Send + Sync + 'sta
 
     pub async fn put(&self, key: K, value: V) {
         let entry = CacheEntry::new(value, None, 0);
-        
+
         match self.policy {
             WritePolicy::WriteThrough => {
                 // In production: write to backing store here
@@ -837,10 +881,10 @@ impl<K: Hash + Eq + Clone + Send + Sync + 'static, V: Clone + Send + Sync + 'sta
                 let mut cache = self.cache.write().await;
                 cache.insert(key.clone(), entry);
                 drop(cache);
-                
+
                 let mut dirty = self.dirty.write().await;
                 dirty.push(key);
-                
+
                 // Flush if threshold reached
                 if dirty.len() >= self.flush_threshold {
                     drop(dirty);
@@ -853,13 +897,13 @@ impl<K: Hash + Eq + Clone + Send + Sync + 'static, V: Clone + Send + Sync + 'sta
     pub async fn flush(&self) {
         let mut dirty = self.dirty.write().await;
         let cache = self.cache.read().await;
-        
+
         for key in dirty.iter() {
             if let Some(_entry) = cache.get(key) {
                 // In production: write entry.value to backing store
             }
         }
-        
+
         dirty.clear();
     }
 
@@ -885,32 +929,38 @@ pub struct UnifiedCacheSystem {
 impl UnifiedCacheSystem {
     pub fn new() -> Self {
         Self {
-            query_cache: TieredCache::new(100, 1000, 10000),  // L1/L2/L3
+            query_cache: TieredCache::new(100, 1000, 10000), // L1/L2/L3
             llm_cache: LLMCache::new(1000),
             embedding_cache: EmbeddingCache::new(10000),
-            semantic_cache: SemanticCache::new(0.85),  // 85% similarity threshold
-            kv_store: KVStore::new(100 * 1024 * 1024),  // 100MB
+            semantic_cache: SemanticCache::new(0.85), // 85% similarity threshold
+            kv_store: KVStore::new(100 * 1024 * 1024), // 100MB
             adaptive_cache: AdaptiveCache::new(5000),
         }
     }
 
     pub fn metrics_summary(&self) -> HashMap<String, (u64, u64, f64)> {
         let mut summary = HashMap::new();
-        
+
         let llm = &self.llm_cache.metrics;
-        summary.insert("llm".to_string(), (
-            llm.hits.load(Ordering::Relaxed),
-            llm.misses.load(Ordering::Relaxed),
-            llm.hit_rate()
-        ));
-        
+        summary.insert(
+            "llm".to_string(),
+            (
+                llm.hits.load(Ordering::Relaxed),
+                llm.misses.load(Ordering::Relaxed),
+                llm.hit_rate(),
+            ),
+        );
+
         let emb = &self.embedding_cache.metrics;
-        summary.insert("embedding".to_string(), (
-            emb.hits.load(Ordering::Relaxed),
-            emb.misses.load(Ordering::Relaxed),
-            emb.hit_rate()
-        ));
-        
+        summary.insert(
+            "embedding".to_string(),
+            (
+                emb.hits.load(Ordering::Relaxed),
+                emb.misses.load(Ordering::Relaxed),
+                emb.hit_rate(),
+            ),
+        );
+
         summary
     }
 }
@@ -928,9 +978,11 @@ mod tests {
     #[tokio::test]
     async fn test_tiered_cache() {
         let cache: TieredCache<String, String> = TieredCache::new(10, 100, 1000);
-        
-        cache.put("key1".to_string(), "value1".to_string(), None).await;
-        
+
+        cache
+            .put("key1".to_string(), "value1".to_string(), None)
+            .await;
+
         // Access multiple times to promote
         for _ in 0..5 {
             let val = cache.get(&"key1".to_string()).await;
@@ -941,13 +993,15 @@ mod tests {
     #[tokio::test]
     async fn test_kv_store() {
         let store = KVStore::new(1024 * 1024);
-        
-        store.set("name", KVValue::String("MiracleDb".to_string()), None).await;
+
+        store
+            .set("name", KVValue::String("MiracleDb".to_string()), None)
+            .await;
         store.set("version", KVValue::Integer(1), None).await;
-        
+
         let name = store.get("name").await;
         assert!(matches!(name, Some(KVValue::String(s)) if s == "MiracleDb"));
-        
+
         let new_ver = store.incr("version", 1).await;
         assert_eq!(new_ver, 2);
     }
@@ -955,12 +1009,14 @@ mod tests {
     #[tokio::test]
     async fn test_llm_cache() {
         let cache = LLMCache::new(100);
-        
-        cache.put("What is 2+2?", "gpt-4", 0.0, "4".to_string(), 10, 100).await;
-        
+
+        cache
+            .put("What is 2+2?", "gpt-4", 0.0, "4".to_string(), 10, 100)
+            .await;
+
         let result = cache.get("What is 2+2?", "gpt-4", 0.0).await;
         assert_eq!(result, Some("4".to_string()));
-        
+
         // Different temp = cache miss
         let miss = cache.get("What is 2+2?", "gpt-4", 0.5).await;
         assert_eq!(miss, None);

@@ -1,10 +1,10 @@
 //! Profiler Module - Query and system profiling
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Query profile
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -138,7 +138,8 @@ impl Profiler {
 
         // Trim old profiles
         if profiles.len() > self.max_history {
-            let oldest = profiles.values()
+            let oldest = profiles
+                .values()
                 .min_by_key(|p| p.start_time)
                 .map(|p| p.query_id.clone());
             if let Some(id) = oldest {
@@ -162,7 +163,8 @@ impl Profiler {
     /// Get slow queries
     pub async fn get_slow_queries(&self, threshold_ms: u64) -> Vec<QueryProfile> {
         let profiles = self.profiles.read().await;
-        profiles.values()
+        profiles
+            .values()
             .filter(|p| p.duration_ms.unwrap_or(0) >= threshold_ms)
             .cloned()
             .collect()
@@ -172,7 +174,7 @@ impl Profiler {
     pub fn explain(&self, sql: &str) -> ExplainNode {
         // In production: would parse SQL and generate actual plan
         let sql_lower = sql.to_lowercase();
-        
+
         let mut root = ExplainNode {
             node_type: "Query".to_string(),
             description: "Query Plan".to_string(),
@@ -210,15 +212,13 @@ impl Profiler {
                 description: "Filter with predicate".to_string(),
                 estimated_rows: 100,
                 estimated_cost: 15.0,
-                children: vec![
-                    ExplainNode {
-                        node_type: "SeqScan".to_string(),
-                        description: "Sequential scan".to_string(),
-                        estimated_rows: 1000,
-                        estimated_cost: 10.0,
-                        children: vec![],
-                    },
-                ],
+                children: vec![ExplainNode {
+                    node_type: "SeqScan".to_string(),
+                    description: "Sequential scan".to_string(),
+                    estimated_rows: 1000,
+                    estimated_cost: 10.0,
+                    children: vec![],
+                }],
             });
         } else {
             root.children.push(ExplainNode {
@@ -239,7 +239,8 @@ impl Profiler {
         let mut suggestions = Vec::new();
 
         if sql_lower.contains("select *") {
-            suggestions.push("Consider selecting only needed columns instead of SELECT *".to_string());
+            suggestions
+                .push("Consider selecting only needed columns instead of SELECT *".to_string());
         }
 
         if !sql_lower.contains("limit") && sql_lower.contains("select") {

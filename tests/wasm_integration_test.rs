@@ -7,7 +7,7 @@
 //! 4. Executing SQL queries
 //! 5. Handling NULLs and errors
 
-use std::sync::Arc;
+use arrow::array::Array;
 use datafusion::prelude::*;
 use miracledb::udf::wasm::WasmUdfManager;
 

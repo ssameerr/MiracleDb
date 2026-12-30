@@ -1,7 +1,7 @@
 //! Explain Module - Query plan explanation
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use serde::{Serialize, Deserialize};
 
 /// Explain options
 #[derive(Clone, Debug, Default)]
@@ -97,7 +97,13 @@ impl PlanNode {
         self
     }
 
-    pub fn with_actuals(mut self, startup_time: f64, total_time: f64, rows: u64, loops: u64) -> Self {
+    pub fn with_actuals(
+        mut self,
+        startup_time: f64,
+        total_time: f64,
+        rows: u64,
+        loops: u64,
+    ) -> Self {
         self.actual_startup_time = Some(startup_time);
         self.actual_total_time = Some(total_time);
         self.actual_rows = Some(rows);
@@ -176,11 +182,15 @@ impl ExplainFormatter {
 
         // Actuals
         if options.analyze {
-            if let (Some(time), Some(rows), Some(loops)) = 
-                (node.actual_total_time, node.actual_rows, node.actual_loops) {
+            if let (Some(time), Some(rows), Some(loops)) =
+                (node.actual_total_time, node.actual_rows, node.actual_loops)
+            {
                 line.push_str(&format!(
                     " (actual time={:.3}..{:.3} rows={} loops={})",
-                    node.actual_startup_time.unwrap_or(0.0), time, rows, loops
+                    node.actual_startup_time.unwrap_or(0.0),
+                    time,
+                    rows,
+                    loops
                 ));
             }
         }
@@ -192,7 +202,10 @@ impl ExplainFormatter {
         if let Some(ref filter) = node.filter {
             output.push_str(&format!("{}  Filter: {}\n", prefix, filter));
             if let Some(removed) = node.rows_removed_by_filter {
-                output.push_str(&format!("{}  Rows Removed by Filter: {}\n", prefix, removed));
+                output.push_str(&format!(
+                    "{}  Rows Removed by Filter: {}\n",
+                    prefix, removed
+                ));
             }
         }
 
@@ -207,9 +220,7 @@ impl ExplainFormatter {
         // Buffers
         if options.buffers {
             if let Some(hit) = node.shared_hit_blocks {
-                output.push_str(&format!(
-                    "{}  Buffers: shared hit={}\n", prefix, hit
-                ));
+                output.push_str(&format!("{}  Buffers: shared hit={}\n", prefix, hit));
             }
         }
 

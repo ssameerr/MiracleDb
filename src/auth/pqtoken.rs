@@ -5,10 +5,10 @@
 //! - Dilithium-3 for digital signatures
 //! - AES-256-GCM for symmetric encryption
 
-use serde::{Serialize, Deserialize};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
-use chrono::{DateTime, Utc};
 
 use crate::crypto::Crypto;
 use crate::security::pqc::PqcProvider;
@@ -65,13 +65,13 @@ impl TokenType {
     /// Get default lifetime in seconds for this token type
     pub fn default_lifetime_secs(&self) -> Option<i64> {
         match self {
-            TokenType::Access => Some(15 * 60),           // 15 minutes
-            TokenType::Refresh => Some(7 * 24 * 60 * 60), // 7 days
-            TokenType::Session => Some(24 * 60 * 60),     // 24 hours
-            TokenType::Device => Some(30 * 24 * 60 * 60), // 30 days
+            TokenType::Access => Some(15 * 60),              // 15 minutes
+            TokenType::Refresh => Some(7 * 24 * 60 * 60),    // 7 days
+            TokenType::Session => Some(24 * 60 * 60),        // 24 hours
+            TokenType::Device => Some(30 * 24 * 60 * 60),    // 30 days
             TokenType::Recovery => Some(365 * 24 * 60 * 60), // 1 year
-            TokenType::ApiKey => None,                    // No expiry
-            TokenType::Ephemeral => Some(5 * 60),         // 5 minutes
+            TokenType::ApiKey => None,                       // No expiry
+            TokenType::Ephemeral => Some(5 * 60),            // 5 minutes
         }
     }
 }
@@ -112,9 +112,8 @@ impl<'de> Deserialize<'de> for TokenFlags {
         D: serde::Deserializer<'de>,
     {
         let bits = u16::deserialize(deserializer)?;
-        TokenFlags::from_bits(bits).ok_or_else(|| {
-            serde::de::Error::custom(format!("invalid token flags: {}", bits))
-        })
+        TokenFlags::from_bits(bits)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid token flags: {}", bits)))
     }
 }
 
@@ -226,7 +225,12 @@ impl Scope {
     pub fn to_string(&self) -> String {
         match &self.constraints {
             Some(c) if c.contains_key("scope") => {
-                format!("{}:{}:{}", self.action, self.resource, c.get("scope").unwrap())
+                format!(
+                    "{}:{}:{}",
+                    self.action,
+                    self.resource,
+                    c.get("scope").unwrap()
+                )
             }
             _ => format!("{}:{}", self.action, self.resource),
         }
@@ -372,7 +376,9 @@ impl PqTokenClaims {
 
     /// Check if token has a specific scope
     pub fn has_scope(&self, resource: &str, action: &str) -> bool {
-        self.scopes.iter().any(|s| s.resource == resource && s.action == action)
+        self.scopes
+            .iter()
+            .any(|s| s.resource == resource && s.action == action)
     }
 }
 
@@ -398,8 +404,8 @@ impl PqToken {
         dilithium_secret_key: &[u8],
         pqc: &PqcProvider,
     ) -> Result<Self, TokenError> {
-        use aes_gcm::{Aes256Gcm, Key, Nonce};
         use aes_gcm::aead::{Aead, KeyInit};
+        use aes_gcm::{Aes256Gcm, Key, Nonce};
 
         // 1. Create header
         let nonce_bytes: [u8; 12] = Crypto::random_bytes(12)
@@ -411,7 +417,8 @@ impl PqToken {
         header.nonce = nonce_bytes;
 
         // 2. Encapsulate with Kyber to get shared secret
-        let encap = pqc.kyber_encapsulate(kyber_public_key)
+        let encap = pqc
+            .kyber_encapsulate(kyber_public_key)
             .map_err(|e| TokenError::CryptoError(format!("Kyber encapsulation failed: {:?}", e)))?;
 
         // 3. Serialize claims
@@ -423,7 +430,8 @@ impl PqToken {
         let cipher = Aes256Gcm::new(key);
         let nonce = Nonce::from_slice(&nonce_bytes);
 
-        let encrypted_claims = cipher.encrypt(nonce, claims_bytes.as_slice())
+        let encrypted_claims = cipher
+            .encrypt(nonce, claims_bytes.as_slice())
             .map_err(|e| TokenError::CryptoError(format!("AES encryption failed: {:?}", e)))?;
 
         // 5. Sign header + kyber_ciphertext + encrypted_claims
@@ -437,7 +445,8 @@ impl PqToken {
         sign_data.extend_from_slice(&encap.ciphertext);
         sign_data.extend_from_slice(&encrypted_claims);
 
-        let signature = pqc.dilithium_sign(&sign_data, dilithium_secret_key)
+        let signature = pqc
+            .dilithium_sign(&sign_data, dilithium_secret_key)
             .map_err(|e| TokenError::CryptoError(format!("Dilithium signing failed: {:?}", e)))?;
 
         Ok(Self {
@@ -455,8 +464,8 @@ impl PqToken {
         dilithium_public_key: &[u8],
         pqc: &PqcProvider,
     ) -> Result<PqTokenClaims, TokenError> {
-        use aes_gcm::{Aes256Gcm, Key, Nonce};
         use aes_gcm::aead::{Aead, KeyInit};
+        use aes_gcm::{Aes256Gcm, Key, Nonce};
 
         // 1. Verify magic
         if self.header.magic != PQTOKEN_MAGIC {
@@ -475,15 +484,19 @@ impl PqToken {
         sign_data.extend_from_slice(&self.encrypted_claims);
 
         // 3. Verify Dilithium signature
-        let valid = pqc.dilithium_verify(&sign_data, &self.signature, dilithium_public_key)
-            .map_err(|e| TokenError::CryptoError(format!("Signature verification failed: {:?}", e)))?;
+        let valid = pqc
+            .dilithium_verify(&sign_data, &self.signature, dilithium_public_key)
+            .map_err(|e| {
+                TokenError::CryptoError(format!("Signature verification failed: {:?}", e))
+            })?;
 
         if !valid {
             return Err(TokenError::InvalidSignature);
         }
 
         // 4. Decapsulate Kyber to get shared secret
-        let shared_secret = pqc.kyber_decapsulate(&self.kyber_ciphertext, kyber_secret_key)
+        let shared_secret = pqc
+            .kyber_decapsulate(&self.kyber_ciphertext, kyber_secret_key)
             .map_err(|e| TokenError::CryptoError(format!("Kyber decapsulation failed: {:?}", e)))?;
 
         // 5. Decrypt claims
@@ -491,7 +504,8 @@ impl PqToken {
         let cipher = Aes256Gcm::new(key);
         let nonce = Nonce::from_slice(&self.header.nonce);
 
-        let claims_bytes = cipher.decrypt(nonce, self.encrypted_claims.as_slice())
+        let claims_bytes = cipher
+            .decrypt(nonce, self.encrypted_claims.as_slice())
             .map_err(|e| TokenError::CryptoError(format!("AES decryption failed: {:?}", e)))?;
 
         // 6. Deserialize claims
@@ -606,22 +620,23 @@ impl PqToken {
 
     /// Serialize to base64url for HTTP transport
     pub fn to_base64url(&self) -> String {
-        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
         URL_SAFE_NO_PAD.encode(self.to_bytes())
     }
 
     /// Deserialize from base64url
     pub fn from_base64url(s: &str) -> Result<Self, TokenError> {
-        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-        let bytes = URL_SAFE_NO_PAD.decode(s)
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        let bytes = URL_SAFE_NO_PAD
+            .decode(s)
             .map_err(|e| TokenError::InvalidToken(format!("Base64 decode failed: {}", e)))?;
         Self::from_bytes(&bytes)
     }
 
     /// Get 64-bit fingerprint for fast cache lookup
     pub fn fingerprint(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
         use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
 
         // Use first 24 bytes of token for fingerprint
         let mut hasher = DefaultHasher::new();
@@ -682,7 +697,10 @@ mod tests {
         let scope = Scope::parse("write:orders:own").unwrap();
         assert_eq!(scope.resource, "orders");
         assert_eq!(scope.action, "write");
-        assert_eq!(scope.constraints.as_ref().unwrap().get("scope"), Some(&"own".to_string()));
+        assert_eq!(
+            scope.constraints.as_ref().unwrap().get("scope"),
+            Some(&"own".to_string())
+        );
     }
 
     #[test]
@@ -704,7 +722,10 @@ mod tests {
     #[test]
     fn test_token_type_lifetime() {
         assert_eq!(TokenType::Access.default_lifetime_secs(), Some(15 * 60));
-        assert_eq!(TokenType::Refresh.default_lifetime_secs(), Some(7 * 24 * 60 * 60));
+        assert_eq!(
+            TokenType::Refresh.default_lifetime_secs(),
+            Some(7 * 24 * 60 * 60)
+        );
         assert_eq!(TokenType::ApiKey.default_lifetime_secs(), None);
     }
 }

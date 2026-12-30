@@ -1,9 +1,9 @@
 //! Rewrite Module - Query Rewriter
 
+use serde::{Deserialize, Serialize};
+use sqlparser::ast::Statement;
 use std::sync::Arc;
-use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
-use sqlparser::ast::Statement; // Replaced RawParseTree
+use tokio::sync::RwLock; // Replaced RawParseTree
 
 /// Query tree (post-analysis)
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -146,7 +146,7 @@ impl Rewriter {
         // 2. Rewrite phase: apply rules
         // Mock result: We don't have a conversion from Statement -> Query yet.
         // For MVP, we might skip this or return empty.
-        let queries = vec![]; 
+        let queries = vec![];
         Ok(queries)
     }
 
@@ -156,7 +156,7 @@ impl Rewriter {
         // Apply rule logic replacement
         results.push(query); // Mock: just return original
         if !rule.actions.is_empty() {
-             results.extend(rule.actions.clone());
+            results.extend(rule.actions.clone());
         }
         results
     }

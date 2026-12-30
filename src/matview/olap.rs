@@ -272,7 +272,11 @@ mod tests {
 
     #[test]
     fn olap_aggregation_rollup_count() {
-        let cols = vec!["year".to_string(), "quarter".to_string(), "month".to_string()];
+        let cols = vec![
+            "year".to_string(),
+            "quarter".to_string(),
+            "month".to_string(),
+        ];
         let agg = OlapAggregation::with_rollup(&cols, "SELECT year, quarter, month, SUM(sales) FROM facts GROUP BY ROLLUP(year, quarter, month)");
         // ROLLUP(3 cols) → 4 sets
         assert_eq!(agg.grouping_set_count(), 4);
@@ -281,7 +285,10 @@ mod tests {
     #[test]
     fn olap_aggregation_cube_count() {
         let cols = vec!["region".to_string(), "product".to_string()];
-        let agg = OlapAggregation::with_cube(&cols, "SELECT region, product, SUM(revenue) FROM facts GROUP BY CUBE(region, product)");
+        let agg = OlapAggregation::with_cube(
+            &cols,
+            "SELECT region, product, SUM(revenue) FROM facts GROUP BY CUBE(region, product)",
+        );
         // CUBE(2 cols) → 4 sets
         assert_eq!(agg.grouping_set_count(), 4);
     }

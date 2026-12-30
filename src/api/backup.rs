@@ -15,9 +15,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use crate::backup::{BackupManager, BackupMetadata, BackupType, BackupSchedule};
 use crate::backup::scheduler::BackupScheduler;
-use crate::recovery::{RecoveryManager, RecoveryConfig, RecoveryTarget, RecoveryProgress};
+use crate::backup::{BackupManager, BackupMetadata, BackupSchedule, BackupType};
+use crate::recovery::{RecoveryConfig, RecoveryManager, RecoveryProgress, RecoveryTarget};
 
 /// Backup API state
 #[derive(Clone)]
@@ -129,22 +129,22 @@ async fn create_backup(
     let result = match req.backup_type {
         BackupType::Full => {
             let tables = req.tables.unwrap_or_default();
-            state.backup_manager
+            state
+                .backup_manager
                 .create_full_backup(&state.data_dir, tables)
                 .await
         }
         BackupType::Incremental => {
             if let Some(base_id) = req.base_backup_id {
-                state.backup_manager
+                state
+                    .backup_manager
                     .create_incremental_backup(&base_id, &state.data_dir)
                     .await
             } else {
                 Err("base_backup_id required for incremental backups".to_string())
             }
         }
-        BackupType::Snapshot => {
-            Err("Snapshot backups not yet implemented".to_string())
-        }
+        BackupType::Snapshot => Err("Snapshot backups not yet implemented".to_string()),
     };
 
     crate::observability::metrics::BACKUPS_ACTIVE.dec();
@@ -305,12 +305,13 @@ async fn verify_backup(
 ) -> Json<VerifyBackupResponse> {
     match state.backup_manager.verify_backup(&backup_id).await {
         Ok(valid) => {
-            tracing::info!("Backup {} verification: {}", backup_id, if valid { "valid" } else { "invalid" });
+            tracing::info!(
+                "Backup {} verification: {}",
+                backup_id,
+                if valid { "valid" } else { "invalid" }
+            );
 
-            Json(VerifyBackupResponse {
-                valid,
-                error: None,
-            })
+            Json(VerifyBackupResponse { valid, error: None })
         }
         Err(e) => {
             tracing::error!("Failed to verify backup {}: {}", backup_id, e);
@@ -366,9 +367,7 @@ async fn start_recovery(
 }
 
 /// Get recovery status
-async fn get_recovery_status(
-    State(state): State<BackupApiState>,
-) -> Json<RecoveryStatusResponse> {
+async fn get_recovery_status(State(state): State<BackupApiState>) -> Json<RecoveryStatusResponse> {
     let in_recovery = state.recovery_manager.is_in_recovery().await;
     let progress = if in_recovery {
         Some(state.recovery_manager.get_progress().await)
@@ -383,9 +382,7 @@ async fn get_recovery_status(
 }
 
 /// Promote standby to primary
-async fn promote_to_primary(
-    State(state): State<BackupApiState>,
-) -> Json<RestoreBackupResponse> {
+async fn promote_to_primary(State(state): State<BackupApiState>) -> Json<RestoreBackupResponse> {
     match state.recovery_manager.promote().await {
         Ok(_) => {
             tracing::info!("Standby promoted to primary");
@@ -409,9 +406,7 @@ async fn promote_to_primary(
 }
 
 /// End recovery
-async fn end_recovery(
-    State(state): State<BackupApiState>,
-) -> Json<RestoreBackupResponse> {
+async fn end_recovery(State(state): State<BackupApiState>) -> Json<RestoreBackupResponse> {
     match state.recovery_manager.end().await {
         Ok(_) => {
             tracing::info!("Recovery ended");
@@ -461,9 +456,7 @@ async fn add_backup_schedule(
 }
 
 /// List all backup schedules
-async fn list_backup_schedules(
-    State(state): State<BackupApiState>,
-) -> Json<Vec<BackupSchedule>> {
+async fn list_backup_schedules(State(state): State<BackupApiState>) -> Json<Vec<BackupSchedule>> {
     let schedules = state.backup_scheduler.list_schedules().await;
     Json(schedules)
 }

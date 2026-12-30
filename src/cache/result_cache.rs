@@ -1,9 +1,9 @@
 //! Result Cache - Caches query results with automatic invalidation
 
-use std::collections::{HashMap, HashSet};
-use tokio::sync::RwLock;
 use lru::LruCache;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
+use tokio::sync::RwLock;
 
 /// Parse table names from a simple SQL query (heuristic)
 pub fn extract_tables(sql: &str) -> Vec<String> {
@@ -66,8 +66,8 @@ impl ResultCache {
     }
 
     fn key(sql: &str) -> u64 {
-        use std::hash::{Hash, Hasher};
         use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
         let mut h = DefaultHasher::new();
         sql.hash(&mut h);
         h.finish()
@@ -89,8 +89,7 @@ impl ResultCache {
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return None;
             }
-            self.hits
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Some(entry.data.clone())
         } else {
             self.misses

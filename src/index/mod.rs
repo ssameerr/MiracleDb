@@ -1,17 +1,17 @@
 //! Index Module - Index management and operations
 
-pub mod partial;
 pub mod advisor;
 pub mod bitmap;
+pub mod partial;
 
-pub use partial::{PartialIndex, PartialIndexManager};
 pub use advisor::{IndexAdvisor, IndexRecommendation};
 pub use bitmap::BitmapIndex as BitmapIndexV2;
+pub use partial::{PartialIndex, PartialIndexManager};
 
-use std::collections::{HashMap, BTreeMap};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Index entry
 #[derive(Clone, Debug)]
@@ -39,7 +39,7 @@ impl BTreeIndex {
     /// Insert a key-value pair
     pub async fn insert(&self, key: Vec<u8>, row_id: u64) -> Result<(), String> {
         let mut tree = self.tree.write().await;
-        
+
         if self.unique {
             if tree.contains_key(&key) {
                 return Err(format!("Duplicate key in unique index {}", self.name));
@@ -48,7 +48,7 @@ impl BTreeIndex {
         } else {
             tree.entry(key).or_insert_with(Vec::new).push(row_id);
         }
-        
+
         Ok(())
     }
 
@@ -111,11 +111,11 @@ impl HashIndex {
 
     pub async fn insert(&self, key: Vec<u8>, row_id: u64) -> Result<(), String> {
         let mut map = self.map.write().await;
-        
+
         if self.unique && map.contains_key(&key) {
             return Err(format!("Duplicate key in unique index {}", self.name));
         }
-        
+
         map.entry(key).or_insert_with(Vec::new).push(row_id);
         Ok(())
     }
@@ -171,9 +171,15 @@ impl IndexManager {
     }
 
     /// Create a B-Tree index
-    pub async fn create_btree(&self, name: &str, table: &str, columns: Vec<String>, unique: bool) -> Result<(), String> {
+    pub async fn create_btree(
+        &self,
+        name: &str,
+        table: &str,
+        columns: Vec<String>,
+        unique: bool,
+    ) -> Result<(), String> {
         let index = Arc::new(BTreeIndex::new(name, unique));
-        
+
         let meta = IndexMetadata {
             name: name.to_string(),
             table: table.to_string(),
@@ -195,9 +201,15 @@ impl IndexManager {
     }
 
     /// Create a Hash index
-    pub async fn create_hash(&self, name: &str, table: &str, columns: Vec<String>, unique: bool) -> Result<(), String> {
+    pub async fn create_hash(
+        &self,
+        name: &str,
+        table: &str,
+        columns: Vec<String>,
+        unique: bool,
+    ) -> Result<(), String> {
         let index = Arc::new(HashIndex::new(name, unique));
-        
+
         let meta = IndexMetadata {
             name: name.to_string(),
             table: table.to_string(),
@@ -246,7 +258,8 @@ impl IndexManager {
     /// List indexes for a table
     pub async fn list_for_table(&self, table: &str) -> Vec<IndexMetadata> {
         let metadata = self.metadata.read().await;
-        metadata.values()
+        metadata
+            .values()
             .filter(|m| m.table == table)
             .cloned()
             .collect()
@@ -258,7 +271,6 @@ impl IndexManager {
         metadata.values().cloned().collect()
     }
 }
-
 
 /// Bitmap Index
 pub struct BitmapIndex {
@@ -282,7 +294,7 @@ impl BitmapIndex {
         if row_id >= self.row_count {
             // naive expansion
         }
-        
+
         let bitmap = maps.entry(key).or_insert_with(|| vec![false; row_id + 1]);
         if row_id >= bitmap.len() {
             bitmap.resize(row_id + 1, false);
@@ -309,10 +321,15 @@ impl NucleusIndex {
         let key_str = hex::encode(&key);
         // Create an atom representing this index entry.
         // Spin could represent access frequency (adaptive indexing compatibility).
-        self.system.create_atom(&key_str, serde_json::json!({
-            "row_ids": [row_id],
-            "index_name": self.name
-        })).await;
+        self.system
+            .create_atom(
+                &key_str,
+                serde_json::json!({
+                    "row_ids": [row_id],
+                    "index_name": self.name
+                }),
+            )
+            .await;
     }
 
     pub async fn get(&self, key: &[u8]) -> Vec<u64> {
@@ -320,14 +337,14 @@ impl NucleusIndex {
         if let Some(atom) = self.system.get_atom(&key_str).await {
             // "Spin" up on access (Adaptive)
             self.system.update_spin(&key_str, atom.spin + 0.1).await;
-            
+
             if let Some(rows) = atom.nucleus.get("row_ids").and_then(|v| v.as_array()) {
                 return rows.iter().filter_map(|v| v.as_u64()).collect();
             }
         }
         vec![]
     }
-    
+
     pub async fn get_hot_keys(&self, threshold: f64) -> Vec<String> {
         let atoms = self.system.get_high_spin(threshold).await;
         atoms.into_iter().map(|a| a.id).collect()

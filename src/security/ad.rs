@@ -18,7 +18,7 @@ impl AdProvider {
 
     pub async fn authenticate(&self, username: &str, password: &str) -> bool {
         let config = self.config.read().await;
-        
+
         if !config.enabled {
             return false;
         }
@@ -26,17 +26,17 @@ impl AdProvider {
         // Simulate AD authentication
         // In a real implementation, this would use the `ldap3` crate
         // to bind to the AD server.
-        
+
         // Mock logic:
         // - user: "ad_admin" / pass: "ad_password" -> Success
         // - user starting with "corp_" -> Success if password is "password"
-        
+
         tracing::info!("Attempting AD authentication for user: {}", username);
-        
+
         if username == "ad_admin" && password == "ad_password" {
-             return true;
+            return true;
         }
-        
+
         if username.starts_with("corp_") && password == "password" {
             return true;
         }

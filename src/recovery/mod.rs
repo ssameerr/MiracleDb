@@ -4,23 +4,18 @@
 //! - Database recovery (archive, crash, standby)
 //! - Shamir secret sharing for key recovery
 
-pub mod shamir;
 pub mod backup;
+pub mod shamir;
 pub use backup::{BackupManager, Snapshot};
 
 pub use shamir::{
-    ShamirRecovery,
-    RecoveryShare,
-    EncryptedShare,
-    Guardian,
+    EncryptedShare, Guardian, KeyRecoverySession, RecoveryShare, ShamirError, ShamirRecovery,
     SocialRecoveryConfig,
-    KeyRecoverySession,
-    ShamirError,
 };
 
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Recovery state
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -152,9 +147,7 @@ impl RecoveryManager {
 
         if let Some(target) = progress.target_lsn {
             if target > 0 {
-                progress.recovery_percentage = Some(
-                    (replayed_lsn as f64 / target as f64) * 100.0
-                );
+                progress.recovery_percentage = Some((replayed_lsn as f64 / target as f64) * 100.0);
             }
         }
     }
@@ -166,9 +159,7 @@ impl RecoveryManager {
 
         match &config.recovery_target {
             Some(RecoveryTarget::Lsn(target)) => progress.replayed_lsn >= *target,
-            Some(RecoveryTarget::Time(target)) => {
-                chrono::Utc::now().timestamp() >= *target
-            }
+            Some(RecoveryTarget::Time(target)) => chrono::Utc::now().timestamp() >= *target,
             Some(RecoveryTarget::Immediate) => true,
             _ => false,
         }
@@ -264,7 +255,9 @@ mod backup_tests {
         let mgr = BackupManager::new(dir.path().to_str().unwrap());
         let snap = mgr.create_snapshot("test_db").await.unwrap();
         let restore_dir = TempDir::new().unwrap();
-        let result = mgr.restore_snapshot(&snap.id, restore_dir.path().to_str().unwrap()).await;
+        let result = mgr
+            .restore_snapshot(&snap.id, restore_dir.path().to_str().unwrap())
+            .await;
         assert!(result.is_ok(), "restore failed: {:?}", result);
     }
 

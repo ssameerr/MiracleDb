@@ -1,8 +1,8 @@
 //! Domain Module - Custom domain types with constraints
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Domain definition
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -116,7 +116,8 @@ impl DomainManager {
         let mut domains = self.domains.write().await;
         let key = format!("{}.{}", schema, name);
 
-        domains.remove(&key)
+        domains
+            .remove(&key)
             .ok_or_else(|| format!("Domain {} not found", key))?;
         Ok(())
     }
@@ -131,18 +132,25 @@ impl DomainManager {
     /// List all domains
     pub async fn list(&self, schema: Option<&str>) -> Vec<Domain> {
         let domains = self.domains.read().await;
-        domains.values()
+        domains
+            .values()
             .filter(|d| schema.map(|s| d.schema == s).unwrap_or(true))
             .cloned()
             .collect()
     }
 
     /// Add constraint to domain
-    pub async fn add_constraint(&self, schema: &str, name: &str, constraint: DomainConstraint) -> Result<(), String> {
+    pub async fn add_constraint(
+        &self,
+        schema: &str,
+        name: &str,
+        constraint: DomainConstraint,
+    ) -> Result<(), String> {
         let mut domains = self.domains.write().await;
         let key = format!("{}.{}", schema, name);
 
-        let domain = domains.get_mut(&key)
+        let domain = domains
+            .get_mut(&key)
             .ok_or_else(|| format!("Domain {} not found", key))?;
 
         if domain.constraints.iter().any(|c| c.name == constraint.name) {
@@ -154,11 +162,17 @@ impl DomainManager {
     }
 
     /// Drop constraint from domain
-    pub async fn drop_constraint(&self, schema: &str, name: &str, constraint_name: &str) -> Result<(), String> {
+    pub async fn drop_constraint(
+        &self,
+        schema: &str,
+        name: &str,
+        constraint_name: &str,
+    ) -> Result<(), String> {
         let mut domains = self.domains.write().await;
         let key = format!("{}.{}", schema, name);
 
-        let domain = domains.get_mut(&key)
+        let domain = domains
+            .get_mut(&key)
             .ok_or_else(|| format!("Domain {} not found", key))?;
 
         domain.constraints.retain(|c| c.name != constraint_name);
@@ -166,7 +180,12 @@ impl DomainManager {
     }
 
     /// Validate value
-    pub async fn validate(&self, schema: &str, name: &str, value: &serde_json::Value) -> Vec<String> {
+    pub async fn validate(
+        &self,
+        schema: &str,
+        name: &str,
+        value: &serde_json::Value,
+    ) -> Vec<String> {
         if let Some(domain) = self.get(schema, name).await {
             domain.validate(value)
         } else {

@@ -10,10 +10,9 @@
 use axum::{
     extract::{Path, State},
     http::StatusCode,
-    Json,
     response::IntoResponse,
     routing::{delete, get, post},
-    Router,
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -128,7 +127,10 @@ pub async fn download_model(
                 StatusCode::OK,
                 Json(DownloadModelResponse {
                     success: true,
-                    message: format!("Model '{}' downloaded and loaded successfully", request.name),
+                    message: format!(
+                        "Model '{}' downloaded and loaded successfully",
+                        request.name
+                    ),
                     model_name: request.name,
                     model_id: request.model_id,
                 }),
@@ -173,10 +175,7 @@ pub async fn list_models(
 
     info!("Listing {} loaded models", count);
 
-    (
-        StatusCode::OK,
-        Json(ModelListResponse { models, count }),
-    )
+    (StatusCode::OK, Json(ModelListResponse { models, count }))
 }
 
 #[cfg(not(feature = "nlp"))]
@@ -254,7 +253,8 @@ pub async fn unload_model(
                 "success": true,
                 "message": format!("Model '{}' unloaded successfully", model_name)
             })),
-        ).into_response()
+        )
+            .into_response()
     } else {
         warn!("Model '{}' not found", model_name);
         (
@@ -262,7 +262,8 @@ pub async fn unload_model(
             Json(serde_json::json!({
                 "error": format!("Model '{}' not found", model_name)
             })),
-        ).into_response()
+        )
+            .into_response()
     }
 }
 

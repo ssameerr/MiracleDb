@@ -5,12 +5,12 @@
 //! - BLAKE3-KDF for chain key derivation
 //! - AES-256-GCM for message encryption
 
-use std::collections::HashMap;
-use serde::{Serialize, Deserialize};
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
-use crate::security::pqc::{PqcProvider, KyberKeyPair};
 use crate::crypto::Crypto;
+use crate::security::pqc::{KyberKeyPair, PqcProvider};
 
 /// Maximum number of skipped message keys to store
 const MAX_SKIP: u32 = 1000;
@@ -102,11 +102,13 @@ impl RatchetSession {
         let pqc = PqcProvider::new();
 
         // Generate our Kyber keypair
-        let our_kyber = pqc.generate_kyber_keypair()
+        let our_kyber = pqc
+            .generate_kyber_keypair()
             .map_err(|e| RatchetError::CryptoError(format!("{:?}", e)))?;
 
         // Perform initial key exchange (X3DH-like with Kyber)
-        let encap = pqc.kyber_encapsulate(their_kyber_pub)
+        let encap = pqc
+            .kyber_encapsulate(their_kyber_pub)
             .map_err(|e| RatchetError::CryptoError(format!("{:?}", e)))?;
 
         // Derive initial root and chain keys
@@ -154,8 +156,8 @@ impl RatchetSession {
 
     /// Encrypt a message
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<RatchetMessage, RatchetError> {
-        use aes_gcm::{Aes256Gcm, Key, Nonce};
         use aes_gcm::aead::{Aead, KeyInit};
+        use aes_gcm::{Aes256Gcm, Key, Nonce};
 
         // Derive message key from chain key
         let (new_chain_key, message_key) = Self::kdf_chain_key(&self.send_chain_key);
@@ -182,7 +184,8 @@ impl RatchetSession {
         let header_bytes = bincode::serialize(&header)
             .map_err(|e| RatchetError::CryptoError(format!("Serialization failed: {}", e)))?;
 
-        let ciphertext = cipher.encrypt(nonce, plaintext)
+        let ciphertext = cipher
+            .encrypt(nonce, plaintext)
             .map_err(|e| RatchetError::CryptoError(format!("Encryption failed: {:?}", e)))?;
 
         self.send_chain_index += 1;
@@ -197,8 +200,8 @@ impl RatchetSession {
 
     /// Decrypt a message
     pub fn decrypt(&mut self, message: &RatchetMessage) -> Result<Vec<u8>, RatchetError> {
-        use aes_gcm::{Aes256Gcm, Key, Nonce};
         use aes_gcm::aead::{Aead, KeyInit};
+        use aes_gcm::{Aes256Gcm, Key, Nonce};
 
         // Check if we need to perform DH ratchet
         let their_pub = &message.header.sender_kyber_pub;
@@ -237,14 +240,15 @@ impl RatchetSession {
         message: &RatchetMessage,
         message_key: &[u8; 32],
     ) -> Result<Vec<u8>, RatchetError> {
-        use aes_gcm::{Aes256Gcm, Key, Nonce};
         use aes_gcm::aead::{Aead, KeyInit};
+        use aes_gcm::{Aes256Gcm, Key, Nonce};
 
         let key = Key::<Aes256Gcm>::from_slice(message_key);
         let cipher = Aes256Gcm::new(key);
         let nonce = Nonce::from_slice(&message.nonce);
 
-        cipher.decrypt(nonce, message.ciphertext.as_slice())
+        cipher
+            .decrypt(nonce, message.ciphertext.as_slice())
             .map_err(|e| RatchetError::CryptoError(format!("Decryption failed: {:?}", e)))
     }
 
@@ -270,13 +274,15 @@ impl RatchetSession {
         self.recv_chain_index = 0;
 
         // Generate new Kyber keypair
-        let new_kyber = pqc.generate_kyber_keypair()
+        let new_kyber = pqc
+            .generate_kyber_keypair()
             .map_err(|e| RatchetError::CryptoError(format!("{:?}", e)))?;
         self.our_kyber_secret = new_kyber.secret_key;
         self.our_kyber_public = new_kyber.public_key;
 
         // Encapsulate to get new shared secret (sending)
-        let encap = pqc.kyber_encapsulate(their_new_pub)
+        let encap = pqc
+            .kyber_encapsulate(their_new_pub)
             .map_err(|e| RatchetError::CryptoError(format!("{:?}", e)))?;
 
         // Update root key and sending chain key
@@ -390,7 +396,10 @@ impl RatchetManager {
         their_public_key: &[u8],
     ) -> Result<(), RatchetError> {
         let session = RatchetSession::init_as_initiator(session_id, their_public_key)?;
-        self.sessions.write().unwrap().insert(session_id.to_string(), session);
+        self.sessions
+            .write()
+            .unwrap()
+            .insert(session_id.to_string(), session);
         Ok(())
     }
 
@@ -401,7 +410,8 @@ impl RatchetManager {
         plaintext: &[u8],
     ) -> Result<RatchetMessage, RatchetError> {
         let mut sessions = self.sessions.write().unwrap();
-        let session = sessions.get_mut(session_id)
+        let session = sessions
+            .get_mut(session_id)
             .ok_or_else(|| RatchetError::InvalidState("Session not found".to_string()))?;
         session.encrypt(plaintext)
     }
@@ -413,7 +423,8 @@ impl RatchetManager {
         message: &RatchetMessage,
     ) -> Result<Vec<u8>, RatchetError> {
         let mut sessions = self.sessions.write().unwrap();
-        let session = sessions.get_mut(session_id)
+        let session = sessions
+            .get_mut(session_id)
             .ok_or_else(|| RatchetError::InvalidState("Session not found".to_string()))?;
         session.decrypt(message)
     }

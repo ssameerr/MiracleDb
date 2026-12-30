@@ -9,7 +9,7 @@ mod tests {
 
     #[test]
     fn test_rrf_fusion() {
-        use crate::search::rrf::{SearchResult, reciprocal_rank_fusion};
+        use crate::search::rrf::{reciprocal_rank_fusion, SearchResult};
 
         let make = |id: &str, score: f32| SearchResult {
             id: id.to_string(),
@@ -67,17 +67,16 @@ mod tests {
     fn test_olap_rollup() {
         use crate::matview::olap::rollup_combinations;
 
-        let cols = vec![
-            "year".to_string(),
-            "month".to_string(),
-            "day".to_string(),
-        ];
+        let cols = vec!["year".to_string(), "month".to_string(), "day".to_string()];
         let combos = rollup_combinations(&cols);
 
         // ROLLUP(year, month, day) should produce 4 grouping sets:
         // (year, month, day), (year, month), (year), ()
         assert_eq!(combos.len(), 4, "ROLLUP of 3 columns → 4 grouping sets");
-        assert!(combos.last().unwrap().is_empty(), "Last grouping set is the grand total");
+        assert!(
+            combos.last().unwrap().is_empty(),
+            "Last grouping set is the grand total"
+        );
     }
 
     #[test]
@@ -92,7 +91,11 @@ mod tests {
         let decrypted = enc.decrypt(&ciphertext).expect("decrypt should succeed");
 
         assert_eq!(decrypted, plaintext, "Decrypted bytes must match original");
-        assert_ne!(ciphertext, plaintext.to_vec(), "Ciphertext must differ from plaintext");
+        assert_ne!(
+            ciphertext,
+            plaintext.to_vec(),
+            "Ciphertext must differ from plaintext"
+        );
     }
 
     #[test]
@@ -200,7 +203,9 @@ mod tests {
         };
 
         let executor = DagExecutor::new(workflow);
-        let order = executor.execution_order().expect("topological sort should succeed");
+        let order = executor
+            .execution_order()
+            .expect("topological sort should succeed");
 
         let pos: HashMap<&str, usize> = order
             .iter()
@@ -261,11 +266,13 @@ mod tests {
         use crate::index::advisor::IndexAdvisor;
 
         let advisor = IndexAdvisor::new(100);
-        let suggestions = advisor.analyze(
-            "SELECT * FROM orders WHERE status = 'pending' ORDER BY created_at",
-        );
+        let suggestions =
+            advisor.analyze("SELECT * FROM orders WHERE status = 'pending' ORDER BY created_at");
 
-        assert!(!suggestions.is_empty(), "Advisor should suggest at least one index");
+        assert!(
+            !suggestions.is_empty(),
+            "Advisor should suggest at least one index"
+        );
     }
 
     // ── Wave 4: Ecosystem & Domain Features ───────────────────────────────
@@ -289,16 +296,25 @@ mod tests {
         let parsed = Hl7Message::parse(msg).expect("HL7 parse should succeed");
         let obs = parsed.to_fhir_observations("P001");
 
-        assert!(!obs.is_empty(), "Should produce at least one FHIR observation");
+        assert!(
+            !obs.is_empty(),
+            "Should produce at least one FHIR observation"
+        );
         let glucose_obs = obs.iter().find(|o| {
-            o.value_quantity.as_ref().map(|q| q.value == 95.0).unwrap_or(false)
+            o.value_quantity
+                .as_ref()
+                .map(|q| q.value == 95.0)
+                .unwrap_or(false)
         });
-        assert!(glucose_obs.is_some(), "Glucose observation with value 95 should be present");
+        assert!(
+            glucose_obs.is_some(),
+            "Glucose observation with value 95 should be present"
+        );
     }
 
     #[test]
     fn test_financial_risk_metrics() {
-        use crate::financial::risk::{sharpe_ratio, max_drawdown, value_at_risk};
+        use crate::financial::risk::{max_drawdown, sharpe_ratio, value_at_risk};
 
         let returns = vec![
             -0.05, 0.03, 0.02, -0.01, 0.04, -0.02, 0.06, -0.03, 0.01, 0.05,
@@ -308,7 +324,10 @@ mod tests {
         ];
 
         let sharpe = sharpe_ratio(&returns, 0.0);
-        assert!(sharpe.is_finite(), "Sharpe ratio should be finite, got {sharpe}");
+        assert!(
+            sharpe.is_finite(),
+            "Sharpe ratio should be finite, got {sharpe}"
+        );
 
         let dd = max_drawdown(&prices);
         assert!(
@@ -348,7 +367,7 @@ mod tests {
 
     #[test]
     fn test_compression_rle_roundtrip() {
-        use crate::compression::{rle_encode, rle_decode};
+        use crate::compression::{rle_decode, rle_encode};
 
         let data = vec![1u8, 1, 1, 2, 2, 3, 3, 3, 3, 4];
         let encoded = rle_encode(&data);

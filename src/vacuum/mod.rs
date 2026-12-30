@@ -1,8 +1,8 @@
 //! Vacuum Module - Dead tuple cleanup and space reclamation
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Vacuum options
 #[derive(Clone, Debug, Default)]
@@ -121,8 +121,8 @@ impl VacuumManager {
         let info = self.table_info.read().await;
 
         if let Some(table_info) = info.get(table) {
-            let threshold = settings.vacuum_threshold as f64 +
-                settings.vacuum_scale_factor * table_info.live_tuples as f64;
+            let threshold = settings.vacuum_threshold as f64
+                + settings.vacuum_scale_factor * table_info.live_tuples as f64;
             table_info.dead_tuples as f64 >= threshold
         } else {
             false
@@ -135,8 +135,8 @@ impl VacuumManager {
         let info = self.table_info.read().await;
 
         if let Some(table_info) = info.get(table) {
-            let threshold = settings.analyze_threshold as f64 +
-                settings.analyze_scale_factor * table_info.live_tuples as f64;
+            let threshold = settings.analyze_threshold as f64
+                + settings.analyze_scale_factor * table_info.live_tuples as f64;
             table_info.dead_tuples as f64 >= threshold
         } else {
             false
@@ -177,7 +177,8 @@ impl VacuumManager {
         let mut running = self.running.write().await;
         if let Some(job) = running.remove(job_id) {
             let mut info = self.table_info.write().await;
-            let table_info = info.entry(job.table.clone())
+            let table_info = info
+                .entry(job.table.clone())
                 .or_insert_with(|| TableVacuumInfo {
                     table: job.table.clone(),
                     last_vacuum: None,
@@ -191,7 +192,9 @@ impl VacuumManager {
 
             table_info.last_vacuum = Some(chrono::Utc::now().timestamp());
             table_info.vacuum_count += 1;
-            table_info.dead_tuples = table_info.dead_tuples.saturating_sub(stats.dead_tuples_removed);
+            table_info.dead_tuples = table_info
+                .dead_tuples
+                .saturating_sub(stats.dead_tuples_removed);
         }
     }
 
@@ -204,7 +207,8 @@ impl VacuumManager {
     /// Update table info
     pub async fn update_table_info(&self, table: &str, live: u64, dead: u64) {
         let mut info = self.table_info.write().await;
-        let table_info = info.entry(table.to_string())
+        let table_info = info
+            .entry(table.to_string())
             .or_insert_with(|| TableVacuumInfo {
                 table: table.to_string(),
                 last_vacuum: None,

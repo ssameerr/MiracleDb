@@ -5,11 +5,11 @@
 //! - Dilithium-3 signed roots for non-repudiation
 //! - O(log n) membership proofs
 
-use std::collections::BTreeMap;
-use serde::{Serialize, Deserialize};
 use chrono::{DateTime, Utc};
-use uuid::Uuid;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::net::IpAddr;
+use uuid::Uuid;
 
 use crate::security::pqc::PqcProvider;
 
@@ -58,33 +58,71 @@ pub struct AuditActor {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum AuditAction {
     // Authentication
-    Login { method: String },
+    Login {
+        method: String,
+    },
     Logout,
     TokenRefresh,
-    TokenRevoke { token_id: Uuid },
+    TokenRevoke {
+        token_id: Uuid,
+    },
 
     // Data operations
-    Read { table: String, row_count: u64 },
-    Write { table: String, row_count: u64 },
-    Delete { table: String, row_count: u64 },
+    Read {
+        table: String,
+        row_count: u64,
+    },
+    Write {
+        table: String,
+        row_count: u64,
+    },
+    Delete {
+        table: String,
+        row_count: u64,
+    },
 
     // Key operations
-    KeyGenerate { key_type: String },
-    KeyRotate { key_id: Uuid },
-    KeyRevoke { key_id: Uuid },
+    KeyGenerate {
+        key_type: String,
+    },
+    KeyRotate {
+        key_id: Uuid,
+    },
+    KeyRevoke {
+        key_id: Uuid,
+    },
 
     // Admin operations
-    PermissionGrant { role: String, target: String },
-    PermissionRevoke { role: String, target: String },
-    ConfigChange { setting: String, old_value: String, new_value: String },
+    PermissionGrant {
+        role: String,
+        target: String,
+    },
+    PermissionRevoke {
+        role: String,
+        target: String,
+    },
+    ConfigChange {
+        setting: String,
+        old_value: String,
+        new_value: String,
+    },
 
     // Security events
-    SuspiciousActivity { reason: String },
-    RateLimitExceeded { endpoint: String },
-    AuthenticationFailed { attempts: u32 },
+    SuspiciousActivity {
+        reason: String,
+    },
+    RateLimitExceeded {
+        endpoint: String,
+    },
+    AuthenticationFailed {
+        attempts: u32,
+    },
 
     // Custom
-    Custom { action_type: String, details: String },
+    Custom {
+        action_type: String,
+        details: String,
+    },
 }
 
 /// Audit entry for the Merkle tree
@@ -200,7 +238,9 @@ impl std::fmt::Display for MerkleAuditError {
         match self {
             MerkleAuditError::EmptyTree => write!(f, "Tree is empty"),
             MerkleAuditError::InvalidProof => write!(f, "Invalid proof"),
-            MerkleAuditError::SignatureVerificationFailed => write!(f, "Signature verification failed"),
+            MerkleAuditError::SignatureVerificationFailed => {
+                write!(f, "Signature verification failed")
+            }
             MerkleAuditError::TreeCorrupted => write!(f, "Tree data corrupted"),
             MerkleAuditError::EntryNotFound => write!(f, "Entry not found"),
         }
@@ -350,7 +390,10 @@ impl MerkleAuditTree {
 
         // Find the root at the highest level
         let root_pos = TreePosition::new(self.height, 0);
-        self.nodes.get(&root_pos).copied().ok_or(MerkleAuditError::TreeCorrupted)
+        self.nodes
+            .get(&root_pos)
+            .copied()
+            .ok_or(MerkleAuditError::TreeCorrupted)
     }
 
     /// Verify a Merkle proof
@@ -373,7 +416,9 @@ impl MerkleAuditTree {
 
     /// Sign the current root
     pub fn sign_root(&mut self) -> Result<SignedRoot, MerkleAuditError> {
-        let signing_key = self.signing_key.as_ref()
+        let signing_key = self
+            .signing_key
+            .as_ref()
             .ok_or(MerkleAuditError::SignatureVerificationFailed)?;
 
         let root_hash = self.get_root()?;
@@ -387,11 +432,15 @@ impl MerkleAuditTree {
         sign_data.extend_from_slice(timestamp.to_rfc3339().as_bytes());
 
         // Sign with Dilithium
-        let signature = self.pqc.dilithium_sign(&sign_data, signing_key)
+        let signature = self
+            .pqc
+            .dilithium_sign(&sign_data, signing_key)
             .map_err(|_| MerkleAuditError::SignatureVerificationFailed)?;
 
         // Compute signer fingerprint
-        let verification_key = self.verification_key.as_ref()
+        let verification_key = self
+            .verification_key
+            .as_ref()
             .ok_or(MerkleAuditError::SignatureVerificationFailed)?;
         let signer_fingerprint: [u8; 32] = blake3::hash(verification_key).into();
 
@@ -410,7 +459,9 @@ impl MerkleAuditTree {
 
     /// Verify a signed root
     pub fn verify_signed_root(&self, signed_root: &SignedRoot) -> Result<bool, MerkleAuditError> {
-        let verification_key = self.verification_key.as_ref()
+        let verification_key = self
+            .verification_key
+            .as_ref()
             .ok_or(MerkleAuditError::SignatureVerificationFailed)?;
 
         // Recreate signed data
@@ -420,7 +471,8 @@ impl MerkleAuditTree {
         sign_data.extend_from_slice(signed_root.timestamp.to_rfc3339().as_bytes());
 
         // Verify Dilithium signature
-        self.pqc.dilithium_verify(&sign_data, &signed_root.signature, verification_key)
+        self.pqc
+            .dilithium_verify(&sign_data, &signed_root.signature, verification_key)
             .map_err(|_| MerkleAuditError::SignatureVerificationFailed)
     }
 
@@ -441,7 +493,8 @@ impl MerkleAuditTree {
 
     /// Query entries by actor
     pub fn query_by_actor(&self, user_id: &str) -> Vec<&MerkleAuditEntry> {
-        self.entries.iter()
+        self.entries
+            .iter()
             .filter(|e| e.actor.user_id.as_deref() == Some(user_id))
             .collect()
     }
@@ -452,7 +505,8 @@ impl MerkleAuditTree {
         start: DateTime<Utc>,
         end: DateTime<Utc>,
     ) -> Vec<&MerkleAuditEntry> {
-        self.entries.iter()
+        self.entries
+            .iter()
             .filter(|e| e.timestamp >= start && e.timestamp <= end)
             .collect()
     }
@@ -477,7 +531,9 @@ mod tests {
                 ip_address: None,
                 geo_location: None,
             },
-            AuditAction::Login { method: "password".to_string() },
+            AuditAction::Login {
+                method: "password".to_string(),
+            },
             "auth",
             true,
         )

@@ -11,13 +11,13 @@ impl HyperLogLog {
             m,
         }
     }
-    
+
     pub fn add(&mut self, item: &[u8]) {
         // Stub implementation
         // Hash item, update register
         // registers[idx] = max(registers[idx], rho)
     }
-    
+
     pub fn count(&self) -> f64 {
         // Harmonic mean
         0.0

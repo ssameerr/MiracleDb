@@ -2,7 +2,7 @@
 //!
 //! Automatically discovers and analyzes table schemas to generate appropriate APIs
 
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Represents a complete table schema
@@ -122,14 +122,16 @@ impl TableSchema {
 
     /// Get vector columns for similarity search
     pub fn vector_columns(&self) -> Vec<&ColumnInfo> {
-        self.columns.iter()
+        self.columns
+            .iter()
             .filter(|col| matches!(col.special_type, Some(SpecialColumnType::Vector { .. })))
             .collect()
     }
 
     /// Get full-text searchable columns
     pub fn fulltext_columns(&self) -> Vec<&ColumnInfo> {
-        self.columns.iter()
+        self.columns
+            .iter()
             .filter(|col| {
                 matches!(col.special_type, Some(SpecialColumnType::FullText))
                     || matches!(col.data_type.as_str(), "text" | "varchar" | "char")
@@ -139,17 +141,22 @@ impl TableSchema {
 
     /// Get geospatial columns
     pub fn geo_columns(&self) -> Vec<&ColumnInfo> {
-        self.columns.iter()
+        self.columns
+            .iter()
             .filter(|col| matches!(col.special_type, Some(SpecialColumnType::Geography)))
             .collect()
     }
 
     /// Get time series columns
     pub fn timeseries_columns(&self) -> Vec<&ColumnInfo> {
-        self.columns.iter()
+        self.columns
+            .iter()
             .filter(|col| {
                 matches!(col.special_type, Some(SpecialColumnType::TimeSeries))
-                    || matches!(col.data_type.as_str(), "timestamp" | "timestamptz" | "date" | "time")
+                    || matches!(
+                        col.data_type.as_str(),
+                        "timestamp" | "timestamptz" | "date" | "time"
+                    )
             })
             .collect()
     }
@@ -157,7 +164,8 @@ impl TableSchema {
     /// Get filterable columns
     pub fn filterable_columns(&self) -> Vec<&ColumnInfo> {
         // All columns are filterable except large binary objects
-        self.columns.iter()
+        self.columns
+            .iter()
             .filter(|col| !matches!(col.data_type.as_str(), "bytea" | "blob"))
             .collect()
     }
@@ -165,8 +173,14 @@ impl TableSchema {
     /// Get sortable columns
     pub fn sortable_columns(&self) -> Vec<&ColumnInfo> {
         // Most columns are sortable except complex types
-        self.columns.iter()
-            .filter(|col| !matches!(col.data_type.as_str(), "json" | "jsonb" | "array" | "bytea" | "blob"))
+        self.columns
+            .iter()
+            .filter(|col| {
+                !matches!(
+                    col.data_type.as_str(),
+                    "json" | "jsonb" | "array" | "bytea" | "blob"
+                )
+            })
             .collect()
     }
 
@@ -218,7 +232,9 @@ pub async fn discover_table_schema(
     tracing::info!("Discovering schema for table: {}", table_name);
 
     // Get Arrow schema from the engine
-    let arrow_schema = engine.get_table_schema(table_name).await
+    let arrow_schema = engine
+        .get_table_schema(table_name)
+        .await
         .ok_or_else(|| format!("Table '{}' not found", table_name))?;
 
     // Convert Arrow schema to our TableSchema format
@@ -230,9 +246,9 @@ pub async fn discover_table_schema(
 
         // Detect special column types based on Arrow data type
         let special_type = match field.data_type() {
-            arrow::datatypes::DataType::FixedSizeList(_, size) => {
-                Some(SpecialColumnType::Vector { dimensions: *size as usize })
-            }
+            arrow::datatypes::DataType::FixedSizeList(_, size) => Some(SpecialColumnType::Vector {
+                dimensions: *size as usize,
+            }),
             arrow::datatypes::DataType::Utf8 | arrow::datatypes::DataType::LargeUtf8 => {
                 // Could be full-text if there's an index hint (TODO: detect from metadata)
                 None
@@ -270,7 +286,7 @@ pub async fn discover_table_schema(
         columns,
         indexes: vec![], // TODO: Query actual indexes
         primary_key,
-        foreign_keys: vec![], // TODO: Query actual foreign keys
+        foreign_keys: vec![],  // TODO: Query actual foreign keys
         relationships: vec![], // TODO: Detect relationships
     })
 }

@@ -1,9 +1,9 @@
 //! Storage Module - Low-level storage management
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Storage file
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -35,7 +35,7 @@ impl Default for PageHeader {
             lsn: 0,
             checksum: 0,
             flags: 0,
-            lower: 24, // After header
+            lower: 24,   // After header
             upper: 8192, // End of page
             special: 8192,
             page_size: 8192,
@@ -107,7 +107,7 @@ impl Page {
         // We will just zero it out for now, header management is higher level logic
         self.raw.fill(0);
     }
-    
+
     pub fn from_bytes(bytes: &[u8]) -> Self {
         let mut page = Self::new();
         let len = std::cmp::min(bytes.len(), PAGE_SIZE);
@@ -141,7 +141,7 @@ impl StorageManager {
     pub fn new(data_dir: PathBuf) -> Self {
         // Create data directory if it doesn't exist
         let _ = std::fs::create_dir_all(&data_dir);
-        
+
         Self {
             data_dir,
             files: RwLock::new(HashMap::new()),
@@ -149,7 +149,7 @@ impl StorageManager {
             block_size: 8192,
         }
     }
-    
+
     /// Get the file path for a relation
     fn get_file_path(&self, rel_file_node: u64, segment: u32) -> PathBuf {
         if segment == 0 {
@@ -158,15 +158,15 @@ impl StorageManager {
             self.data_dir.join(format!("{}.{}", rel_file_node, segment))
         }
     }
-    
+
     /// Create a new relation file
     pub async fn create_relation(&self, rel_file_node: u64) -> Result<StorageFile, String> {
         let path = self.get_file_path(rel_file_node, 0);
-        
+
         // Create the file
         std::fs::File::create(&path)
             .map_err(|e| format!("Failed to create relation file: {}", e))?;
-        
+
         let file = StorageFile {
             rel_file_node,
             segment: 0,
@@ -174,44 +174,42 @@ impl StorageManager {
             path: path.clone(),
             created_at: chrono::Utc::now().timestamp(),
         };
-        
+
         let mut files = self.files.write().await;
         files.insert(rel_file_node, file.clone());
-        
+
         // Update stats
         let mut stats = self.stats.write().await;
         stats.total_blocks += 0;
-        
+
         Ok(file)
     }
-    
+
     /// Extend a relation by n_blocks
     pub async fn extend(&self, rel_file_node: u64, n_blocks: u32) -> Result<u64, String> {
         let path = self.get_file_path(rel_file_node, 0);
-        
+
         // Get current size
-        let current_size = std::fs::metadata(&path)
-            .map(|m| m.len())
-            .unwrap_or(0);
-        
+        let current_size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+
         let current_blocks = current_size / self.block_size as u64;
         let new_size = current_size + (n_blocks as u64 * self.block_size as u64);
-        
+
         // Extend file with zeros
         let file = std::fs::OpenOptions::new()
             .write(true)
             .append(true)
             .open(&path)
             .map_err(|e| format!("Failed to open relation file: {}", e))?;
-        
+
         file.set_len(new_size)
             .map_err(|e| format!("Failed to extend relation file: {}", e))?;
-        
+
         // Update stats
         let mut stats = self.stats.write().await;
         stats.total_blocks += n_blocks as u64;
         stats.total_bytes += n_blocks as u64 * self.block_size as u64;
-        
+
         Ok(current_blocks)
     }
 
@@ -219,15 +217,15 @@ impl StorageManager {
     pub async fn truncate(&self, rel_file_node: u64, n_blocks: u64) -> Result<(), String> {
         let path = self.get_file_path(rel_file_node, 0);
         let new_size = n_blocks * self.block_size as u64;
-        
+
         let file = std::fs::OpenOptions::new()
             .write(true)
             .open(&path)
             .map_err(|e| format!("Failed to open relation file: {}", e))?;
-        
+
         file.set_len(new_size)
             .map_err(|e| format!("Failed to truncate relation file: {}", e))?;
-        
+
         Ok(())
     }
 
@@ -239,7 +237,8 @@ impl StorageManager {
 
     /// Get the number of blocks in a relation
     pub async fn get_block_count(&self, rel_file_node: u64) -> Option<u64> {
-        self.get_size(rel_file_node).await
+        self.get_size(rel_file_node)
+            .await
             .map(|size| size / self.block_size as u64)
     }
 
@@ -255,11 +254,11 @@ impl StorageManager {
                 break;
             }
         }
-        
+
         // Remove from registry
         let mut files = self.files.write().await;
         files.remove(&rel_file_node);
-        
+
         Ok(())
     }
 
@@ -267,7 +266,7 @@ impl StorageManager {
     pub async fn get_stats(&self) -> StorageStats {
         // Recalculate from actual files
         let mut stats = StorageStats::default();
-        
+
         if let Ok(entries) = std::fs::read_dir(&self.data_dir) {
             for entry in entries.flatten() {
                 if let Ok(meta) = entry.metadata() {
@@ -280,7 +279,7 @@ impl StorageManager {
                 }
             }
         }
-        
+
         stats
     }
 }

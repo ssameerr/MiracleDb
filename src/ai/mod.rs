@@ -1,15 +1,15 @@
 //! AI layer — LLM providers, embeddings, Text-to-SQL, hybrid search.
 
+pub mod embeddings;
+pub mod hybrid_search;
 pub mod provider;
 pub mod providers;
 pub mod text_to_sql;
-pub mod embeddings;
-pub mod hybrid_search;
 
 pub use provider::{AiError, EmbeddingProvider, LlmProvider};
 
-use std::sync::Arc;
 use providers::candle::CandleEmbeddingProvider;
+use std::sync::Arc;
 
 /// Top-level AI configuration (maps to [llm] section in miracledb.toml).
 #[derive(Debug, Clone)]
@@ -68,7 +68,11 @@ pub struct ProviderRegistry {
 
 impl ProviderRegistry {
     pub fn new(config: AiConfig) -> Self {
-        Self { config, session_llm_override: None, session_embedding_override: None }
+        Self {
+            config,
+            session_llm_override: None,
+            session_embedding_override: None,
+        }
     }
 
     /// Override the LLM provider for the current session (SET llm.provider = '...').
@@ -94,48 +98,83 @@ impl ProviderRegistry {
         match name {
             "claude" => {
                 if let Some(ref key) = self.config.claude_api_key {
-                    return Arc::new(providers::claude::ClaudeProvider::new(key, "claude-haiku-4-5-20251001"));
+                    return Arc::new(providers::claude::ClaudeProvider::new(
+                        key,
+                        "claude-haiku-4-5-20251001",
+                    ));
                 }
-                Arc::new(providers::ollama::OllamaProvider::new(&self.config.ollama_base_url, &self.config.ollama_model))
+                Arc::new(providers::ollama::OllamaProvider::new(
+                    &self.config.ollama_base_url,
+                    &self.config.ollama_model,
+                ))
             }
             "openai" => {
                 if let Some(ref key) = self.config.openai_api_key {
-                    return Arc::new(providers::openai::OpenAiProvider::new(key, "gpt-4o-mini", &self.config.openai_base_url));
+                    return Arc::new(providers::openai::OpenAiProvider::new(
+                        key,
+                        "gpt-4o-mini",
+                        &self.config.openai_base_url,
+                    ));
                 }
-                Arc::new(providers::ollama::OllamaProvider::new(&self.config.ollama_base_url, &self.config.ollama_model))
+                Arc::new(providers::ollama::OllamaProvider::new(
+                    &self.config.ollama_base_url,
+                    &self.config.ollama_model,
+                ))
             }
             "gemini" => {
                 if let Some(ref key) = self.config.gemini_api_key {
-                    return Arc::new(providers::gemini::GeminiProvider::new(key, &self.config.gemini_model));
+                    return Arc::new(providers::gemini::GeminiProvider::new(
+                        key,
+                        &self.config.gemini_model,
+                    ));
                 }
-                Arc::new(providers::ollama::OllamaProvider::new(&self.config.ollama_base_url, &self.config.ollama_model))
+                Arc::new(providers::ollama::OllamaProvider::new(
+                    &self.config.ollama_base_url,
+                    &self.config.ollama_model,
+                ))
             }
             "vllm" => {
-                if let (Some(ref url), Some(ref model)) = (&self.config.vllm_base_url, &self.config.vllm_model) {
+                if let (Some(ref url), Some(ref model)) =
+                    (&self.config.vllm_base_url, &self.config.vllm_model)
+                {
                     return Arc::new(providers::vllm::VllmProvider::new(url, model));
                 }
-                Arc::new(providers::ollama::OllamaProvider::new(&self.config.ollama_base_url, &self.config.ollama_model))
+                Arc::new(providers::ollama::OllamaProvider::new(
+                    &self.config.ollama_base_url,
+                    &self.config.ollama_model,
+                ))
             }
             // Default to Ollama for "ollama" or any unknown provider
-            _ => Arc::new(providers::ollama::OllamaProvider::new(&self.config.ollama_base_url, &self.config.ollama_model)),
+            _ => Arc::new(providers::ollama::OllamaProvider::new(
+                &self.config.ollama_base_url,
+                &self.config.ollama_model,
+            )),
         }
     }
 
     /// Return the active embedding provider.
     pub fn embedder(&self) -> Arc<dyn EmbeddingProvider> {
-        let name = self.session_embedding_override
+        let name = self
+            .session_embedding_override
             .as_deref()
             .unwrap_or(&self.config.default_embedding_provider);
 
         match name {
             "openai" => {
                 if let Some(ref key) = self.config.openai_api_key {
-                    return Arc::new(providers::openai::OpenAiProvider::new(key, "text-embedding-3-small", &self.config.openai_base_url));
+                    return Arc::new(providers::openai::OpenAiProvider::new(
+                        key,
+                        "text-embedding-3-small",
+                        &self.config.openai_base_url,
+                    ));
                 }
                 // Fall back to candle if no key configured
                 Arc::new(CandleEmbeddingProvider::new())
             }
-            "ollama" => Arc::new(providers::ollama::OllamaProvider::new(&self.config.ollama_base_url, &self.config.ollama_model)),
+            "ollama" => Arc::new(providers::ollama::OllamaProvider::new(
+                &self.config.ollama_base_url,
+                &self.config.ollama_model,
+            )),
             // Default: use Candle in-process (no external deps required)
             _ => Arc::new(CandleEmbeddingProvider::new()),
         }

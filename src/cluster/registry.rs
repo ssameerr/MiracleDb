@@ -1,6 +1,6 @@
+use super::node::{ClusterNode, NodeId, NodeStatus};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
-use super::node::{ClusterNode, NodeId, NodeStatus};
 
 pub struct NodeRegistry {
     nodes: Arc<RwLock<HashMap<NodeId, ClusterNode>>>,
@@ -8,7 +8,9 @@ pub struct NodeRegistry {
 
 impl NodeRegistry {
     pub fn new() -> Self {
-        Self { nodes: Arc::new(RwLock::new(HashMap::new())) }
+        Self {
+            nodes: Arc::new(RwLock::new(HashMap::new())),
+        }
     }
 
     pub fn register(&self, node: ClusterNode) {
@@ -20,7 +22,10 @@ impl NodeRegistry {
     }
 
     pub fn active_nodes(&self) -> Vec<ClusterNode> {
-        self.nodes.read().unwrap().values()
+        self.nodes
+            .read()
+            .unwrap()
+            .values()
             .filter(|n| matches!(n.status, NodeStatus::Active))
             .cloned()
             .collect()

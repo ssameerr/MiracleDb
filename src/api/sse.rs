@@ -1,15 +1,18 @@
 //! Server-Sent Events - Multi-channel streaming
 
-use std::sync::Arc;
-use std::collections::HashMap;
-use axum::{response::sse::{Event, Sse}, extract::{Extension, Path, Query}};
+use crate::engine::MiracleEngine;
+use axum::{
+    extract::{Extension, Path, Query},
+    response::sse::{Event, Sse},
+};
 use futures::stream::{self, Stream};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::convert::Infallible;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, RwLock};
-use tokio_stream::{StreamExt as _, wrappers::BroadcastStream};
-use serde::{Deserialize, Serialize};
-use crate::engine::MiracleEngine;
+use tokio_stream::{wrappers::BroadcastStream, StreamExt as _};
 
 /// SSE channel
 pub struct SSEChannel {
@@ -36,7 +39,8 @@ impl SSEChannel {
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<SSEMessage> {
-        self.subscribers.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.subscribers
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.tx.subscribe()
     }
 
@@ -83,7 +87,8 @@ impl SSEManager {
 
     pub async fn list_channels(&self) -> Vec<(String, u64)> {
         let channels = self.channels.read().await;
-        channels.iter()
+        channels
+            .iter()
             .map(|(name, ch)| (name.clone(), ch.subscriber_count()))
             .collect()
     }
@@ -101,24 +106,26 @@ pub struct SSEParams {
     pub last_event_id: Option<String>,
 }
 
-
 /// Default heartbeat handler
-pub async fn handler(Extension(engine): Extension<Arc<MiracleEngine>>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+pub async fn handler(
+    Extension(engine): Extension<Arc<MiracleEngine>>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let stream = stream::repeat_with(|| {
-        Event::default()
-            .event("heartbeat")
-            .data(serde_json::json!({
+        Event::default().event("heartbeat").data(
+            serde_json::json!({
                 "type": "heartbeat",
                 "timestamp": chrono::Utc::now().timestamp()
-            }).to_string())
+            })
+            .to_string(),
+        )
     })
     .map(Ok)
     .throttle(Duration::from_secs(30));
-    
+
     Sse::new(stream).keep_alive(
         axum::response::sse::KeepAlive::new()
             .interval(Duration::from_secs(10))
-            .text("ping")
+            .text("ping"),
     )
 }
 
@@ -128,23 +135,24 @@ pub async fn table_changes(
     Query(params): Query<SSEParams>,
     Extension(sse_manager): Extension<Arc<SSEManager>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let channel = sse_manager.get_or_create_channel(&format!("table:{}", table)).await;
+    let channel = sse_manager
+        .get_or_create_channel(&format!("table:{}", table))
+        .await;
     let rx = channel.subscribe();
-    
-    let stream = BroadcastStream::new(rx)
-        .filter_map(|result| {
-            result.ok().map(|msg| {
-                Ok(Event::default()
-                    .event(&msg.event_type)
-                    .data(serde_json::to_string(&msg.data).unwrap_or_default())
-                    .id(msg.id.unwrap_or_else(|| msg.timestamp.to_string())))
-            })
-        });
-    
+
+    let stream = BroadcastStream::new(rx).filter_map(|result| {
+        result.ok().map(|msg| {
+            Ok(Event::default()
+                .event(&msg.event_type)
+                .data(serde_json::to_string(&msg.data).unwrap_or_default())
+                .id(msg.id.unwrap_or_else(|| msg.timestamp.to_string())))
+        })
+    });
+
     Sse::new(stream).keep_alive(
         axum::response::sse::KeepAlive::new()
             .interval(Duration::from_secs(15))
-            .text("ping")
+            .text("ping"),
     )
 }
 
@@ -154,17 +162,18 @@ pub async fn query_stream(
     Query(params): Query<HashMap<String, String>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let sql = params.get("sql").cloned().unwrap_or_default();
-    
+
     // Execute query and stream results
     let stream = stream::once(async move {
-        Ok(Event::default()
-            .event("result")
-            .data(serde_json::json!({
+        Ok(Event::default().event("result").data(
+            serde_json::json!({
                 "status": "executed",
                 "sql": sql,
                 "timestamp": chrono::Utc::now().timestamp()
-            }).to_string()))
+            })
+            .to_string(),
+        ))
     });
-    
+
     Sse::new(stream)
 }

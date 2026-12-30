@@ -1,17 +1,16 @@
 //! REST API endpoints for WASM UDF management
 
 use axum::{
-    extract::{State, Path},
+    extract::{Path, State},
     http::StatusCode,
-    Json,
-    routing::{get, post, delete},
-    Router,
+    routing::{delete, get, post},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-use crate::udf::wasm::{WasmUdfConfig, get_wasm_manager, load_and_register_wasm_udf};
 use crate::engine::MiracleEngine;
+use crate::udf::wasm::{get_wasm_manager, load_and_register_wasm_udf, WasmUdfConfig};
 
 /// Response for UDF operations
 #[derive(Serialize)]
@@ -27,7 +26,7 @@ pub struct UdfResponse {
 pub struct RegisterUdfRequest {
     pub name: String,
     pub function_name: String,
-    pub return_type: String,  // "int64", "float64", "string"
+    pub return_type: String, // "int64", "float64", "string"
     pub arg_types: Vec<String>,
 }
 
@@ -75,30 +74,30 @@ pub async fn upload_module(
     let manager_lock = get_wasm_manager();
     let mut manager_opt = manager_lock.write().unwrap();
 
-    let manager = manager_opt
-        .as_mut()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(UdfResponse {
-                    success: false,
-                    message: "WASM manager not initialized".to_string(),
-                    data: None,
-                }),
-            )
-        })?;
-
-    // Load the module from file
-    manager.load_module_from_file(&module_name, &request.file_path).map_err(|e| {
+    let manager = manager_opt.as_mut().ok_or_else(|| {
         (
-            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::SERVICE_UNAVAILABLE,
             Json(UdfResponse {
                 success: false,
-                message: format!("Failed to load WASM module: {}", e),
+                message: "WASM manager not initialized".to_string(),
                 data: None,
             }),
         )
     })?;
+
+    // Load the module from file
+    manager
+        .load_module_from_file(&module_name, &request.file_path)
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(UdfResponse {
+                    success: false,
+                    message: format!("Failed to load WASM module: {}", e),
+                    data: None,
+                }),
+            )
+        })?;
 
     // Get exports
     let exports = manager.get_exports(&module_name).unwrap_or_default();
@@ -199,18 +198,16 @@ pub async fn get_module_exports(
     let manager_lock = get_wasm_manager();
     let manager_opt = manager_lock.read().unwrap();
 
-    let manager = manager_opt
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(UdfResponse {
-                    success: false,
-                    message: "WASM manager not initialized".to_string(),
-                    data: None,
-                }),
-            )
-        })?;
+    let manager = manager_opt.as_ref().ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(UdfResponse {
+                success: false,
+                message: "WASM manager not initialized".to_string(),
+                data: None,
+            }),
+        )
+    })?;
 
     let exports = manager.get_exports(&module_name).ok_or_else(|| {
         (
@@ -241,24 +238,23 @@ pub async fn get_function_info(
     let manager_lock = get_wasm_manager();
     let manager_opt = manager_lock.read().unwrap();
 
-    let manager = manager_opt
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
-                    "error": "WASM manager not initialized"
-                }))
-            )
-        })?;
+    let manager = manager_opt.as_ref().ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "WASM manager not initialized"
+            })),
+        )
+    })?;
 
-    let sig = manager.get_function_signature(&module_name, &func_name)
+    let sig = manager
+        .get_function_signature(&module_name, &func_name)
         .map_err(|e| {
             (
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({
                     "error": format!("Function '{}' not found: {}", func_name, e)
-                }))
+                })),
             )
         })?;
 
@@ -280,6 +276,9 @@ pub fn udf_router(engine: Arc<MiracleEngine>) -> Router {
         .route("/modules/:module_name", post(upload_module))
         .route("/modules/:module_name/exports", get(get_module_exports))
         .route("/modules/:module_name/register", post(register_udf))
-        .route("/modules/:module_name/functions/:func_name", get(get_function_info))
+        .route(
+            "/modules/:module_name/functions/:func_name",
+            get(get_function_info),
+        )
         .with_state(engine)
 }

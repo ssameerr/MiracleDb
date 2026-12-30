@@ -1,15 +1,19 @@
 //! Aggregate Module - Custom aggregate functions
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Aggregate state
 pub trait AggregateState: Send + Sync {
-    fn init() -> Self where Self: Sized;
+    fn init() -> Self
+    where
+        Self: Sized;
     fn update(&mut self, value: &serde_json::Value);
-    fn merge(&mut self, other: &Self) where Self: Sized;
+    fn merge(&mut self, other: &Self)
+    where
+        Self: Sized;
     fn finalize(&self) -> serde_json::Value;
 }
 
@@ -21,20 +25,22 @@ pub struct SumAggregate {
 }
 
 impl AggregateState for SumAggregate {
-    fn init() -> Self { Self::default() }
-    
+    fn init() -> Self {
+        Self::default()
+    }
+
     fn update(&mut self, value: &serde_json::Value) {
         if let Some(n) = value.as_f64() {
             self.sum += n;
             self.count += 1;
         }
     }
-    
+
     fn merge(&mut self, other: &Self) {
         self.sum += other.sum;
         self.count += other.count;
     }
-    
+
     fn finalize(&self) -> serde_json::Value {
         serde_json::json!(self.sum)
     }
@@ -48,20 +54,22 @@ pub struct AvgAggregate {
 }
 
 impl AggregateState for AvgAggregate {
-    fn init() -> Self { Self::default() }
-    
+    fn init() -> Self {
+        Self::default()
+    }
+
     fn update(&mut self, value: &serde_json::Value) {
         if let Some(n) = value.as_f64() {
             self.sum += n;
             self.count += 1;
         }
     }
-    
+
     fn merge(&mut self, other: &Self) {
         self.sum += other.sum;
         self.count += other.count;
     }
-    
+
     fn finalize(&self) -> serde_json::Value {
         if self.count == 0 {
             serde_json::Value::Null
@@ -78,22 +86,26 @@ pub struct MinAggregate {
 }
 
 impl AggregateState for MinAggregate {
-    fn init() -> Self { Self { min: None } }
-    
+    fn init() -> Self {
+        Self { min: None }
+    }
+
     fn update(&mut self, value: &serde_json::Value) {
         if let Some(n) = value.as_f64() {
             self.min = Some(self.min.map(|m| m.min(n)).unwrap_or(n));
         }
     }
-    
+
     fn merge(&mut self, other: &Self) {
         if let Some(other_min) = other.min {
             self.min = Some(self.min.map(|m| m.min(other_min)).unwrap_or(other_min));
         }
     }
-    
+
     fn finalize(&self) -> serde_json::Value {
-        self.min.map(|m| serde_json::json!(m)).unwrap_or(serde_json::Value::Null)
+        self.min
+            .map(|m| serde_json::json!(m))
+            .unwrap_or(serde_json::Value::Null)
     }
 }
 
@@ -104,22 +116,26 @@ pub struct MaxAggregate {
 }
 
 impl AggregateState for MaxAggregate {
-    fn init() -> Self { Self { max: None } }
-    
+    fn init() -> Self {
+        Self { max: None }
+    }
+
     fn update(&mut self, value: &serde_json::Value) {
         if let Some(n) = value.as_f64() {
             self.max = Some(self.max.map(|m| m.max(n)).unwrap_or(n));
         }
     }
-    
+
     fn merge(&mut self, other: &Self) {
         if let Some(other_max) = other.max {
             self.max = Some(self.max.map(|m| m.max(other_max)).unwrap_or(other_max));
         }
     }
-    
+
     fn finalize(&self) -> serde_json::Value {
-        self.max.map(|m| serde_json::json!(m)).unwrap_or(serde_json::Value::Null)
+        self.max
+            .map(|m| serde_json::json!(m))
+            .unwrap_or(serde_json::Value::Null)
     }
 }
 
@@ -130,16 +146,18 @@ pub struct CountAggregate {
 }
 
 impl AggregateState for CountAggregate {
-    fn init() -> Self { Self::default() }
-    
+    fn init() -> Self {
+        Self::default()
+    }
+
     fn update(&mut self, _value: &serde_json::Value) {
         self.count += 1;
     }
-    
+
     fn merge(&mut self, other: &Self) {
         self.count += other.count;
     }
-    
+
     fn finalize(&self) -> serde_json::Value {
         serde_json::json!(self.count)
     }
@@ -162,18 +180,20 @@ impl StringAggAggregate {
 }
 
 impl AggregateState for StringAggAggregate {
-    fn init() -> Self { Self::default() }
-    
+    fn init() -> Self {
+        Self::default()
+    }
+
     fn update(&mut self, value: &serde_json::Value) {
         if let Some(s) = value.as_str() {
             self.values.push(s.to_string());
         }
     }
-    
+
     fn merge(&mut self, other: &Self) {
         self.values.extend(other.values.clone());
     }
-    
+
     fn finalize(&self) -> serde_json::Value {
         serde_json::json!(self.values.join(&self.separator))
     }
@@ -186,16 +206,18 @@ pub struct ArrayAggAggregate {
 }
 
 impl AggregateState for ArrayAggAggregate {
-    fn init() -> Self { Self::default() }
-    
+    fn init() -> Self {
+        Self::default()
+    }
+
     fn update(&mut self, value: &serde_json::Value) {
         self.values.push(value.clone());
     }
-    
+
     fn merge(&mut self, other: &Self) {
         self.values.extend(other.values.clone());
     }
-    
+
     fn finalize(&self) -> serde_json::Value {
         serde_json::json!(self.values)
     }
@@ -208,28 +230,29 @@ pub struct StdDevAggregate {
 }
 
 impl AggregateState for StdDevAggregate {
-    fn init() -> Self { Self::default() }
-    
+    fn init() -> Self {
+        Self::default()
+    }
+
     fn update(&mut self, value: &serde_json::Value) {
         if let Some(n) = value.as_f64() {
             self.values.push(n);
         }
     }
-    
+
     fn merge(&mut self, other: &Self) {
         self.values.extend(other.values.clone());
     }
-    
+
     fn finalize(&self) -> serde_json::Value {
         if self.values.is_empty() {
             return serde_json::Value::Null;
         }
-        
+
         let mean = self.values.iter().sum::<f64>() / self.values.len() as f64;
-        let variance = self.values.iter()
-            .map(|v| (v - mean).powi(2))
-            .sum::<f64>() / self.values.len() as f64;
-        
+        let variance =
+            self.values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / self.values.len() as f64;
+
         serde_json::json!(variance.sqrt())
     }
 }
@@ -243,34 +266,39 @@ pub struct PercentileAggregate {
 
 impl PercentileAggregate {
     pub fn new(percentile: f64) -> Self {
-        Self { values: vec![], percentile }
+        Self {
+            values: vec![],
+            percentile,
+        }
     }
 }
 
 impl AggregateState for PercentileAggregate {
-    fn init() -> Self { Self::new(0.5) }
-    
+    fn init() -> Self {
+        Self::new(0.5)
+    }
+
     fn update(&mut self, value: &serde_json::Value) {
         if let Some(n) = value.as_f64() {
             self.values.push(n);
         }
     }
-    
+
     fn merge(&mut self, other: &Self) {
         self.values.extend(other.values.clone());
     }
-    
+
     fn finalize(&self) -> serde_json::Value {
         if self.values.is_empty() {
             return serde_json::Value::Null;
         }
-        
+
         let mut sorted = self.values.clone();
         sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        
+
         let idx = (self.percentile * sorted.len() as f64) as usize;
         let idx = idx.min(sorted.len() - 1);
-        
+
         serde_json::json!(sorted[idx])
     }
 }

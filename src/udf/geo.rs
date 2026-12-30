@@ -2,22 +2,22 @@
 //!
 //! PostGIS-compatible geospatial functions for MiracleDb using the geo crate.
 
+use datafusion::logical_expr::{create_udf, ScalarUDF, Volatility};
 use std::sync::Arc;
-use datafusion::logical_expr::{ScalarUDF, Volatility, create_udf};
 // TODO: Migrate from deprecated make_scalar_function to ScalarUDFImpl trait (DataFusion 41.0.0+)
-use datafusion::physical_plan::functions::make_scalar_function;
-use datafusion::arrow::array::{ArrayRef, Float64Array, BooleanArray, Array};
+use datafusion::arrow::array::{Array, ArrayRef, BooleanArray, Float64Array};
 use datafusion::arrow::datatypes::DataType;
 use datafusion::common::Result;
+use datafusion::physical_plan::functions::make_scalar_function;
 use geo::{
-    Distance,         // Replaces deprecated EuclideanDistance trait
-    Euclidean,        // Distance metric for Euclidean distance calculation
-    Contains,         // Trait for containment checks
-    Intersects,       // Trait for intersection checks
-    Within,           // Trait for within checks
-    Area,             // Trait for area calculations
-    EuclideanLength,  // Trait for Euclidean length calculations
+    Area,            // Trait for area calculations
+    Contains,        // Trait for containment checks
+    Distance,        // Replaces deprecated EuclideanDistance trait
+    Euclidean,       // Distance metric for Euclidean distance calculation
+    EuclideanLength, // Trait for Euclidean length calculations
     Geometry,
+    Intersects, // Trait for intersection checks
+    Within,     // Trait for within checks
 };
 
 /// Register all geospatial functions with DataFusion
@@ -48,18 +48,18 @@ fn parse_wkt(wkt_str: &str) -> Result<Geometry<f64>> {
     const MAX_WKT_LENGTH: usize = 1_000_000; // 1MB limit
 
     if wkt_str.len() > MAX_WKT_LENGTH {
-        return Err(datafusion::error::DataFusionError::Execution(
-            format!("WKT string exceeds maximum length of {} bytes", MAX_WKT_LENGTH)
-        ));
+        return Err(datafusion::error::DataFusionError::Execution(format!(
+            "WKT string exceeds maximum length of {} bytes",
+            MAX_WKT_LENGTH
+        )));
     }
 
     // Parse WKT string using the wkt crate
     use wkt::TryFromWkt;
 
-    let geometry: Geometry<f64> = Geometry::try_from_wkt_str(wkt_str)
-        .map_err(|e| datafusion::error::DataFusionError::Execution(
-            format!("WKT parse error: {:?}", e)
-        ))?;
+    let geometry: Geometry<f64> = Geometry::try_from_wkt_str(wkt_str).map_err(|e| {
+        datafusion::error::DataFusionError::Execution(format!("WKT parse error: {:?}", e))
+    })?;
 
     Ok(geometry)
 }
@@ -83,7 +83,7 @@ fn create_st_distance_udf() -> ScalarUDF {
 fn st_distance_udf_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
     if args.len() != 2 {
         return Err(datafusion::error::DataFusionError::Execution(
-            "ST_Distance requires 2 arguments (geometry1_wkt, geometry2_wkt)".to_string()
+            "ST_Distance requires 2 arguments (geometry1_wkt, geometry2_wkt)".to_string(),
         ));
     }
 
@@ -107,18 +107,20 @@ fn st_distance_udf_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
         let geom1 = match parse_wkt(wkt1) {
             Ok(g) => g,
             Err(e) => {
-                return Err(datafusion::error::DataFusionError::Execution(
-                    format!("Failed to parse geometry 1: {}", e)
-                ));
+                return Err(datafusion::error::DataFusionError::Execution(format!(
+                    "Failed to parse geometry 1: {}",
+                    e
+                )));
             }
         };
 
         let geom2 = match parse_wkt(wkt2) {
             Ok(g) => g,
             Err(e) => {
-                return Err(datafusion::error::DataFusionError::Execution(
-                    format!("Failed to parse geometry 2: {}", e)
-                ));
+                return Err(datafusion::error::DataFusionError::Execution(format!(
+                    "Failed to parse geometry 2: {}",
+                    e
+                )));
             }
         };
 
@@ -150,7 +152,7 @@ fn create_st_contains_udf() -> ScalarUDF {
 fn st_contains_udf_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
     if args.len() != 2 {
         return Err(datafusion::error::DataFusionError::Execution(
-            "ST_Contains requires exactly 2 arguments".to_string()
+            "ST_Contains requires exactly 2 arguments".to_string(),
         ));
     }
 
@@ -174,18 +176,20 @@ fn st_contains_udf_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
         let geom1 = match parse_wkt(wkt1) {
             Ok(g) => g,
             Err(e) => {
-                return Err(datafusion::error::DataFusionError::Execution(
-                    format!("Failed to parse geometry 1: {}", e)
-                ));
+                return Err(datafusion::error::DataFusionError::Execution(format!(
+                    "Failed to parse geometry 1: {}",
+                    e
+                )));
             }
         };
 
         let geom2 = match parse_wkt(wkt2) {
             Ok(g) => g,
             Err(e) => {
-                return Err(datafusion::error::DataFusionError::Execution(
-                    format!("Failed to parse geometry 2: {}", e)
-                ));
+                return Err(datafusion::error::DataFusionError::Execution(format!(
+                    "Failed to parse geometry 2: {}",
+                    e
+                )));
             }
         };
 
@@ -216,7 +220,7 @@ fn create_st_intersects_udf() -> ScalarUDF {
 fn st_intersects_udf_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
     if args.len() != 2 {
         return Err(datafusion::error::DataFusionError::Execution(
-            "ST_Intersects requires exactly 2 arguments".to_string()
+            "ST_Intersects requires exactly 2 arguments".to_string(),
         ));
     }
 
@@ -240,18 +244,20 @@ fn st_intersects_udf_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
         let geom1 = match parse_wkt(wkt1) {
             Ok(g) => g,
             Err(e) => {
-                return Err(datafusion::error::DataFusionError::Execution(
-                    format!("Failed to parse geometry 1: {}", e)
-                ));
+                return Err(datafusion::error::DataFusionError::Execution(format!(
+                    "Failed to parse geometry 1: {}",
+                    e
+                )));
             }
         };
 
         let geom2 = match parse_wkt(wkt2) {
             Ok(g) => g,
             Err(e) => {
-                return Err(datafusion::error::DataFusionError::Execution(
-                    format!("Failed to parse geometry 2: {}", e)
-                ));
+                return Err(datafusion::error::DataFusionError::Execution(format!(
+                    "Failed to parse geometry 2: {}",
+                    e
+                )));
             }
         };
 
@@ -282,7 +288,7 @@ fn create_st_within_udf() -> ScalarUDF {
 fn st_within_udf_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
     if args.len() != 2 {
         return Err(datafusion::error::DataFusionError::Execution(
-            "ST_Within requires exactly 2 arguments".to_string()
+            "ST_Within requires exactly 2 arguments".to_string(),
         ));
     }
 
@@ -306,18 +312,20 @@ fn st_within_udf_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
         let geom1 = match parse_wkt(wkt1) {
             Ok(g) => g,
             Err(e) => {
-                return Err(datafusion::error::DataFusionError::Execution(
-                    format!("Failed to parse geometry 1: {}", e)
-                ));
+                return Err(datafusion::error::DataFusionError::Execution(format!(
+                    "Failed to parse geometry 1: {}",
+                    e
+                )));
             }
         };
 
         let geom2 = match parse_wkt(wkt2) {
             Ok(g) => g,
             Err(e) => {
-                return Err(datafusion::error::DataFusionError::Execution(
-                    format!("Failed to parse geometry 2: {}", e)
-                ));
+                return Err(datafusion::error::DataFusionError::Execution(format!(
+                    "Failed to parse geometry 2: {}",
+                    e
+                )));
             }
         };
 
@@ -348,7 +356,7 @@ fn create_st_area_udf() -> ScalarUDF {
 fn st_area_udf_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
     if args.len() != 1 {
         return Err(datafusion::error::DataFusionError::Execution(
-            "ST_Area requires exactly 1 argument".to_string()
+            "ST_Area requires exactly 1 argument".to_string(),
         ));
     }
 
@@ -370,9 +378,10 @@ fn st_area_udf_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
         let geom = match parse_wkt(wkt) {
             Ok(g) => g,
             Err(e) => {
-                return Err(datafusion::error::DataFusionError::Execution(
-                    format!("Failed to parse geometry: {}", e)
-                ));
+                return Err(datafusion::error::DataFusionError::Execution(format!(
+                    "Failed to parse geometry: {}",
+                    e
+                )));
             }
         };
 
@@ -406,7 +415,7 @@ fn create_st_length_udf() -> ScalarUDF {
 fn st_length_udf_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
     if args.len() != 1 {
         return Err(datafusion::error::DataFusionError::Execution(
-            "ST_Length requires exactly 1 argument".to_string()
+            "ST_Length requires exactly 1 argument".to_string(),
         ));
     }
 
@@ -428,9 +437,10 @@ fn st_length_udf_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
         let geom = match parse_wkt(wkt) {
             Ok(g) => g,
             Err(e) => {
-                return Err(datafusion::error::DataFusionError::Execution(
-                    format!("Failed to parse geometry: {}", e)
-                ));
+                return Err(datafusion::error::DataFusionError::Execution(format!(
+                    "Failed to parse geometry: {}",
+                    e
+                )));
             }
         };
 

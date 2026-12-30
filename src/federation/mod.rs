@@ -1,9 +1,9 @@
 //! Federation Module - Multi-tenant and cross-cluster queries
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Tenant configuration
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -100,13 +100,10 @@ impl FederationManager {
     /// Check if operation is within quota
     pub async fn check_quota(&self, tenant_id: &str) -> Result<(), String> {
         let tenants = self.tenants.read().await;
-        let tenant = tenants.get(tenant_id)
-            .ok_or("Tenant not found")?;
-        
+        let tenant = tenants.get(tenant_id).ok_or("Tenant not found")?;
+
         let usage = self.tenant_usage.read().await;
-        let current_usage = usage.get(tenant_id)
-            .cloned()
-            .unwrap_or_default();
+        let current_usage = usage.get(tenant_id).cloned().unwrap_or_default();
 
         if current_usage.storage_bytes > tenant.resource_quota.max_storage_bytes {
             return Err("Storage quota exceeded".to_string());
@@ -126,13 +123,16 @@ impl FederationManager {
     /// Update tenant usage
     pub async fn record_usage(&self, tenant_id: &str, storage_delta: i64, query: bool) {
         let mut usage = self.tenant_usage.write().await;
-        let current = usage.entry(tenant_id.to_string())
+        let current = usage
+            .entry(tenant_id.to_string())
             .or_insert_with(TenantUsage::default);
-        
+
         if storage_delta > 0 {
             current.storage_bytes += storage_delta as u64;
         } else {
-            current.storage_bytes = current.storage_bytes.saturating_sub((-storage_delta) as u64);
+            current.storage_bytes = current
+                .storage_bytes
+                .saturating_sub((-storage_delta) as u64);
         }
 
         if query {
@@ -147,14 +147,19 @@ impl FederationManager {
     }
 
     /// Execute federated query across clusters
-    pub async fn federated_query(&self, query: &str, cluster_ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
+    pub async fn federated_query(
+        &self,
+        query: &str,
+        cluster_ids: &[String],
+    ) -> Result<Vec<serde_json::Value>, String> {
         let clusters = self.remote_clusters.read().await;
         let mut results = Vec::new();
 
         for cluster_id in cluster_ids {
-            let cluster = clusters.get(cluster_id)
+            let cluster = clusters
+                .get(cluster_id)
                 .ok_or(format!("Cluster {} not found", cluster_id))?;
-            
+
             if !cluster.enabled {
                 continue;
             }
@@ -191,8 +196,7 @@ impl FederationManager {
     /// Delete tenant
     pub async fn delete_tenant(&self, tenant_id: &str) -> Result<(), String> {
         let mut tenants = self.tenants.write().await;
-        tenants.remove(tenant_id)
-            .ok_or("Tenant not found")?;
+        tenants.remove(tenant_id).ok_or("Tenant not found")?;
         Ok(())
     }
 

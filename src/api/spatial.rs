@@ -14,7 +14,7 @@ use std::sync::Arc;
 use tracing::{error, info};
 
 use crate::engine::MiracleEngine;
-use crate::geospatial::{SpatialIndexConfig, SpatialBounds};
+use crate::geospatial::{SpatialBounds, SpatialIndexConfig};
 
 // ==================== Request/Response DTOs ====================
 
@@ -295,15 +295,19 @@ async fn create_index(
 
             if point_count == 0 {
                 // Drop the empty index
-                let _ = engine
-                    .spatial_index_manager
-                    .drop_index(&req.table, &req.column_x, &req.column_y);
+                let _ = engine.spatial_index_manager.drop_index(
+                    &req.table,
+                    &req.column_x,
+                    &req.column_y,
+                );
 
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(ErrorResponse {
                         error: "No valid coordinate points found in table".to_string(),
-                        details: Some("Table contains no non-null numeric coordinate pairs".to_string()),
+                        details: Some(
+                            "Table contains no non-null numeric coordinate pairs".to_string(),
+                        ),
                     }),
                 )
                     .into_response();
@@ -438,8 +442,7 @@ async fn search_index(
     // Execute search based on type
     let row_ids = match req.search_type.as_str() {
         "box" => {
-            let (min_x, min_y, max_x, max_y) = match (req.min_x, req.min_y, req.max_x, req.max_y)
-            {
+            let (min_x, min_y, max_x, max_y) = match (req.min_x, req.min_y, req.max_x, req.max_y) {
                 (Some(min_x), Some(min_y), Some(max_x), Some(max_y)) => {
                     (min_x, min_y, max_x, max_y)
                 }

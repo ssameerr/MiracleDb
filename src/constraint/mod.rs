@@ -1,8 +1,8 @@
 //! Constraint Module - Database constraints management
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Constraint type
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -164,7 +164,8 @@ impl ConstraintManager {
     /// Add a constraint
     pub async fn add(&self, constraint: Constraint) -> Result<(), String> {
         let mut constraints = self.constraints.write().await;
-        let table_constraints = constraints.entry(constraint.table.clone())
+        let table_constraints = constraints
+            .entry(constraint.table.clone())
             .or_insert_with(Vec::new);
 
         // Check for duplicate name
@@ -179,10 +180,13 @@ impl ConstraintManager {
     /// Remove a constraint
     pub async fn remove(&self, table: &str, name: &str) -> Result<(), String> {
         let mut constraints = self.constraints.write().await;
-        let table_constraints = constraints.get_mut(table)
+        let table_constraints = constraints
+            .get_mut(table)
             .ok_or_else(|| format!("No constraints for table {}", table))?;
 
-        let pos = table_constraints.iter().position(|c| c.name == name)
+        let pos = table_constraints
+            .iter()
+            .position(|c| c.name == name)
             .ok_or_else(|| format!("Constraint {} not found", name))?;
 
         table_constraints.remove(pos);
@@ -211,7 +215,11 @@ impl ConstraintManager {
         violations
     }
 
-    fn check_constraint(&self, constraint: &Constraint, row: &serde_json::Value) -> Option<ConstraintViolation> {
+    fn check_constraint(
+        &self,
+        constraint: &Constraint,
+        row: &serde_json::Value,
+    ) -> Option<ConstraintViolation> {
         match &constraint.constraint_type {
             ConstraintType::NotNull { column } => {
                 if row.get(column).map(|v| v.is_null()).unwrap_or(true) {
@@ -238,7 +246,8 @@ impl ConstraintManager {
     /// Get constraint by name
     pub async fn get(&self, table: &str, name: &str) -> Option<Constraint> {
         let constraints = self.constraints.read().await;
-        constraints.get(table)?
+        constraints
+            .get(table)?
             .iter()
             .find(|c| c.name == name)
             .cloned()

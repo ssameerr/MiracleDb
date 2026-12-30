@@ -17,11 +17,20 @@ use crate::fulltext::{FullTextIndexConfig, FullTextIndexManager};
 #[derive(Clone)]
 pub struct FullTextIndexState {
     pub fulltext_manager: Arc<FullTextIndexManager>,
+    pub knowledge_refresh: Option<tokio::sync::mpsc::Sender<()>>,
 }
 
 impl FullTextIndexState {
     pub fn new(fulltext_manager: Arc<FullTextIndexManager>) -> Self {
-        Self { fulltext_manager }
+        Self {
+            fulltext_manager,
+            knowledge_refresh: None,
+        }
+    }
+
+    pub fn with_knowledge_refresh(mut self, tx: tokio::sync::mpsc::Sender<()>) -> Self {
+        self.knowledge_refresh = Some(tx);
+        self
     }
 }
 
@@ -98,10 +107,7 @@ async fn create_index(
 
             Json(CreateFullTextIndexResponse {
                 success: true,
-                message: format!(
-                    "Full-text index created for table '{}'",
-                    req.table_name
-                ),
+                message: format!("Full-text index created for table '{}'", req.table_name),
                 error: None,
             })
         }
@@ -153,7 +159,13 @@ async fn commit_index(
     // Commit changes
     match state.fulltext_manager.commit(&table_name) {
         Ok(_) => {
-            tracing::info!("Committed full-text index changes for table '{}'", table_name);
+            if let Some(ref tx) = state.knowledge_refresh {
+                let _ = tx.try_send(());
+            }
+            tracing::info!(
+                "Committed full-text index changes for table '{}'",
+                table_name
+            );
 
             Json(CommitResponse {
                 success: true,
@@ -241,7 +253,12 @@ mod tests {
         assert_eq!(response.0.success, false);
         assert_eq!(response.0.message, "Failed to create full-text index");
         assert!(response.0.error.is_some());
-        assert!(response.0.error.as_ref().unwrap().contains("Table name cannot be empty"));
+        assert!(response
+            .0
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("Table name cannot be empty"));
     }
 
     #[tokio::test]
@@ -397,7 +414,12 @@ mod tests {
         assert_eq!(response.0.success, false);
         assert_eq!(response.0.message, "Failed to commit index");
         assert!(response.0.error.is_some());
-        assert!(response.0.error.as_ref().unwrap().contains("Table name cannot be empty"));
+        assert!(response
+            .0
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("Table name cannot be empty"));
     }
 
     #[tokio::test]
@@ -410,8 +432,7 @@ mod tests {
         let state = FullTextIndexState::new(fulltext_manager);
 
         // Execute with non-existent table
-        let response =
-            commit_index(State(state), Path("nonexistent_table".to_string())).await;
+        let response = commit_index(State(state), Path("nonexistent_table".to_string())).await;
 
         // Assert - graceful error response
         assert_eq!(response.0.success, false);

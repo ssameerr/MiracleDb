@@ -1,6 +1,6 @@
 //! Plugin SDK - Interface for building MiracleDB plugins
 
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 /// Plugin API version for compatibility checking
 pub const PLUGIN_API_VERSION: &str = "1.0";
@@ -75,7 +75,7 @@ impl PluginManifest {
             tags: Vec::new(),
         }
     }
-    
+
     pub fn is_compatible(&self) -> bool {
         self.api_version == PLUGIN_API_VERSION
     }
@@ -97,11 +97,11 @@ impl PluginContext {
             metadata: std::collections::HashMap::new(),
         }
     }
-    
+
     pub fn get_config_str(&self, key: &str) -> Option<&str> {
         self.config.get(key)?.as_str()
     }
-    
+
     pub fn get_config_bool(&self, key: &str) -> Option<bool> {
         self.config.get(key)?.as_bool()
     }
@@ -110,17 +110,21 @@ impl PluginContext {
 /// Plugin execution result
 #[derive(Debug)]
 pub enum PluginResult {
-    Continue(serde_json::Value),  // Modified data, continue processing
-    Block(String),                 // Block the operation with reason
-    Passthrough,                   // No modification, pass through
+    Continue(serde_json::Value), // Modified data, continue processing
+    Block(String),               // Block the operation with reason
+    Passthrough,                 // No modification, pass through
 }
 
 /// Plugin lifecycle trait (in-process plugins implement this)
 pub trait PluginLifecycle: Send + Sync {
     fn on_load(&self, ctx: &PluginContext) -> Result<(), String>;
     fn on_unload(&self) -> Result<(), String>;
-    fn on_enable(&self) -> Result<(), String> { Ok(()) }
-    fn on_disable(&self) -> Result<(), String> { Ok(()) }
+    fn on_enable(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn on_disable(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Data transform plugin
@@ -131,7 +135,12 @@ pub trait DataTransformer: Send + Sync {
 /// Query interceptor plugin
 pub trait QueryInterceptor: Send + Sync {
     fn before_query(&self, sql: &str, ctx: &PluginContext) -> Result<String, String>;
-    fn after_query(&self, sql: &str, result: &serde_json::Value, ctx: &PluginContext) -> PluginResult;
+    fn after_query(
+        &self,
+        sql: &str,
+        result: &serde_json::Value,
+        ctx: &PluginContext,
+    ) -> PluginResult;
 }
 
 /// Template for creating a new plugin (builder pattern)
@@ -145,33 +154,39 @@ impl PluginBuilder {
             manifest: PluginManifest::new(name, "0.1.0", "Unknown", ""),
         }
     }
-    
+
     pub fn version(mut self, v: &str) -> Self {
         self.manifest.version = v.to_string();
         self
     }
-    
+
     pub fn author(mut self, a: &str) -> Self {
         self.manifest.author = a.to_string();
         self
     }
-    
+
     pub fn description(mut self, d: &str) -> Self {
         self.manifest.description = d.to_string();
         self
     }
-    
+
     pub fn tag(mut self, t: &str) -> Self {
         self.manifest.tags.push(t.to_string());
         self
     }
-    
+
     pub fn can_transform_data(mut self) -> Self {
         self.manifest.capabilities.can_transform_data = true;
         self
     }
-    
-    pub fn config_field(mut self, name: &str, field_type: ConfigFieldType, required: bool, desc: &str) -> Self {
+
+    pub fn config_field(
+        mut self,
+        name: &str,
+        field_type: ConfigFieldType,
+        required: bool,
+        desc: &str,
+    ) -> Self {
         self.manifest.config_schema.push(ConfigField {
             name: name.to_string(),
             field_type,
@@ -181,7 +196,7 @@ impl PluginBuilder {
         });
         self
     }
-    
+
     pub fn build(self) -> PluginManifest {
         self.manifest
     }

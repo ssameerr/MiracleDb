@@ -15,7 +15,7 @@ async fn test_sql_execution_flow() {
     
     // 1. Setup Components
     let smgr = Arc::new(StorageManagerInterface::new(data_path.clone()));
-    let buffer_pool = Arc::new(BufferPool::new(1024 * 1024, smgr.clone())); // 1MB
+    let buffer_pool = Arc::new(BufferPool::new(128, smgr.clone())); // 1MB (128 * 8KB pages)
     let catalog = Arc::new(Catalog::new());
     
     let engine = ExecutionEngine::new(catalog.clone(), buffer_pool.clone(), smgr.clone());

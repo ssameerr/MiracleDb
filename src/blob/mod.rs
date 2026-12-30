@@ -1,9 +1,9 @@
+use object_store::{path::Path as ObjPath, ObjectStore};
 use std::sync::Arc;
-use object_store::{ObjectStore, path::Path as ObjPath};
 // use object_store::local::LocalFileSystem;
 use bytes::Bytes;
-use tokio::io::AsyncWriteExt;
 use futures::StreamExt;
+use tokio::io::AsyncWriteExt;
 
 pub struct BlobManager {
     store: Arc<dyn ObjectStore>,
@@ -15,7 +15,7 @@ impl BlobManager {
         Self { store }
     }
 
-    pub async fn put(&self, path: &str, data:  Bytes) -> Result<(), Box<dyn std::error::Error>> {
+    pub async fn put(&self, path: &str, data: Bytes) -> Result<(), Box<dyn std::error::Error>> {
         let location = ObjPath::from(path);
         self.store.put(&location, data.into()).await?;
         Ok(())
@@ -27,13 +27,13 @@ impl BlobManager {
         let bytes = result.bytes().await?;
         Ok(bytes)
     }
-    
+
     pub async fn delete(&self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
-         let location = ObjPath::from(path);
-         self.store.delete(&location).await?;
-         Ok(())
+        let location = ObjPath::from(path);
+        self.store.delete(&location).await?;
+        Ok(())
     }
-    
+
     // Stub for metadata extraction (Phase 12 feature)
     pub fn extract_metadata(&self, _data: &[u8]) -> std::collections::HashMap<String, String> {
         let mut meta = std::collections::HashMap::new();

@@ -1,9 +1,9 @@
 //! Changelog Module - Change data capture and tracking
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Change type
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -67,8 +67,10 @@ impl ChangeLog {
 
     /// Append a change
     pub async fn append(&self, change: ChangeRecord) -> u64 {
-        let lsn = self.sequence.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        
+        let lsn = self
+            .sequence
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
         let entry = ChangeLogEntry {
             lsn,
             timestamp: chrono::Utc::now().timestamp(),
@@ -90,8 +92,10 @@ impl ChangeLog {
 
     /// Append multiple changes as a transaction
     pub async fn append_batch(&self, changes: Vec<ChangeRecord>, transaction_id: &str) -> u64 {
-        let lsn = self.sequence.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        
+        let lsn = self
+            .sequence
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
         let entry = ChangeLogEntry {
             lsn,
             timestamp: chrono::Utc::now().timestamp(),
@@ -108,7 +112,8 @@ impl ChangeLog {
     /// Get changes since LSN
     pub async fn get_changes(&self, from_lsn: u64) -> Vec<ChangeLogEntry> {
         let entries = self.entries.read().await;
-        entries.iter()
+        entries
+            .iter()
             .filter(|e| e.lsn > from_lsn)
             .cloned()
             .collect()
@@ -117,7 +122,8 @@ impl ChangeLog {
     /// Get changes for table
     pub async fn get_table_changes(&self, table: &str, from_lsn: u64) -> Vec<ChangeRecord> {
         let entries = self.entries.read().await;
-        entries.iter()
+        entries
+            .iter()
             .filter(|e| e.lsn > from_lsn)
             .flat_map(|e| e.changes.iter())
             .filter(|c| c.table == table)
@@ -147,7 +153,8 @@ impl ChangeLog {
         drop(subscribers);
 
         let entries = self.entries.read().await;
-        let changes: Vec<ChangeRecord> = entries.iter()
+        let changes: Vec<ChangeRecord> = entries
+            .iter()
             .filter(|e| e.lsn > subscriber.from_lsn)
             .flat_map(|e| e.changes.iter())
             .filter(|c| {
@@ -201,7 +208,12 @@ impl ChangeLog {
     }
 
     /// Create update change
-    pub fn update(table: &str, old: serde_json::Value, new: serde_json::Value, columns: Vec<String>) -> ChangeRecord {
+    pub fn update(
+        table: &str,
+        old: serde_json::Value,
+        new: serde_json::Value,
+        columns: Vec<String>,
+    ) -> ChangeRecord {
         ChangeRecord {
             id: 0,
             table: table.to_string(),
@@ -254,17 +266,25 @@ pub struct VersionControl {
 impl VersionControl {
     pub fn new() -> Self {
         let mut branches = HashMap::new();
-        branches.insert("main".to_string(), Branch {
-            name: "main".to_string(),
-            parent: None,
-            lsn_at_branch: 0,
-        });
+        branches.insert(
+            "main".to_string(),
+            Branch {
+                name: "main".to_string(),
+                parent: None,
+                lsn_at_branch: 0,
+            },
+        );
         Self {
             branches: RwLock::new(branches),
         }
     }
 
-    pub async fn create_branch(&self, name: &str, parent: &str, current_lsn: u64) -> Result<(), String> {
+    pub async fn create_branch(
+        &self,
+        name: &str,
+        parent: &str,
+        current_lsn: u64,
+    ) -> Result<(), String> {
         let mut branches = self.branches.write().await;
         if branches.contains_key(name) {
             return Err("Branch exists".to_string());
@@ -272,15 +292,18 @@ impl VersionControl {
         if !branches.contains_key(parent) {
             return Err("Parent branch does not exist".to_string());
         }
-        
-        branches.insert(name.to_string(), Branch {
-            name: name.to_string(),
-            parent: Some(parent.to_string()),
-            lsn_at_branch: current_lsn,
-        });
+
+        branches.insert(
+            name.to_string(),
+            Branch {
+                name: name.to_string(),
+                parent: Some(parent.to_string()),
+                lsn_at_branch: current_lsn,
+            },
+        );
         Ok(())
     }
-    
+
     pub async fn merge(&self, source: &str, target: &str) -> Result<(), String> {
         // In production: perform 3-way merge of data changes
         // Stub: Just verify existence

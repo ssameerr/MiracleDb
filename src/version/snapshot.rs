@@ -1,7 +1,7 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
-use serde::{Serialize, Deserialize};
-use chrono::{DateTime, Utc};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -18,10 +18,16 @@ pub struct SnapshotStore {
 
 impl SnapshotStore {
     pub fn new() -> Self {
-        Self { snapshots: Arc::new(RwLock::new(vec![])) }
+        Self {
+            snapshots: Arc::new(RwLock::new(vec![])),
+        }
     }
 
-    pub fn create_snapshot(&self, tag: Option<&str>, tables: HashMap<String, Vec<serde_json::Value>>) -> Snapshot {
+    pub fn create_snapshot(
+        &self,
+        tag: Option<&str>,
+        tables: HashMap<String, Vec<serde_json::Value>>,
+    ) -> Snapshot {
         let mut snaps = self.snapshots.write().unwrap();
         let parent_id = snaps.last().map(|s| s.id.clone());
         let snap = Snapshot {
@@ -37,7 +43,9 @@ impl SnapshotStore {
 
     /// Get snapshot at or before a given timestamp (AS OF query support)
     pub fn as_of(&self, ts: &DateTime<Utc>) -> Option<Snapshot> {
-        self.snapshots.read().unwrap()
+        self.snapshots
+            .read()
+            .unwrap()
             .iter()
             .filter(|s| &s.timestamp <= ts)
             .last()
@@ -46,7 +54,9 @@ impl SnapshotStore {
 
     /// Get snapshot by tag name
     pub fn by_tag(&self, tag: &str) -> Option<Snapshot> {
-        self.snapshots.read().unwrap()
+        self.snapshots
+            .read()
+            .unwrap()
             .iter()
             .find(|s| s.tag.as_deref() == Some(tag))
             .cloned()

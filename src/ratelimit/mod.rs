@@ -1,10 +1,10 @@
 //! Rate Limiter - Token bucket and sliding window rate limiting
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Rate limit configuration
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -44,7 +44,7 @@ impl TokenBucket {
 
     fn try_acquire(&mut self, tokens: f64) -> bool {
         self.refill();
-        
+
         if self.tokens >= tokens {
             self.tokens -= tokens;
             true
@@ -88,11 +88,12 @@ impl RateLimiter {
     /// Check if request is allowed (token bucket)
     pub async fn check_token_bucket(&self, key: &str) -> bool {
         let config = self.get_config(key).await;
-        
+
         let mut buckets = self.buckets.write().await;
-        let bucket = buckets.entry(key.to_string())
+        let bucket = buckets
+            .entry(key.to_string())
             .or_insert_with(|| TokenBucket::new(config.burst_size, config.requests_per_second));
-        
+
         bucket.try_acquire(1.0)
     }
 
@@ -105,7 +106,8 @@ impl RateLimiter {
         let mut windows = self.windows.write().await;
         let now = Instant::now();
 
-        let entry = windows.entry(key.to_string())
+        let entry = windows
+            .entry(key.to_string())
             .or_insert_with(|| WindowEntry {
                 count: 0,
                 window_start: now,
@@ -149,7 +151,10 @@ impl RateLimiter {
     /// Get config for a key
     async fn get_config(&self, key: &str) -> RateLimitConfig {
         let configs = self.user_configs.read().await;
-        configs.get(key).cloned().unwrap_or_else(|| self.global_config.clone())
+        configs
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| self.global_config.clone())
     }
 
     /// Get current usage for a key
@@ -158,13 +163,12 @@ impl RateLimiter {
         let windows = self.windows.read().await;
         let config = self.get_config(key).await;
 
-        let tokens_remaining = buckets.get(key)
+        let tokens_remaining = buckets
+            .get(key)
             .map(|b| b.tokens as u32)
             .unwrap_or(config.burst_size);
 
-        let requests_in_window = windows.get(key)
-            .map(|w| w.count)
-            .unwrap_or(0);
+        let requests_in_window = windows.get(key).map(|w| w.count).unwrap_or(0);
 
         RateLimitUsage {
             tokens_remaining,
@@ -224,11 +228,17 @@ mod tests {
 
         // Should allow burst
         for _ in 0..5 {
-            assert!(matches!(limiter.check("user1").await, RateLimitResult::Allowed));
+            assert!(matches!(
+                limiter.check("user1").await,
+                RateLimitResult::Allowed
+            ));
         }
 
         // Should be limited after burst
-        assert!(matches!(limiter.check("user1").await, RateLimitResult::Limited { .. }));
+        assert!(matches!(
+            limiter.check("user1").await,
+            RateLimitResult::Limited { .. }
+        ));
     }
 
     #[tokio::test]
@@ -261,11 +271,16 @@ mod tests {
     #[tokio::test]
     async fn test_custom_config_per_user() {
         let limiter = RateLimiter::new(RateLimitConfig::default());
-        limiter.set_config("vip_user", RateLimitConfig {
-            requests_per_second: 1000,
-            burst_size: 1000,
-            window_seconds: 1,
-        }).await;
+        limiter
+            .set_config(
+                "vip_user",
+                RateLimitConfig {
+                    requests_per_second: 1000,
+                    burst_size: 1000,
+                    window_seconds: 1,
+                },
+            )
+            .await;
         // VIP user gets 1000 burst — first request always allowed
         assert!(limiter.check_token_bucket("vip_user").await);
     }
@@ -279,10 +294,16 @@ mod tests {
         });
         // Exhaust burst
         let _ = limiter.check("user2").await;
-        assert!(matches!(limiter.check("user2").await, RateLimitResult::Limited { .. }));
+        assert!(matches!(
+            limiter.check("user2").await,
+            RateLimitResult::Limited { .. }
+        ));
         // Reset and try again
         limiter.reset("user2").await;
-        assert!(matches!(limiter.check("user2").await, RateLimitResult::Allowed));
+        assert!(matches!(
+            limiter.check("user2").await,
+            RateLimitResult::Allowed
+        ));
     }
 
     #[tokio::test]

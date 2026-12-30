@@ -1,8 +1,8 @@
 //! Schema Module - Database schema management
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Column definition
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -147,7 +147,8 @@ impl SchemaRegistry {
     /// Drop a table
     pub async fn drop_table(&self, name: &str) -> Result<(), String> {
         let mut tables = self.tables.write().await;
-        tables.remove(name)
+        tables
+            .remove(name)
             .ok_or(format!("Table {} not found", name))?;
 
         let change = SchemaChange {
@@ -168,7 +169,8 @@ impl SchemaRegistry {
     /// Add a column to a table
     pub async fn add_column(&self, table_name: &str, column: Column) -> Result<(), String> {
         let mut tables = self.tables.write().await;
-        let table = tables.get_mut(table_name)
+        let table = tables
+            .get_mut(table_name)
             .ok_or(format!("Table {} not found", table_name))?;
 
         if table.columns.iter().any(|c| c.name == column.name) {
@@ -196,10 +198,13 @@ impl SchemaRegistry {
     /// Drop a column from a table
     pub async fn drop_column(&self, table_name: &str, column_name: &str) -> Result<(), String> {
         let mut tables = self.tables.write().await;
-        let table = tables.get_mut(table_name)
+        let table = tables
+            .get_mut(table_name)
             .ok_or(format!("Table {} not found", table_name))?;
 
-        let column_idx = table.columns.iter()
+        let column_idx = table
+            .columns
+            .iter()
             .position(|c| c.name == column_name)
             .ok_or(format!("Column {} not found", column_name))?;
 
@@ -212,7 +217,8 @@ impl SchemaRegistry {
     /// Create an index
     pub async fn create_index(&self, index: Index) -> Result<(), String> {
         let mut tables = self.tables.write().await;
-        let table = tables.get_mut(&index.table)
+        let table = tables
+            .get_mut(&index.table)
             .ok_or(format!("Table {} not found", index.table))?;
 
         if table.indexes.iter().any(|i| i.name == index.name) {

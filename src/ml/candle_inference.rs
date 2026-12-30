@@ -122,7 +122,13 @@ impl CandleEngine {
                 let config: BertConfig = serde_json::from_str(&config_json)?;
 
                 // Load weights
-                let vb = unsafe { VarBuilder::from_mmaped_safetensors(&[weights_path.clone()], DType::F32, &self.device)? };
+                let vb = unsafe {
+                    VarBuilder::from_mmaped_safetensors(
+                        &[weights_path.clone()],
+                        DType::F32,
+                        &self.device,
+                    )?
+                };
                 let bert_model = BertModel::load(vb, &config)?;
 
                 // Load tokenizer
@@ -168,11 +174,9 @@ impl CandleEngine {
         let attention_mask = encoding.get_attention_mask();
 
         // Convert to tensors
-        let token_ids_tensor = Tensor::new(token_ids, &model.device)?
-            .unsqueeze(0)?; // Add batch dimension
+        let token_ids_tensor = Tensor::new(token_ids, &model.device)?.unsqueeze(0)?; // Add batch dimension
 
-        let attention_mask_tensor = Tensor::new(attention_mask, &model.device)?
-            .unsqueeze(0)?;
+        let attention_mask_tensor = Tensor::new(attention_mask, &model.device)?.unsqueeze(0)?;
 
         // Forward pass
         let outputs = model
@@ -183,11 +187,12 @@ impl CandleEngine {
         let embedding = self.mean_pooling(&outputs, &attention_mask_tensor)?;
 
         // Convert to Vec<f32>
-        let embedding_vec = embedding
-            .squeeze(0)?
-            .to_vec1::<f32>()?;
+        let embedding_vec = embedding.squeeze(0)?.to_vec1::<f32>()?;
 
-        debug!("Generated embedding with {} dimensions", embedding_vec.len());
+        debug!(
+            "Generated embedding with {} dimensions",
+            embedding_vec.len()
+        );
 
         Ok(embedding_vec)
     }
@@ -255,7 +260,10 @@ impl CandleEngine {
         model_name: &str,
         cache_dir: impl AsRef<Path>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        info!("Downloading model '{}' from HuggingFace: {}", model_name, model_id);
+        info!(
+            "Downloading model '{}' from HuggingFace: {}",
+            model_name, model_id
+        );
 
         let cache_path = cache_dir.as_ref();
         let model_dir = cache_path.join(model_name);
@@ -300,7 +308,11 @@ impl CandleEngine {
             let bytes = response.bytes().await?;
             std::fs::write(&local_path, bytes)?;
 
-            info!("Downloaded: {} ({} bytes)", filename, local_path.metadata()?.len());
+            info!(
+                "Downloaded: {} ({} bytes)",
+                filename,
+                local_path.metadata()?.len()
+            );
         }
 
         info!("Model download complete: {}", model_name);

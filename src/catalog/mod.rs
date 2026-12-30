@@ -1,13 +1,13 @@
 //! Catalog Module - Schema Registry
 //! Manages metadata for tables, columns, and other database objects.
 
+use crate::heap::HeapRelation;
+use crate::smgr::RelFileNode;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::RwLock;
-use crate::smgr::RelFileNode;
-use crate::heap::HeapRelation; // For now, Catalog holds references to relations?
-// Actually Catalog just holds metadata (Schema), executor holds Relations.
-// But keeping it simple for MVP: Catalog can hand out Table definitions.
+use tokio::sync::RwLock; // For now, Catalog holds references to relations?
+                         // Actually Catalog just holds metadata (Schema), executor holds Relations.
+                         // But keeping it simple for MVP: Catalog can hand out Table definitions.
 
 #[derive(Clone, Debug)]
 pub struct TableSchema {
@@ -38,7 +38,7 @@ pub struct Catalog {
 struct TableInfo {
     oid: u64,
     schema: TableSchema,
-    rel_node: RelFileNode, 
+    rel_node: RelFileNode,
 }
 
 impl Catalog {
@@ -51,13 +51,15 @@ impl Catalog {
 
     pub async fn create_table(&self, name: &str, schema: TableSchema) -> Result<u64, String> {
         let mut tables = self.tables.write().await;
-        
+
         if tables.contains_key(name) {
             return Err(format!("Table '{}' already exists", name));
         }
-        
-        let oid = self.next_oid.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        
+
+        let oid = self
+            .next_oid
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
         // Assign storage location (RelFileNode)
         // For MVP: spc=0, db=0, rel=oid
         let rel_node = RelFileNode {
@@ -65,13 +67,16 @@ impl Catalog {
             db_oid: 0,
             rel_oid: oid,
         };
-        
-        tables.insert(name.to_string(), TableInfo {
-            oid,
-            schema,
-            rel_node,
-        });
-        
+
+        tables.insert(
+            name.to_string(),
+            TableInfo {
+                oid,
+                schema,
+                rel_node,
+            },
+        );
+
         Ok(oid)
     }
 
@@ -79,12 +84,12 @@ impl Catalog {
         let tables = self.tables.read().await;
         tables.get(name).map(|t| t.oid)
     }
-    
+
     pub async fn get_table_schema(&self, name: &str) -> Option<TableSchema> {
         let tables = self.tables.read().await;
         tables.get(name).map(|t| t.schema.clone())
     }
-    
+
     pub async fn get_rel_node(&self, oid: u64) -> Option<RelFileNode> {
         let tables = self.tables.read().await;
         for t in tables.values() {

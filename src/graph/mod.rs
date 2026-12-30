@@ -1,13 +1,12 @@
 //! Graph Module - Graph traversals using petgraph
-///! Graph Module - Graph database with petgraph backend
-
-use std::collections::HashMap;
-use tokio::sync::RwLock;
-use petgraph::graph::{Graph, NodeIndex, EdgeIndex};
-use petgraph::algo::{dijkstra, astar};
+use petgraph::algo::{astar, dijkstra};
+use petgraph::graph::{EdgeIndex, Graph, NodeIndex};
 use petgraph::visit::{Bfs, EdgeRef};
 use petgraph::Direction;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
+///! Graph Module - Graph database with petgraph backend
+use std::collections::HashMap;
+use tokio::sync::RwLock;
 
 /// Node data in the graph
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -18,7 +17,7 @@ pub struct NodeData {
 }
 
 /// Edge data in the graph
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EdgeData {
     pub relationship_type: String,
     pub properties: HashMap<String, serde_json::Value>,
@@ -39,7 +38,12 @@ impl GraphDb {
     }
 
     /// Create a new node
-    pub async fn create_node(&self, id: &str, labels: Vec<String>, properties: HashMap<String, serde_json::Value>) -> NodeIndex {
+    pub async fn create_node(
+        &self,
+        id: &str,
+        labels: Vec<String>,
+        properties: HashMap<String, serde_json::Value>,
+    ) -> NodeIndex {
         let node_data = NodeData {
             id: id.to_string(),
             labels,
@@ -64,9 +68,11 @@ impl GraphDb {
         properties: HashMap<String, serde_json::Value>,
     ) -> Result<EdgeIndex, String> {
         let index = self.node_index.read().await;
-        let from_idx = *index.get(from_id)
+        let from_idx = *index
+            .get(from_id)
             .ok_or(format!("Node {} not found", from_id))?;
-        let to_idx = *index.get(to_id)
+        let to_idx = *index
+            .get(to_id)
             .ok_or(format!("Node {} not found", to_id))?;
         drop(index);
 
@@ -92,9 +98,11 @@ impl GraphDb {
     /// Find shortest path between two nodes
     pub async fn shortest_path(&self, from_id: &str, to_id: &str) -> Result<Vec<String>, String> {
         let index = self.node_index.read().await;
-        let from_idx = *index.get(from_id)
+        let from_idx = *index
+            .get(from_id)
             .ok_or(format!("Node {} not found", from_id))?;
-        let to_idx = *index.get(to_id)
+        let to_idx = *index
+            .get(to_id)
             .ok_or(format!("Node {} not found", to_id))?;
         drop(index);
 
@@ -115,8 +123,7 @@ impl GraphDb {
     /// Get neighbors of a node up to a certain depth
     pub async fn neighbors(&self, id: &str, depth: usize) -> Result<Vec<NodeData>, String> {
         let index = self.node_index.read().await;
-        let start_idx = *index.get(id)
-            .ok_or(format!("Node {} not found", id))?;
+        let start_idx = *index.get(id).ok_or(format!("Node {} not found", id))?;
         drop(index);
 
         let graph = self.graph.read().await;
@@ -127,7 +134,7 @@ impl GraphDb {
         while let Some(node_idx) = bfs.next(&*graph) {
             if current_depth >= depth {
                 break;
-           }
+            }
 
             if let Some(node_data) = graph.node_weight(node_idx) {
                 visited.push(node_data.clone());
@@ -142,8 +149,7 @@ impl GraphDb {
     /// Traverse outgoing edges from a node
     pub async fn outgoing_edges(&self, id: &str) -> Result<Vec<(String, EdgeData)>, String> {
         let index = self.node_index.read().await;
-        let node_idx = *index.get(id)
-            .ok_or(format!("Node {} not found", id))?;
+        let node_idx = *index.get(id).ok_or(format!("Node {} not found", id))?;
         drop(index);
 
         let graph = self.graph.read().await;
@@ -172,7 +178,8 @@ impl GraphDb {
     /// Query nodes by label
     pub async fn nodes_with_label(&self, label: &str) -> Vec<NodeData> {
         let graph = self.graph.read().await;
-        graph.node_weights()
+        graph
+            .node_weights()
             .filter(|node| node.labels.contains(&label.to_string()))
             .cloned()
             .collect()
@@ -181,7 +188,8 @@ impl GraphDb {
     /// Query nodes by property
     pub async fn nodes_with_property(&self, key: &str, value: &serde_json::Value) -> Vec<NodeData> {
         let graph = self.graph.read().await;
-        graph.node_weights()
+        graph
+            .node_weights()
             .filter(|node| node.properties.get(key) == Some(value))
             .cloned()
             .collect()
@@ -190,8 +198,7 @@ impl GraphDb {
     /// Delete a node and its edges
     pub async fn delete_node(&self, id: &str) -> Result<(), String> {
         let mut index = self.node_index.write().await;
-        let node_idx = index.remove(id)
-            .ok_or(format!("Node {} not found", id))?;
+        let node_idx = index.remove(id).ok_or(format!("Node {} not found", id))?;
 
         let mut graph = self.graph.write().await;
         graph.remove_node(node_idx);
@@ -202,20 +209,20 @@ impl GraphDb {
     /// Get all nodes and edges for visualization
     pub async fn dump_graph(&self) -> (Vec<NodeData>, Vec<(String, String, EdgeData)>) {
         let graph = self.graph.read().await;
-        
+
         let nodes: Vec<NodeData> = graph.node_weights().cloned().collect();
         let mut edges = Vec::new();
-        
+
         for edge_ref in graph.edge_references() {
             let source_node = graph.node_weight(edge_ref.source()).unwrap();
             let target_node = graph.node_weight(edge_ref.target()).unwrap();
             edges.push((
                 source_node.id.clone(),
                 target_node.id.clone(),
-                edge_ref.weight().clone()
+                edge_ref.weight().clone(),
             ));
         }
-        
+
         (nodes, edges)
     }
 
@@ -226,11 +233,11 @@ impl GraphDb {
         let mut ranks: HashMap<NodeIndex, f64> = HashMap::new();
         let node_count = graph.node_count();
         let initial_rank = 1.0 / node_count as f64;
-        
+
         for node in graph.node_indices() {
             ranks.insert(node, initial_rank);
         }
-        
+
         for _ in 0..iterations {
             let mut new_ranks = HashMap::new();
             for node in graph.node_indices() {
@@ -239,7 +246,9 @@ impl GraphDb {
                 for edge in graph.edges_directed(node, Direction::Incoming) {
                     let source = edge.source();
                     let source_rank = ranks.get(&source).unwrap_or(&0.0);
-                    let out_degree = graph.neighbors_directed(source, Direction::Outgoing).count();
+                    let out_degree = graph
+                        .neighbors_directed(source, Direction::Outgoing)
+                        .count();
                     sum += source_rank / out_degree as f64;
                 }
                 let rank = (1.0 - damping_factor) / node_count as f64 + damping_factor * sum;
@@ -247,12 +256,12 @@ impl GraphDb {
             }
             ranks = new_ranks;
         }
-        
+
         let mut result = HashMap::new();
         for (node_idx, rank) in ranks {
-             if let Some(node_data) = graph.node_weight(node_idx) {
-                 result.insert(node_data.id.clone(), rank);
-             }
+            if let Some(node_data) = graph.node_weight(node_idx) {
+                result.insert(node_data.id.clone(), rank);
+            }
         }
         result
     }
@@ -269,7 +278,6 @@ impl GraphDb {
             Err("Unsupported query syntax".to_string())
         }
     }
-
 }
 
 impl Default for GraphDb {
@@ -288,15 +296,25 @@ mod tests {
 
         // Create nodes
         let mut props = HashMap::new();
-        props.insert("name".to_string(), serde_json::Value::String("Alice".to_string()));
-        db.create_node("alice", vec!["Person".to_string()], props.clone()).await;
+        props.insert(
+            "name".to_string(),
+            serde_json::Value::String("Alice".to_string()),
+        );
+        db.create_node("alice", vec!["Person".to_string()], props.clone())
+            .await;
 
-        props.insert("name".to_string(), serde_json::Value::String("Bob".to_string()));
-        db.create_node("bob", vec!["Person".to_string()], props).await;
+        props.insert(
+            "name".to_string(),
+            serde_json::Value::String("Bob".to_string()),
+        );
+        db.create_node("bob", vec!["Person".to_string()], props)
+            .await;
 
         // Create edge
         let edge_props = HashMap::new();
-        db.create_edge("alice", "bob", "KNOWS", edge_props).await.unwrap();
+        db.create_edge("alice", "bob", "KNOWS", edge_props)
+            .await
+            .unwrap();
 
         // Test retrieval
         let alice = db.get_node("alice").await.unwrap();
@@ -315,8 +333,12 @@ mod tests {
         db.create_node("b", vec![], HashMap::new()).await;
         db.create_node("c", vec![], HashMap::new()).await;
 
-        db.create_edge("a", "b", "REL", HashMap::new()).await.unwrap();
-        db.create_edge("b", "c", "REL", HashMap::new()).await.unwrap();
+        db.create_edge("a", "b", "REL", HashMap::new())
+            .await
+            .unwrap();
+        db.create_edge("b", "c", "REL", HashMap::new())
+            .await
+            .unwrap();
 
         let neighbors = db.neighbors("a", 2).await.unwrap();
         assert!(neighbors.len() >= 1);

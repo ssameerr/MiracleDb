@@ -5,11 +5,11 @@
 //! - Verify signatures on incoming requests
 //! - Prevent replay attacks with nonces and timestamps
 
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
-use serde::{Serialize, Deserialize};
-use chrono::{DateTime, Utc};
 
 use crate::crypto::Crypto;
 use crate::security::pqc::PqcProvider;
@@ -84,7 +84,8 @@ impl RequestSigner {
     /// Create a new request signer with generated keys
     pub fn generate() -> Result<Self, SigningError> {
         let pqc = PqcProvider::new();
-        let keypair = pqc.generate_dilithium_keypair()
+        let keypair = pqc
+            .generate_dilithium_keypair()
             .map_err(|e| SigningError::CryptoError(format!("{:?}", e)))?;
 
         Ok(Self::new(keypair.secret_key, keypair.public_key))
@@ -126,7 +127,9 @@ impl RequestSigner {
             .map_err(|e| SigningError::SerializationError(e.to_string()))?;
 
         // Sign with Dilithium
-        let signature = self.pqc.dilithium_sign(&sig_input_bytes, &self.secret_key)
+        let signature = self
+            .pqc
+            .dilithium_sign(&sig_input_bytes, &self.secret_key)
             .map_err(|e| SigningError::CryptoError(format!("{:?}", e)))?;
 
         Ok(SignedRequestHeaders {
@@ -285,7 +288,8 @@ impl RequestVerifier {
 
         let public_key = {
             let keys = self.public_keys.read().unwrap();
-            keys.get(&fingerprint).cloned()
+            keys.get(&fingerprint)
+                .cloned()
                 .ok_or(SigningError::UnknownPublicKey)?
         };
 
@@ -314,11 +318,15 @@ impl RequestVerifier {
         let signature = Crypto::base64_decode(&headers.signature)
             .map_err(|e| SigningError::InvalidSignature(e))?;
 
-        let valid = self.pqc.dilithium_verify(&sig_input_bytes, &signature, &public_key)
+        let valid = self
+            .pqc
+            .dilithium_verify(&sig_input_bytes, &signature, &public_key)
             .map_err(|e| SigningError::CryptoError(format!("{:?}", e)))?;
 
         if !valid {
-            return Err(SigningError::InvalidSignature("Signature verification failed".to_string()));
+            return Err(SigningError::InvalidSignature(
+                "Signature verification failed".to_string(),
+            ));
         }
 
         Ok(VerifiedRequest {
@@ -397,21 +405,18 @@ mod tests {
         verifier.register_public_key(signer.public_key());
 
         // Sign a request
-        let headers = signer.sign(
-            "POST",
-            "/api/users",
-            b"{\"name\": \"test\"}",
-            "api.example.com",
-            Some("application/json"),
-        ).unwrap();
+        let headers = signer
+            .sign(
+                "POST",
+                "/api/users",
+                b"{\"name\": \"test\"}",
+                "api.example.com",
+                Some("application/json"),
+            )
+            .unwrap();
 
         // Verify the request
-        let result = verifier.verify(
-            &headers,
-            "POST",
-            "/api/users",
-            b"{\"name\": \"test\"}",
-        );
+        let result = verifier.verify(&headers, "POST", "/api/users", b"{\"name\": \"test\"}");
 
         assert!(result.is_ok());
     }
@@ -422,21 +427,18 @@ mod tests {
         let verifier = RequestVerifier::new();
         verifier.register_public_key(signer.public_key());
 
-        let headers = signer.sign(
-            "POST",
-            "/api/users",
-            b"{\"name\": \"test\"}",
-            "api.example.com",
-            None,
-        ).unwrap();
+        let headers = signer
+            .sign(
+                "POST",
+                "/api/users",
+                b"{\"name\": \"test\"}",
+                "api.example.com",
+                None,
+            )
+            .unwrap();
 
         // Try to verify with tampered body
-        let result = verifier.verify(
-            &headers,
-            "POST",
-            "/api/users",
-            b"{\"name\": \"tampered\"}",
-        );
+        let result = verifier.verify(&headers, "POST", "/api/users", b"{\"name\": \"tampered\"}");
 
         assert!(matches!(result, Err(SigningError::BodyTampered)));
     }
@@ -459,13 +461,9 @@ mod tests {
         let verifier = RequestVerifier::new();
         // Note: NOT registering the public key
 
-        let headers = signer.sign(
-            "GET",
-            "/api/test",
-            b"",
-            "api.example.com",
-            None,
-        ).unwrap();
+        let headers = signer
+            .sign("GET", "/api/test", b"", "api.example.com", None)
+            .unwrap();
 
         let result = verifier.verify(&headers, "GET", "/api/test", b"");
 

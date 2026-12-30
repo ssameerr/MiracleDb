@@ -1,15 +1,15 @@
 //! Plugin Module - Extension system for custom functionality
 
-pub mod sdk;
 pub mod registry;
-pub use sdk::{PluginManifest, PluginCapabilities, PluginContext, PluginResult, PluginBuilder};
+pub mod sdk;
 pub use registry::PluginRegistry;
+pub use sdk::{PluginBuilder, PluginCapabilities, PluginContext, PluginManifest, PluginResult};
 
+use libloading::{Library, Symbol};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
-use libloading::{Library, Symbol};
 
 /// Plugin metadata
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -85,7 +85,8 @@ impl PluginManager {
         let mut hook_map = self.hooks.write().await;
         for hook in hooks {
             let hook_name = format!("{:?}", hook);
-            hook_map.entry(hook_name)
+            hook_map
+                .entry(hook_name)
                 .or_insert_with(Vec::new)
                 .push(plugin_name.clone());
         }
@@ -97,10 +98,10 @@ impl PluginManager {
         // unsafe {
         //     let lib = Library::new(path)
         //         .map_err(|e| format!("Failed to load plugin: {}", e))?;
-        //     
+        //
         //     let get_metadata: Symbol<fn() -> PluginMetadata> = lib.get(b"get_metadata")
         //         .map_err(|e| format!("Missing get_metadata function: {}", e))?;
-        //     
+        //
         //     let metadata = get_metadata();
         //     ...
         // }
@@ -111,8 +112,7 @@ impl PluginManager {
     /// Enable a plugin
     pub async fn enable(&self, name: &str) -> Result<(), String> {
         let mut plugins = self.plugins.write().await;
-        let plugin = plugins.get_mut(name)
-            .ok_or("Plugin not found")?;
+        let plugin = plugins.get_mut(name).ok_or("Plugin not found")?;
         plugin.state = PluginState::Active;
         Ok(())
     }
@@ -120,14 +120,17 @@ impl PluginManager {
     /// Disable a plugin
     pub async fn disable(&self, name: &str) -> Result<(), String> {
         let mut plugins = self.plugins.write().await;
-        let plugin = plugins.get_mut(name)
-            .ok_or("Plugin not found")?;
+        let plugin = plugins.get_mut(name).ok_or("Plugin not found")?;
         plugin.state = PluginState::Disabled;
         Ok(())
     }
 
     /// Trigger a hook
-    pub async fn trigger_hook(&self, hook: HookType, data: &serde_json::Value) -> Vec<Result<serde_json::Value, String>> {
+    pub async fn trigger_hook(
+        &self,
+        hook: HookType,
+        data: &serde_json::Value,
+    ) -> Vec<Result<serde_json::Value, String>> {
         let hook_name = format!("{:?}", hook);
         let hooks = self.hooks.read().await;
         let plugins = self.plugins.read().await;
@@ -151,7 +154,8 @@ impl PluginManager {
     /// List all plugins
     pub async fn list(&self) -> Vec<(String, PluginMetadata, PluginState)> {
         let plugins = self.plugins.read().await;
-        plugins.iter()
+        plugins
+            .iter()
             .map(|(name, p)| (name.clone(), p.metadata.clone(), p.state.clone()))
             .collect()
     }
@@ -159,14 +163,15 @@ impl PluginManager {
     /// Get plugin info
     pub async fn get(&self, name: &str) -> Option<(PluginMetadata, PluginState)> {
         let plugins = self.plugins.read().await;
-        plugins.get(name).map(|p| (p.metadata.clone(), p.state.clone()))
+        plugins
+            .get(name)
+            .map(|p| (p.metadata.clone(), p.state.clone()))
     }
 
     /// Unload a plugin
     pub async fn unload(&self, name: &str) -> Result<(), String> {
         let mut plugins = self.plugins.write().await;
-        plugins.remove(name)
-            .ok_or("Plugin not found")?;
+        plugins.remove(name).ok_or("Plugin not found")?;
 
         // Remove from hooks
         let mut hooks = self.hooks.write().await;

@@ -1,8 +1,8 @@
 //! Sampling Module - Statistical sampling utilities
 
-use std::collections::HashSet;
 use rand::Rng;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 /// Sampling method
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -39,9 +39,7 @@ impl Sampler {
             indices.insert(rng.gen_range(0..data.len()));
         }
 
-        indices.into_iter()
-            .map(|i| data[i].clone())
-            .collect()
+        indices.into_iter().map(|i| data[i].clone()).collect()
     }
 
     /// Systematic sampling (every k-th element)
@@ -70,7 +68,10 @@ impl Sampler {
         let mut strata: HashMap<String, Vec<T>> = HashMap::new();
         for item in data {
             let key = strata_fn(item);
-            strata.entry(key).or_insert_with(Vec::new).push(item.clone());
+            strata
+                .entry(key)
+                .or_insert_with(Vec::new)
+                .push(item.clone());
         }
 
         // Sample proportionally from each stratum
@@ -197,9 +198,7 @@ impl Stats {
         let count = data.len();
         let sum: f64 = data.iter().sum();
         let mean = sum / count as f64;
-        let variance: f64 = data.iter()
-            .map(|x| (x - mean).powi(2))
-            .sum::<f64>() / count as f64;
+        let variance: f64 = data.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / count as f64;
 
         let median = if count % 2 == 0 {
             (sorted[count / 2 - 1] + sorted[count / 2]) / 2.0

@@ -1,8 +1,8 @@
 //! Buffer Pool - Page cache for I/O reduction
-use std::sync::Arc;
-use tokio::sync::RwLock;
 use lru::LruCache;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
+use tokio::sync::RwLock;
 
 pub const PAGE_SIZE: usize = 8192; // 8KB pages
 
@@ -48,7 +48,8 @@ impl PageBufferPool {
             self.hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Some(page.clone())
         } else {
-            self.misses.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.misses
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             None
         }
     }
@@ -81,7 +82,11 @@ impl PageBufferPool {
         let hits = self.hits.load(std::sync::atomic::Ordering::Relaxed);
         let misses = self.misses.load(std::sync::atomic::Ordering::Relaxed);
         let total = hits + misses;
-        if total == 0 { 0.0 } else { hits as f64 / total as f64 }
+        if total == 0 {
+            0.0
+        } else {
+            hits as f64 / total as f64
+        }
     }
 
     pub fn stats(&self) -> (u64, u64, f64) {

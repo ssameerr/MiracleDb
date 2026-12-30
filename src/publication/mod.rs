@@ -1,8 +1,8 @@
 //! Publication Module - Logical replication publications
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Publication definition
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -41,10 +41,18 @@ impl PublishOperations {
 
     pub fn to_string(&self) -> String {
         let mut ops = Vec::new();
-        if self.insert { ops.push("insert"); }
-        if self.update { ops.push("update"); }
-        if self.delete { ops.push("delete"); }
-        if self.truncate { ops.push("truncate"); }
+        if self.insert {
+            ops.push("insert");
+        }
+        if self.update {
+            ops.push("update");
+        }
+        if self.delete {
+            ops.push("delete");
+        }
+        if self.truncate {
+            ops.push("truncate");
+        }
         ops.join(", ")
     }
 }
@@ -122,7 +130,8 @@ impl PublicationManager {
     pub async fn drop(&self, name: &str) -> Result<(), String> {
         let mut publications = self.publications.write().await;
 
-        publications.remove(name)
+        publications
+            .remove(name)
             .ok_or_else(|| format!("Publication {} not found", name))?;
         Ok(())
     }
@@ -143,7 +152,8 @@ impl PublicationManager {
     pub async fn add_table(&self, name: &str, table: &str) -> Result<(), String> {
         let mut publications = self.publications.write().await;
 
-        let pub_ = publications.get_mut(name)
+        let pub_ = publications
+            .get_mut(name)
             .ok_or_else(|| format!("Publication {} not found", name))?;
 
         if pub_.all_tables {
@@ -158,7 +168,8 @@ impl PublicationManager {
     pub async fn drop_table(&self, name: &str, table: &str) -> Result<(), String> {
         let mut publications = self.publications.write().await;
 
-        let pub_ = publications.get_mut(name)
+        let pub_ = publications
+            .get_mut(name)
             .ok_or_else(|| format!("Publication {} not found", name))?;
 
         pub_.tables.remove(table);
@@ -168,7 +179,8 @@ impl PublicationManager {
     /// Get publications for table
     pub async fn get_for_table(&self, table: &str) -> Vec<Publication> {
         let publications = self.publications.read().await;
-        publications.values()
+        publications
+            .values()
             .filter(|p| p.publishes(table))
             .cloned()
             .collect()

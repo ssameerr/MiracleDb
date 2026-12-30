@@ -29,10 +29,7 @@ impl SpatialFilterPushdown {
         match expr {
             // Pattern: ST_Distance(...) < threshold
             Expr::BinaryExpr(binary_expr) => {
-                if matches!(
-                    binary_expr.op,
-                    Operator::Lt | Operator::LtEq | Operator::Eq
-                ) {
+                if matches!(binary_expr.op, Operator::Lt | Operator::LtEq | Operator::Eq) {
                     if let Expr::ScalarFunction(func) = &*binary_expr.left {
                         if func.name().to_lowercase() == "st_distance" {
                             return self.extract_st_distance_predicate(func, &binary_expr.right);
@@ -138,10 +135,7 @@ impl SpatialFilterPushdown {
     }
 
     /// Convert spatial predicate to bounding box filter
-    fn create_bounding_box_filter(
-        &self,
-        predicate: &SpatialPredicate,
-    ) -> (f64, f64, f64, f64) {
+    fn create_bounding_box_filter(&self, predicate: &SpatialPredicate) -> (f64, f64, f64, f64) {
         // Simple bounding box: center ± radius
         // In production, this should account for spherical geometry
         let min_x = predicate.center_x - predicate.radius;
@@ -187,10 +181,12 @@ impl SpatialFilterPushdown {
 
                 // Recursively optimize input
                 let optimized_input = self.optimize_plan_node((*filter.input).clone())?;
-                Ok(LogicalPlan::Filter(datafusion::logical_expr::Filter::try_new(
-                    filter.predicate.clone(),
-                    Arc::new(optimized_input),
-                )?))
+                Ok(LogicalPlan::Filter(
+                    datafusion::logical_expr::Filter::try_new(
+                        filter.predicate.clone(),
+                        Arc::new(optimized_input),
+                    )?,
+                ))
             }
             // Recursively optimize other plan types
             LogicalPlan::Projection(proj) => {

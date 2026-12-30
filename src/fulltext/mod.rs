@@ -3,22 +3,21 @@
 //! Provides full-text search capabilities using Tantivy.
 //! Supports indexing, querying, and managing text search indexes.
 
-use tantivy::{
-    schema::{Schema, Field, STORED, TEXT, IndexRecordOption, Value},
-    Index, IndexWriter, IndexReader, ReloadPolicy,
-    query::{QueryParser, Query, PhraseQuery, RegexQuery},
-    collector::TopDocs,
-    snippet::SnippetGenerator,
-    doc,
-    Document,
-    TantivyDocument,
-    TantivyError,
-    Term,
-};
-use std::path::{Path, PathBuf};
-use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use tantivy::{
+    collector::TopDocs,
+    doc,
+    query::{AllQuery, PhraseQuery, Query, QueryParser, RegexQuery},
+    schema::{
+        Document as DocumentTrait, Field, IndexRecordOption, OwnedValue, Schema, Value, STORED,
+        TEXT,
+    },
+    snippet::SnippetGenerator,
+    Document, Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, TantivyError, Term,
+};
 
 /// Configuration for full-text index
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -48,6 +47,14 @@ impl Default for FullTextIndexConfig {
 pub struct FullTextIndexManager {
     base_path: PathBuf,
     indexes: Arc<RwLock<HashMap<String, FullTextIndex>>>,
+}
+
+/// Stored document sampled from a Tantivy index for knowledge projection.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct StoredFullTextDocument {
+    pub index_name: String,
+    pub doc_id: String,
+    pub fields: serde_json::Value,
 }
 
 impl FullTextIndexManager {
@@ -85,10 +92,7 @@ impl FullTextIndexManager {
                 IndexRecordOption::WithFreqs
             };
 
-            let field = schema_builder.add_text_field(
-                field_name,
-                TEXT | STORED,
-            );
+            let field = schema_builder.add_text_field(field_name, TEXT | STORED);
             text_fields.push((field_name.clone(), field));
         }
 
@@ -144,7 +148,8 @@ impl FullTextIndexManager {
         fields: &HashMap<String, String>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let indexes = self.indexes.read().unwrap();
-        let index = indexes.get(table_name)
+        let index = indexes
+            .get(table_name)
             .ok_or_else(|| format!("No full-text index found for table '{}'", table_name))?;
 
         index.add_document(id, fields)?;
@@ -160,7 +165,8 @@ impl FullTextIndexManager {
         fields: &HashMap<String, String>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let indexes = self.indexes.read().unwrap();
-        let index = indexes.get(table_name)
+        let index = indexes
+            .get(table_name)
             .ok_or_else(|| format!("No full-text index found for table '{}'", table_name))?;
 
         index.update_document(id, fields)?;
@@ -175,7 +181,8 @@ impl FullTextIndexManager {
         id: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let indexes = self.indexes.read().unwrap();
-        let index = indexes.get(table_name)
+        let index = indexes
+            .get(table_name)
             .ok_or_else(|| format!("No full-text index found for table '{}'", table_name))?;
 
         index.delete_document(id)?;
@@ -192,7 +199,8 @@ impl FullTextIndexManager {
         options: &TextSearchOptions,
     ) -> Result<Vec<FullTextSearchResult>, Box<dyn std::error::Error>> {
         let indexes = self.indexes.read().unwrap();
-        let index = indexes.get(table_name)
+        let index = indexes
+            .get(table_name)
             .ok_or_else(|| format!("No full-text index found for table '{}'", table_name))?;
 
         index.search(query, limit, options)
@@ -201,12 +209,125 @@ impl FullTextIndexManager {
     /// Commit pending changes
     pub fn commit(&self, table_name: &str) -> Result<(), Box<dyn std::error::Error>> {
         let indexes = self.indexes.read().unwrap();
-        let index = indexes.get(table_name)
+        let index = indexes
+            .get(table_name)
             .ok_or_else(|| format!("No full-text index found for table '{}'", table_name))?;
 
         index.commit()?;
 
         Ok(())
+    }
+
+    /// Sample stored documents from discovered Tantivy indexes.
+    ///
+    /// This is used by the Why knowledge bootstrap so full-text content can be
+    /// projected into the in-memory knowledge graph. Loaded indexes and
+    /// on-disk indexes under `base_path` are both considered.
+    pub fn snapshot_documents(
+        &self,
+        per_index_limit: usize,
+    ) -> Result<Vec<StoredFullTextDocument>, Box<dyn std::error::Error>> {
+        if per_index_limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut index_names: Vec<String> = self.indexes.read().unwrap().keys().cloned().collect();
+        if self.base_path.exists() {
+            for entry in std::fs::read_dir(&self.base_path)? {
+                let entry = entry?;
+                if !entry.file_type()?.is_dir() {
+                    continue;
+                }
+                let path = entry.path();
+                if !path.join("meta.json").exists() {
+                    continue;
+                }
+                if let Some(name) = entry.file_name().to_str() {
+                    if !index_names.iter().any(|existing| existing == name) {
+                        index_names.push(name.to_string());
+                    }
+                }
+            }
+        }
+        index_names.sort();
+
+        let mut documents = Vec::new();
+        for index_name in index_names {
+            let index_path = self.base_path.join(&index_name);
+            if !index_path.join("meta.json").exists() {
+                continue;
+            }
+            documents.extend(snapshot_index_documents(
+                &index_name,
+                &index_path,
+                per_index_limit,
+            )?);
+        }
+
+        Ok(documents)
+    }
+}
+
+fn snapshot_index_documents(
+    index_name: &str,
+    index_path: &Path,
+    limit: usize,
+) -> Result<Vec<StoredFullTextDocument>, Box<dyn std::error::Error>> {
+    let index = Index::open_in_dir(index_path)?;
+    let reader: IndexReader = index
+        .reader_builder()
+        .reload_policy(ReloadPolicy::Manual)
+        .try_into()?;
+    reader.reload()?;
+
+    let searcher = reader.searcher();
+    let top_docs = searcher.search(&AllQuery, &TopDocs::with_limit(limit))?;
+    let schema = index.schema();
+    let id_field = schema.get_field("id").ok();
+
+    let mut documents = Vec::new();
+    for (ordinal, (_score, doc_address)) in top_docs.into_iter().enumerate() {
+        let doc: TantivyDocument = searcher.doc(doc_address)?;
+        let doc_id = id_field
+            .and_then(|field| doc.get_first(field))
+            .map(owned_value_id)
+            .unwrap_or_else(|| format!("doc-{ordinal}"));
+        documents.push(StoredFullTextDocument {
+            index_name: index_name.to_string(),
+            doc_id,
+            fields: tantivy_doc_to_json(&doc, &schema),
+        });
+    }
+
+    Ok(documents)
+}
+
+fn tantivy_doc_to_json(doc: &TantivyDocument, schema: &Schema) -> serde_json::Value {
+    let mut object = serde_json::Map::new();
+    for (field, values) in doc.get_sorted_field_values() {
+        let name = schema.get_field_name(field).to_string();
+        let values: Vec<serde_json::Value> = values.into_iter().map(owned_value_to_json).collect();
+        let value = if values.len() == 1 {
+            values.into_iter().next().unwrap_or(serde_json::Value::Null)
+        } else {
+            serde_json::Value::Array(values)
+        };
+        object.insert(name, value);
+    }
+    serde_json::Value::Object(object)
+}
+
+fn owned_value_to_json(value: &OwnedValue) -> serde_json::Value {
+    serde_json::to_value(value).unwrap_or_else(|_| serde_json::Value::String(format!("{value:?}")))
+}
+
+fn owned_value_id(value: &OwnedValue) -> String {
+    match owned_value_to_json(value) {
+        serde_json::Value::String(text) => text,
+        serde_json::Value::Number(number) => number.to_string(),
+        serde_json::Value::Bool(flag) => flag.to_string(),
+        serde_json::Value::Null => "null".to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -355,12 +476,14 @@ impl FullTextIndex {
             "AND" => query_parser.set_conjunction_by_default(),
             _ => {} // OR is the default
         }
-        let query = query_parser
-            .parse_query(query_str)
-            .unwrap_or_else(|e| {
-                tracing::warn!("Query parse error for {:?}: {}; returning AllQuery", query_str, e);
-                Box::new(tantivy::query::AllQuery)
-            });
+        let query = query_parser.parse_query(query_str).unwrap_or_else(|e| {
+            tracing::warn!(
+                "Query parse error for {:?}: {}; returning AllQuery",
+                query_str,
+                e
+            );
+            Box::new(tantivy::query::AllQuery)
+        });
         Ok(query)
     }
 
@@ -420,16 +543,14 @@ impl FullTextIndex {
             // Generate a highlight snippet from the first field that yields a
             // non-empty result.  If no field contains a matching fragment,
             // `highlight` remains `None`.
-            let highlight: Option<String> = snippet_generators
-                .iter()
-                .find_map(|(_, gen)| {
-                    let snippet = gen.snippet_from_doc(&retrieved_doc);
-                    if snippet.is_empty() {
-                        None
-                    } else {
-                        Some(snippet.to_html())
-                    }
-                });
+            let highlight: Option<String> = snippet_generators.iter().find_map(|(_, gen)| {
+                let snippet = gen.snippet_from_doc(&retrieved_doc);
+                if snippet.is_empty() {
+                    None
+                } else {
+                    Some(snippet.to_html())
+                }
+            });
 
             results.push(FullTextSearchResult {
                 id,
@@ -462,7 +583,7 @@ impl FullTextIndex {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TextSearchOptions {
     pub fuzzy: bool,
-    pub operator: String,  // "AND" or "OR"
+    pub operator: String, // "AND" or "OR"
     pub min_score: f32,
     pub boost: HashMap<String, f32>,
 }
@@ -550,15 +671,24 @@ mod tests {
         manager.create_index("tbl", config).unwrap();
 
         let mut f1 = HashMap::new();
-        f1.insert("text".to_string(), "machine learning is powerful".to_string());
+        f1.insert(
+            "text".to_string(),
+            "machine learning is powerful".to_string(),
+        );
         manager.add_document("tbl", "1", &f1).unwrap();
 
         let mut f2 = HashMap::new();
-        f2.insert("text".to_string(), "deep learning transforms machine vision".to_string());
+        f2.insert(
+            "text".to_string(),
+            "deep learning transforms machine vision".to_string(),
+        );
         manager.add_document("tbl", "2", &f2).unwrap();
 
         let mut f3 = HashMap::new();
-        f3.insert("text".to_string(), "natural language processing advances".to_string());
+        f3.insert(
+            "text".to_string(),
+            "natural language processing advances".to_string(),
+        );
         manager.add_document("tbl", "3", &f3).unwrap();
 
         manager.commit("tbl").unwrap();

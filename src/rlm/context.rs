@@ -1,8 +1,8 @@
+use crate::graph::GraphDb;
+use crate::nucleus::NucleusSystem;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::Arc;
-use crate::nucleus::NucleusSystem;
-use crate::graph::GraphDb;
-use serde::{Serialize, Deserialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ContextItem {
@@ -36,7 +36,7 @@ impl DynamicContext {
             source: "agent_observation".to_string(),
             timestamp: chrono::Utc::now().timestamp(),
         };
-        
+
         if self.short_term_memory.len() >= self.max_items {
             self.short_term_memory.pop_front();
         }
@@ -45,7 +45,9 @@ impl DynamicContext {
 
     pub async fn get_relevant_context(&self, query: &str) -> String {
         // 1. Get recent STM
-        let stm: Vec<String> = self.short_term_memory.iter()
+        let stm: Vec<String> = self
+            .short_term_memory
+            .iter()
             .map(|item| format!("- {}", item.content))
             .collect();
 

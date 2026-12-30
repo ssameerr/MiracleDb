@@ -3,10 +3,10 @@
 pub mod dag;
 pub mod triggers;
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Workflow definition
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -99,13 +99,15 @@ impl WorkflowEngine {
     }
 
     /// Start a workflow execution
-    pub async fn start(&self, workflow_id: &str, context: HashMap<String, serde_json::Value>) -> Result<String, String> {
+    pub async fn start(
+        &self,
+        workflow_id: &str,
+        context: HashMap<String, serde_json::Value>,
+    ) -> Result<String, String> {
         let workflows = self.workflows.read().await;
-        let workflow = workflows.get(workflow_id)
-            .ok_or("Workflow not found")?;
+        let workflow = workflows.get(workflow_id).ok_or("Workflow not found")?;
 
-        let first_step = workflow.steps.first()
-            .map(|s| s.id.clone());
+        let first_step = workflow.steps.first().map(|s| s.id.clone());
 
         let execution = WorkflowExecution {
             id: uuid::Uuid::new_v4().to_string(),
@@ -130,17 +132,20 @@ impl WorkflowEngine {
     /// Execute the next step
     pub async fn execute_step(&self, execution_id: &str) -> Result<StepResult, String> {
         let mut executions = self.executions.write().await;
-        let execution = executions.get_mut(execution_id)
+        let execution = executions
+            .get_mut(execution_id)
             .ok_or("Execution not found")?;
 
-        let current_step_id = execution.current_step.clone()
-            .ok_or("No current step")?;
+        let current_step_id = execution.current_step.clone().ok_or("No current step")?;
 
         let workflows = self.workflows.read().await;
-        let workflow = workflows.get(&execution.workflow_id)
+        let workflow = workflows
+            .get(&execution.workflow_id)
             .ok_or("Workflow not found")?;
 
-        let step = workflow.steps.iter()
+        let step = workflow
+            .steps
+            .iter()
             .find(|s| s.id == current_step_id)
             .ok_or("Step not found")?;
 
@@ -155,7 +160,11 @@ impl WorkflowEngine {
         // Update execution
         let step_result = StepResult {
             step_id: current_step_id.clone(),
-            status: if error.is_none() { ExecutionStatus::Completed } else { ExecutionStatus::Failed },
+            status: if error.is_none() {
+                ExecutionStatus::Completed
+            } else {
+                ExecutionStatus::Failed
+            },
             output,
             error,
             started_at: chrono::Utc::now().timestamp(),
@@ -163,7 +172,9 @@ impl WorkflowEngine {
             retries: 0,
         };
 
-        execution.step_results.insert(current_step_id.clone(), step_result.clone());
+        execution
+            .step_results
+            .insert(current_step_id.clone(), step_result.clone());
 
         // Determine next step
         if step_result.status == ExecutionStatus::Completed {
@@ -181,7 +192,11 @@ impl WorkflowEngine {
     }
 
     /// Run a single step
-    async fn run_step(&self, step: &WorkflowStep, context: &HashMap<String, serde_json::Value>) -> Result<serde_json::Value, String> {
+    async fn run_step(
+        &self,
+        step: &WorkflowStep,
+        context: &HashMap<String, serde_json::Value>,
+    ) -> Result<serde_json::Value, String> {
         match &step.step_type {
             StepType::Query { sql } => {
                 // In production: execute SQL query
@@ -195,9 +210,7 @@ impl WorkflowEngine {
                 // In production: evaluate boolean condition
                 Ok(serde_json::json!({"result": true}))
             }
-            StepType::Parallel { steps } => {
-                Ok(serde_json::json!({"parallel_steps": steps.len()}))
-            }
+            StepType::Parallel { steps } => Ok(serde_json::json!({"parallel_steps": steps.len()})),
             StepType::Wait { seconds } => {
                 tokio::time::sleep(std::time::Duration::from_secs(*seconds)).await;
                 Ok(serde_json::json!({"waited": seconds}))
@@ -216,7 +229,8 @@ impl WorkflowEngine {
     /// Pause an execution
     pub async fn pause(&self, execution_id: &str) -> Result<(), String> {
         let mut executions = self.executions.write().await;
-        let execution = executions.get_mut(execution_id)
+        let execution = executions
+            .get_mut(execution_id)
             .ok_or("Execution not found")?;
         execution.status = ExecutionStatus::Paused;
         Ok(())
@@ -225,7 +239,8 @@ impl WorkflowEngine {
     /// Resume a paused execution
     pub async fn resume(&self, execution_id: &str) -> Result<(), String> {
         let mut executions = self.executions.write().await;
-        let execution = executions.get_mut(execution_id)
+        let execution = executions
+            .get_mut(execution_id)
             .ok_or("Execution not found")?;
         if execution.status == ExecutionStatus::Paused {
             execution.status = ExecutionStatus::Running;
@@ -236,7 +251,8 @@ impl WorkflowEngine {
     /// Cancel an execution
     pub async fn cancel(&self, execution_id: &str) -> Result<(), String> {
         let mut executions = self.executions.write().await;
-        let execution = executions.get_mut(execution_id)
+        let execution = executions
+            .get_mut(execution_id)
             .ok_or("Execution not found")?;
         execution.status = ExecutionStatus::Cancelled;
         execution.finished_at = Some(chrono::Utc::now().timestamp());
@@ -258,7 +274,8 @@ impl WorkflowEngine {
     /// List executions for a workflow
     pub async fn list_executions(&self, workflow_id: &str) -> Vec<WorkflowExecution> {
         let executions = self.executions.read().await;
-        executions.values()
+        executions
+            .values()
             .filter(|e| e.workflow_id == workflow_id)
             .cloned()
             .collect()

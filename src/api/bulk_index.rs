@@ -3,11 +3,7 @@
 //! REST API endpoints for bulk indexing existing data into vector and full-text indexes.
 //! Provides batch processing capabilities with progress reporting and error handling.
 
-use axum::{
-    extract::State,
-    routing::post,
-    Json, Router,
-};
+use axum::{extract::State, routing::post, Json, Router};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,6 +18,7 @@ pub struct BulkIndexState {
     pub engine: Arc<MiracleEngine>,
     pub vector_manager: Arc<VectorIndexManager>,
     pub fulltext_manager: Arc<FullTextIndexManager>,
+    pub knowledge_refresh: Option<tokio::sync::mpsc::Sender<()>>,
 }
 
 impl BulkIndexState {
@@ -34,7 +31,13 @@ impl BulkIndexState {
             engine,
             vector_manager,
             fulltext_manager,
+            knowledge_refresh: None,
         }
+    }
+
+    pub fn with_knowledge_refresh(mut self, tx: tokio::sync::mpsc::Sender<()>) -> Self {
+        self.knowledge_refresh = Some(tx);
+        self
     }
 }
 
@@ -188,6 +191,12 @@ async fn bulk_index_vectors(
         )
     };
 
+    if successful > 0 {
+        if let Some(ref tx) = state.knowledge_refresh {
+            let _ = tx.try_send(());
+        }
+    }
+
     tracing::info!(
         "Bulk vector indexing complete: {} successful, {} failed",
         successful,
@@ -312,6 +321,12 @@ async fn bulk_index_fulltext(
         )
     };
 
+    if successful > 0 {
+        if let Some(ref tx) = state.knowledge_refresh {
+            let _ = tx.try_send(());
+        }
+    }
+
     tracing::info!(
         "Bulk full-text indexing complete: {} successful, {} failed",
         successful,
@@ -350,7 +365,9 @@ mod tests {
 
         let engine = Arc::new(MiracleEngine::new().await.expect("engine init"));
         let vector_manager = Arc::new(VectorIndexManager::new(vector_dir.path().to_str().unwrap()));
-        let fulltext_manager = Arc::new(FullTextIndexManager::new(fulltext_dir.path().to_str().unwrap()));
+        let fulltext_manager = Arc::new(FullTextIndexManager::new(
+            fulltext_dir.path().to_str().unwrap(),
+        ));
 
         let state = BulkIndexState::new(engine, vector_manager, fulltext_manager);
         (state, vector_dir, fulltext_dir)
@@ -536,11 +553,17 @@ mod tests {
 
         let mut fields1 = HashMap::new();
         fields1.insert("title".to_string(), "First Document".to_string());
-        fields1.insert("content".to_string(), "This is the first document".to_string());
+        fields1.insert(
+            "content".to_string(),
+            "This is the first document".to_string(),
+        );
 
         let mut fields2 = HashMap::new();
         fields2.insert("title".to_string(), "Second Document".to_string());
-        fields2.insert("content".to_string(), "This is the second document".to_string());
+        fields2.insert(
+            "content".to_string(),
+            "This is the second document".to_string(),
+        );
 
         let records = vec![
             FullTextRecord {

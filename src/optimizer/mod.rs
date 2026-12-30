@@ -7,9 +7,11 @@ pub struct LearnedOptimizer {
 
 impl LearnedOptimizer {
     pub fn new() -> Self {
-        Self { model_loaded: false }
+        Self {
+            model_loaded: false,
+        }
     }
-    
+
     // Estimate latency of an operator given input cardinality and features
     pub fn predict_cost(&self, operator_type: &str, input_rows: usize) -> f64 {
         if self.model_loaded {
@@ -24,7 +26,7 @@ impl LearnedOptimizer {
             }
         }
     }
-    
+
     pub fn train(&mut self, _query_history: &[HashMap<String, f64>]) {
         // Feed data to update model
         self.model_loaded = true;

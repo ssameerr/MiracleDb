@@ -17,15 +17,15 @@
 use std::sync::Arc;
 
 use async_graphql::{
-    Context, EmptyMutation, EmptySubscription, Object, Schema, SimpleObject,
     http::{playground_source, GraphQLPlaygroundConfig},
+    Context, EmptyMutation, EmptySubscription, Object, Schema, SimpleObject,
 };
 use axum::{
-    Extension, Router,
     body::Bytes,
     http::{HeaderMap, StatusCode},
     response::{Html, IntoResponse, Json, Response},
     routing::post,
+    Extension, Router,
 };
 
 use crate::engine::MiracleEngine;
@@ -108,12 +108,7 @@ impl QueryRoot {
     /// Query `table`, returning rows serialised as JSON strings.
     ///
     /// `limit` defaults to 100 (capped at 1 000).
-    async fn query(
-        &self,
-        ctx: &Context<'_>,
-        table: String,
-        limit: Option<i32>,
-    ) -> Vec<TableRow> {
+    async fn query(&self, ctx: &Context<'_>, table: String, limit: Option<i32>) -> Vec<TableRow> {
         let engine = ctx.data_unchecked::<Arc<MiracleEngine>>();
         let n = limit.unwrap_or(100).min(1000).max(1) as usize;
         let sql = format!("SELECT * FROM \"{}\" LIMIT {}", table, n);
@@ -163,44 +158,43 @@ pub async fn graphql_handler(
         .to_string();
 
     // Use async_graphql's http helpers to parse the body
-    let request: async_graphql::Request =
-        match serde_json::from_slice::<serde_json::Value>(&body) {
-            Ok(val) => {
-                // Extract query, variables and operationName from JSON body
-                let query = val
-                    .get("query")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let variables = val
-                    .get("variables")
-                    .cloned()
-                    .unwrap_or(serde_json::Value::Null);
-                let operation_name = val
-                    .get("operationName")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string);
+    let request: async_graphql::Request = match serde_json::from_slice::<serde_json::Value>(&body) {
+        Ok(val) => {
+            // Extract query, variables and operationName from JSON body
+            let query = val
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let variables = val
+                .get("variables")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            let operation_name = val
+                .get("operationName")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
 
-                let mut req = async_graphql::Request::new(query);
-                if let serde_json::Value::Object(vars) = variables {
-                    let gql_vars: async_graphql::Variables =
-                        async_graphql::Variables::from_json(serde_json::Value::Object(vars));
-                    req = req.variables(gql_vars);
-                }
-                if let Some(op) = operation_name {
-                    req = req.operation_name(op);
-                }
-                req
+            let mut req = async_graphql::Request::new(query);
+            if let serde_json::Value::Object(vars) = variables {
+                let gql_vars: async_graphql::Variables =
+                    async_graphql::Variables::from_json(serde_json::Value::Object(vars));
+                req = req.variables(gql_vars);
             }
-            Err(e) => {
-                tracing::warn!("GraphQL: failed to parse request body: {}", e);
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({"errors": [{"message": format!("Invalid JSON: {}", e)}]})),
-                )
-                    .into_response();
+            if let Some(op) = operation_name {
+                req = req.operation_name(op);
             }
-        };
+            req
+        }
+        Err(e) => {
+            tracing::warn!("GraphQL: failed to parse request body: {}", e);
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"errors": [{"message": format!("Invalid JSON: {}", e)}]})),
+            )
+                .into_response();
+        }
+    };
 
     let response = schema.execute(request).await;
     let status = if response.is_ok() {
@@ -208,9 +202,8 @@ pub async fn graphql_handler(
     } else {
         StatusCode::OK // GraphQL errors are still HTTP 200
     };
-    let body = serde_json::to_value(&response).unwrap_or_else(|_| {
-        serde_json::json!({"errors": [{"message": "serialisation error"}]})
-    });
+    let body = serde_json::to_value(&response)
+        .unwrap_or_else(|_| serde_json::json!({"errors": [{"message": "serialisation error"}]}));
     (status, Json(body)).into_response()
 }
 

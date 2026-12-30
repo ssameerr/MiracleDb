@@ -127,18 +127,11 @@ async fn create_index(
         .await
     {
         Ok(_) => {
-            tracing::info!(
-                "Created vector index on {}.{}",
-                req.table_name,
-                req.column
-            );
+            tracing::info!("Created vector index on {}.{}", req.table_name, req.column);
 
             Json(CreateVectorIndexResponse {
                 success: true,
-                message: format!(
-                    "Vector index created on {}.{}",
-                    req.table_name, req.column
-                ),
+                message: format!("Vector index created on {}.{}", req.table_name, req.column),
                 error: None,
             })
         }
@@ -221,10 +214,7 @@ mod tests {
             Field::new("id", DataType::Utf8, false),
             Field::new(
                 "embedding",
-                DataType::FixedSizeList(
-                    Arc::new(Field::new("item", DataType::Float32, true)),
-                    128,
-                ),
+                DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Float32, true)), 128),
                 true,
             ),
         ]));
@@ -241,13 +231,13 @@ mod tests {
         }
 
         let embedding_array = Arc::new(Float32Array::from(embedding_values));
-        let field = Arc::new(arrow::datatypes::Field::new("item", arrow::datatypes::DataType::Float32, true));
-        let embedding_list = arrow::array::FixedSizeListArray::try_new(
-            field,
-            128,
-            embedding_array,
-            None,
-        )?;
+        let field = Arc::new(arrow::datatypes::Field::new(
+            "item",
+            arrow::datatypes::DataType::Float32,
+            true,
+        ));
+        let embedding_list =
+            arrow::array::FixedSizeListArray::try_new(field, 128, embedding_array, None)?;
 
         let batch = RecordBatch::try_new(
             schema.clone(),
@@ -328,7 +318,12 @@ mod tests {
         assert_eq!(response.success, false);
         assert_eq!(response.message, "Failed to create vector index");
         assert!(response.error.is_some());
-        assert!(response.0.error.as_deref().unwrap().contains("Table name cannot be empty"));
+        assert!(response
+            .0
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("Table name cannot be empty"));
     }
 
     #[tokio::test]
@@ -354,7 +349,12 @@ mod tests {
         assert_eq!(response.success, false);
         assert_eq!(response.message, "Failed to create vector index");
         assert!(response.error.is_some());
-        assert!(response.0.error.as_deref().unwrap().contains("Column name cannot be empty"));
+        assert!(response
+            .0
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("Column name cannot be empty"));
     }
 
     #[tokio::test]
@@ -380,7 +380,12 @@ mod tests {
         assert_eq!(response.success, false);
         assert_eq!(response.message, "Failed to create vector index");
         assert!(response.error.is_some());
-        assert!(response.0.error.as_deref().unwrap().contains("does not exist"));
+        assert!(response
+            .0
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("does not exist"));
     }
 
     #[tokio::test]

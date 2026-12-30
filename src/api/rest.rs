@@ -1,28 +1,34 @@
 //! REST API - Dynamic CRUD endpoints
 
-use std::sync::Arc;
-use axum::{
-    Router, 
-    routing::{get, post, put, delete}, 
-    extract::{Extension, Path, Query, Json, Multipart}, 
-    http::StatusCode, 
-    response::IntoResponse
-};
-use std::io::Write; // For file writing
-use serde::{Deserialize, Serialize};
 use crate::engine::MiracleEngine;
-use crate::security::{SecurityManager, Action};
+use crate::security::{Action, SecurityManager};
+use axum::{
+    extract::{Extension, Json, Multipart, Path, Query},
+    http::StatusCode,
+    response::IntoResponse,
+    routing::{delete, get, post, put},
+    Router,
+};
+use serde::{Deserialize, Serialize};
+use std::io::Write; // For file writing
+use std::sync::Arc;
 
 pub fn routes() -> Router {
     Router::new()
         .route("/query", post(execute_query))
         // Schema inspection
         .route("/tables", get(list_tables))
-        .route("/tables/:name", get(get_table).post(create_table).delete(drop_table))
+        .route(
+            "/tables/:name",
+            get(get_table).post(create_table).delete(drop_table),
+        )
         .route("/tables/:name/columns", get(get_table_columns))
         .route("/tables/:name/import", post(import_csv))
         .route("/tables/:name/rows", get(get_rows).post(insert_row))
-        .route("/tables/:name/rows/:id", get(get_row).put(update_row).delete(delete_row))
+        .route(
+            "/tables/:name/rows/:id",
+            get(get_row).put(update_row).delete(delete_row),
+        )
         .route("/indexes", get(list_indexes))
         .route("/views", get(list_views))
         .route("/sequences", get(list_sequences))
@@ -77,34 +83,41 @@ async fn run_benchmark(
     Json(req): Json<BenchmarkRequest>,
 ) -> Result<Json<BenchmarkResult>, (StatusCode, String)> {
     let start = std::time::Instant::now();
-    tracing::info!("Starting benchmark: {} tables, {} rows", req.tables, req.rows);
+    tracing::info!(
+        "Starting benchmark: {} tables, {} rows",
+        req.tables,
+        req.rows
+    );
 
     let tables = req.tables;
     let rows = req.rows;
     let batch_size = 10_000; // Batch inserted to manage memory
-    
+
     // Create data directory
     let _ = std::fs::create_dir_all("data/benchmark");
 
-    // We can't use rayon easily inside async without spawn_blocking, 
+    // We can't use rayon easily inside async without spawn_blocking,
     // but we'll loop sequentially for safety or spawn tasks.
     // Generating 50M rows is heavy. We'll use a "Generator" approach.
-    
+
     for i in 0..tables {
         let table_name = format!("bench_t{}", i);
         let table_path = format!("data/benchmark/{}", table_name);
         let _ = std::fs::create_dir_all(&table_path);
         let file_path = format!("{}/data.parquet", table_path);
-        
+
         // Skip if already exists (resume capability)
         if std::path::Path::new(&file_path).exists() {
-             tracing::info!("Table {} already exists, registering...", table_name);
-             // Just register it
-             let sql = format!("CREATE EXTERNAL TABLE {} STORED AS PARQUET LOCATION '{}/'", table_name, table_path);
-             if let Err(e) = engine.query(&sql).await {
-                 tracing::error!("Failed to register existing table {}: {}", table_name, e);
-             }
-             continue;
+            tracing::info!("Table {} already exists, registering...", table_name);
+            // Just register it
+            let sql = format!(
+                "CREATE EXTERNAL TABLE {} STORED AS PARQUET LOCATION '{}/'",
+                table_name, table_path
+            );
+            if let Err(e) = engine.query(&sql).await {
+                tracing::error!("Failed to register existing table {}: {}", table_name, e);
+            }
+            continue;
         }
 
         tracing::info!("Generating data for table {}...", table_name);
@@ -113,41 +126,44 @@ async fn run_benchmark(
         let file = std::fs::File::create(format!("{}/data.csv", table_path))
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         let mut writer = std::io::BufWriter::new(file);
-        
+
         // Header
         writeln!(writer, "id,val,payload").unwrap();
-        
+
         // Write rows
         {
             use rand::Rng;
             let mut rng = rand::thread_rng();
-            
+
             for r in 0..rows {
                 let val: u64 = rng.gen_range(0..10_000); // For joins
                 writeln!(writer, "{},{},\"payload-{}\"", r, val, r).unwrap();
             }
         }
         writer.flush().unwrap();
-        
+
         tracing::info!("Registering temp CSV for {}...", table_name);
         // Register CSV first
-        let _ = engine.ctx.register_csv(
-            &format!("{}_csv", table_name), 
-            &format!("{}/data.csv", table_path), 
-            datafusion::prelude::CsvReadOptions::new()
-        ).await.map_err(|e| {
-            tracing::error!("Failed to register CSV: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-        })?;
+        let _ = engine
+            .ctx
+            .register_csv(
+                &format!("{}_csv", table_name),
+                &format!("{}/data.csv", table_path),
+                datafusion::prelude::CsvReadOptions::new(),
+            )
+            .await
+            .map_err(|e| {
+                tracing::error!("Failed to register CSV: {}", e);
+                (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+            })?;
 
         tracing::info!("Converting {} to Parquet...", table_name);
         // Convert to Parquet
         let sql = format!(
             "COPY (SELECT * FROM {}_csv) TO '{}' STORED AS PARQUET",
-            table_name,
-            file_path
+            table_name, file_path
         );
-        
+
         // Execute copy
         match engine.query(&sql).await {
             Ok(df) => {
@@ -157,32 +173,38 @@ async fn run_benchmark(
                 }
             }
             Err(e) => {
-                 tracing::error!("Failed to plan COPY for {}: {}", table_name, e);
-                 return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
+                tracing::error!("Failed to plan COPY for {}: {}", table_name, e);
+                return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
             }
         }
 
         // Drop CSV table
         let _ = engine.ctx.deregister_table(&format!("{}_csv", table_name));
-        
+
         // Register final Parquet table
         tracing::info!("Registering final table {}...", table_name);
-        let final_sql = format!("CREATE EXTERNAL TABLE {} STORED AS PARQUET LOCATION '{}'", table_name, file_path);
+        let final_sql = format!(
+            "CREATE EXTERNAL TABLE {} STORED AS PARQUET LOCATION '{}'",
+            table_name, file_path
+        );
         if let Err(e) = engine.query(&final_sql).await {
             tracing::error!("Failed to register final table {}: {}", table_name, e);
             return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
         }
-        
+
         // Cleanup CSV
         let _ = std::fs::remove_file(format!("{}/data.csv", table_path));
-        
+
         tracing::info!("Created table {} with {} rows", table_name, rows);
     }
-    
+
     // Construct the massive join query
     let mut join_query = "SELECT count(*) FROM bench_t0".to_string();
     for i in 1..tables {
-        join_query.push_str(&format!(" JOIN bench_t{} ON bench_t0.id = bench_t{}.id", i, i)); // Joining on ID (1:1 join for stress)
+        join_query.push_str(&format!(
+            " JOIN bench_t{} ON bench_t0.id = bench_t{}.id",
+            i, i
+        )); // Joining on ID (1:1 join for stress)
     }
 
     let elapsed = start.elapsed().as_millis();
@@ -213,68 +235,91 @@ async fn execute_query(
     claims: Option<Extension<crate::api::middleware::Claims>>,
     Json(req): Json<QueryRequest>,
 ) -> Result<Json<QueryResponse>, (StatusCode, String)> {
-    let user_id = claims.map(|c| c.sub.clone()).unwrap_or_else(|| "anonymous".to_string());
+    let user_id = claims
+        .map(|c| c.sub.clone())
+        .unwrap_or_else(|| "anonymous".to_string());
 
     // Bypass check for admin to allow benchmarking without creating user record
-    if user_id != "admin" && !security_mgr.check_access(&user_id, "database", Action::Execute).await {
-         return Err((StatusCode::FORBIDDEN, "Access denied".to_string()));
+    if user_id != "admin"
+        && !security_mgr
+            .check_access(&user_id, "database", Action::Execute)
+            .await
+    {
+        return Err((StatusCode::FORBIDDEN, "Access denied".to_string()));
     }
 
     // Intercept CREATE TABLE to enforce Parquet storage (Disk-based)
     // This allows supporting 50M+ rows on limited RAM
-    let sql_to_run = if req.sql.trim_start().to_uppercase().starts_with("CREATE TABLE") {
-         // Naive parser to extract table name
-         // Format: CREATE TABLE table_name (...)
-         let parts: Vec<&str> = req.sql.split_whitespace().collect();
-         if parts.len() >= 3 {
-             let table_name = parts[2];
-             // Clean table name of potential parens if someone did CREATE TABLE name(
-             let table_name = table_name.split('(').next().unwrap_or(table_name);
-             
-             // Ensure data directory exists
-             let table_path = format!("data/{}", table_name);
-             let _ = std::fs::create_dir_all(&table_path);
-             
-             // Rewrite query
-             // CREATE EXTERNAL TABLE table_name (...) STORED AS ARROW LOCATION 'data/table_name/'
-             // We need to insert EXTERNAL and STORED AS ARROW LOCATION...
-             // Replace "CREATE TABLE" with "CREATE EXTERNAL TABLE"
-             // Append "STORED AS ARROW LOCATION '...'"
-             let rest_of_query = &req.sql[12..]; // Skip "CREATE TABLE"
-             
-             format!(
-                 "CREATE EXTERNAL TABLE {} STORED AS ARROW LOCATION '{}/'",
-                 rest_of_query,
-                 table_path
-             )
-         } else {
-             req.sql.clone()
-         }
+    let sql_to_run = if req
+        .sql
+        .trim_start()
+        .to_uppercase()
+        .starts_with("CREATE TABLE")
+    {
+        // Naive parser to extract table name
+        // Format: CREATE TABLE table_name (...)
+        let parts: Vec<&str> = req.sql.split_whitespace().collect();
+        if parts.len() >= 3 {
+            let table_name = parts[2];
+            // Clean table name of potential parens if someone did CREATE TABLE name(
+            let table_name = table_name.split('(').next().unwrap_or(table_name);
+
+            // Ensure data directory exists
+            let table_path = format!("data/{}", table_name);
+            let _ = std::fs::create_dir_all(&table_path);
+
+            // Rewrite query
+            // CREATE EXTERNAL TABLE table_name (...) STORED AS ARROW LOCATION 'data/table_name/'
+            // We need to insert EXTERNAL and STORED AS ARROW LOCATION...
+            // Replace "CREATE TABLE" with "CREATE EXTERNAL TABLE"
+            // Append "STORED AS ARROW LOCATION '...'"
+            let rest_of_query = &req.sql[12..]; // Skip "CREATE TABLE"
+
+            format!(
+                "CREATE EXTERNAL TABLE {} STORED AS ARROW LOCATION '{}/'",
+                rest_of_query, table_path
+            )
+        } else {
+            req.sql.clone()
+        }
     } else {
         req.sql.clone()
     };
 
-    let df = engine.query(&sql_to_run).await
+    let df = engine
+        .query(&sql_to_run)
+        .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    
+
     let schema = df.schema();
     let columns: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
-    
-    let batches = df.collect().await
+
+    let batches = df
+        .collect()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    
+
     let mut rows = Vec::new();
     for batch in batches {
         for row_idx in 0..batch.num_rows() {
             let mut row = Vec::new();
             for col_idx in 0..batch.num_columns() {
                 let col = batch.column(col_idx);
-                let scalar = datafusion::common::ScalarValue::try_from_array(col, row_idx).unwrap_or(datafusion::common::ScalarValue::Null);
-                
+                let scalar = datafusion::common::ScalarValue::try_from_array(col, row_idx)
+                    .unwrap_or(datafusion::common::ScalarValue::Null);
+
                 let json_val = match scalar {
-                    datafusion::common::ScalarValue::Int64(Some(v)) => serde_json::Value::Number(v.into()),
-                    datafusion::common::ScalarValue::Int32(Some(v)) => serde_json::Value::Number(v.into()),
-                    datafusion::common::ScalarValue::Float64(Some(v)) => serde_json::Number::from_f64(v).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null),
+                    datafusion::common::ScalarValue::Int64(Some(v)) => {
+                        serde_json::Value::Number(v.into())
+                    }
+                    datafusion::common::ScalarValue::Int32(Some(v)) => {
+                        serde_json::Value::Number(v.into())
+                    }
+                    datafusion::common::ScalarValue::Float64(Some(v)) => {
+                        serde_json::Number::from_f64(v)
+                            .map(serde_json::Value::Number)
+                            .unwrap_or(serde_json::Value::Null)
+                    }
                     datafusion::common::ScalarValue::Utf8(Some(v)) => serde_json::Value::String(v),
                     datafusion::common::ScalarValue::Boolean(Some(v)) => serde_json::Value::Bool(v),
                     _ => serde_json::Value::String(format!("{}", scalar)),
@@ -284,7 +329,7 @@ async fn execute_query(
             rows.push(row);
         }
     }
-    
+
     Ok(Json(QueryResponse {
         row_count: rows.len(),
         columns,
@@ -297,21 +342,33 @@ async fn list_tables(
     Extension(security_mgr): Extension<Arc<SecurityManager>>,
     claims: Option<Extension<crate::api::middleware::Claims>>,
 ) -> Result<Json<Vec<String>>, (StatusCode, String)> {
-    let user_id = claims.map(|c| c.sub.clone()).unwrap_or_else(|| "anonymous".to_string());
-    
-    if !security_mgr.check_access(&user_id, "tables", Action::Select).await {
-         return Err((StatusCode::FORBIDDEN, "Access denied".to_string()));
+    let user_id = claims
+        .map(|c| c.sub.clone())
+        .unwrap_or_else(|| "anonymous".to_string());
+
+    if !security_mgr
+        .check_access(&user_id, "tables", Action::Select)
+        .await
+    {
+        return Err((StatusCode::FORBIDDEN, "Access denied".to_string()));
     }
     Ok(Json(engine.list_tables().await))
 }
 
-async fn get_table(Path(name): Path<String>, Extension(engine): Extension<Arc<MiracleEngine>>) -> impl IntoResponse {
+async fn get_table(
+    Path(name): Path<String>,
+    Extension(engine): Extension<Arc<MiracleEngine>>,
+) -> impl IntoResponse {
     match engine.get_table_metadata(&name).await {
-        Some(meta) => (StatusCode::OK, Json(serde_json::json!({
-            "name": meta.name,
-            "type": format!("{:?}", meta.table_type),
-            "version": meta.version,
-        }))).into_response(),
+        Some(meta) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "name": meta.name,
+                "type": format!("{:?}", meta.table_type),
+                "version": meta.version,
+            })),
+        )
+            .into_response(),
         None => (StatusCode::NOT_FOUND, "Table not found").into_response(),
     }
 }
@@ -344,13 +401,19 @@ async fn create_table(
             "float" | "double" => arrow::datatypes::DataType::Float64,
             _ => arrow::datatypes::DataType::Utf8, // Fallback
         };
-        fields.push(arrow::datatypes::Field::new(col.name, dt, col.nullable.unwrap_or(true)));
+        fields.push(arrow::datatypes::Field::new(
+            col.name,
+            dt,
+            col.nullable.unwrap_or(true),
+        ));
     }
     let schema = Arc::new(arrow::datatypes::Schema::new(fields));
-    
-    engine.create_table(&name, schema).await
+
+    engine
+        .create_table(&name, schema)
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    
+
     Ok(StatusCode::CREATED)
 }
 
@@ -359,13 +422,16 @@ async fn drop_table(
     Extension(engine): Extension<Arc<MiracleEngine>>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     let sql = format!("DROP TABLE {}", name);
-    
-    let df = engine.query(&sql).await
+
+    let df = engine
+        .query(&sql)
+        .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-        
-    df.collect().await
+
+    df.collect()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    
+
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -383,47 +449,68 @@ async fn get_rows(
     Extension(security_mgr): Extension<Arc<SecurityManager>>,
     claims: Option<Extension<crate::api::middleware::Claims>>,
 ) -> Result<Json<QueryResponse>, (StatusCode, String)> {
-    let user_id = claims.map(|c| c.sub.clone()).unwrap_or_else(|| "anonymous".to_string());
-    
-    if !security_mgr.check_access(&user_id, &name, Action::Select).await {
-         return Err((StatusCode::FORBIDDEN, format!("Access denied for table {}", name)));
+    let user_id = claims
+        .map(|c| c.sub.clone())
+        .unwrap_or_else(|| "anonymous".to_string());
+
+    if !security_mgr
+        .check_access(&user_id, &name, Action::Select)
+        .await
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            format!("Access denied for table {}", name),
+        ));
     }
 
     let mut sql = format!("SELECT * FROM {}", name);
-    
+
     if let Some(filter) = params.filter {
         sql.push_str(&format!(" WHERE {}", filter));
     }
-    
+
     if let Some(limit) = params.limit {
         sql.push_str(&format!(" LIMIT {}", limit));
     }
-    
+
     if let Some(offset) = params.offset {
         sql.push_str(&format!(" OFFSET {}", offset));
     }
-    
-    let df = engine.query(&sql).await
+
+    let df = engine
+        .query(&sql)
+        .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    
+
     let schema = df.schema();
     let columns: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
-    
-    let batches = df.collect().await
+
+    let batches = df
+        .collect()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    
+
     let mut rows = Vec::new();
     for batch in batches {
         for row_idx in 0..batch.num_rows() {
             let mut row = Vec::new();
             for col_idx in 0..batch.num_columns() {
                 let col = batch.column(col_idx);
-                let scalar = datafusion::common::ScalarValue::try_from_array(col, row_idx).unwrap_or(datafusion::common::ScalarValue::Null);
-                
+                let scalar = datafusion::common::ScalarValue::try_from_array(col, row_idx)
+                    .unwrap_or(datafusion::common::ScalarValue::Null);
+
                 let json_val = match scalar {
-                    datafusion::common::ScalarValue::Int64(Some(v)) => serde_json::Value::Number(v.into()),
-                    datafusion::common::ScalarValue::Int32(Some(v)) => serde_json::Value::Number(v.into()),
-                    datafusion::common::ScalarValue::Float64(Some(v)) => serde_json::Number::from_f64(v).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null),
+                    datafusion::common::ScalarValue::Int64(Some(v)) => {
+                        serde_json::Value::Number(v.into())
+                    }
+                    datafusion::common::ScalarValue::Int32(Some(v)) => {
+                        serde_json::Value::Number(v.into())
+                    }
+                    datafusion::common::ScalarValue::Float64(Some(v)) => {
+                        serde_json::Number::from_f64(v)
+                            .map(serde_json::Value::Number)
+                            .unwrap_or(serde_json::Value::Null)
+                    }
                     datafusion::common::ScalarValue::Utf8(Some(v)) => serde_json::Value::String(v),
                     datafusion::common::ScalarValue::Boolean(Some(v)) => serde_json::Value::Bool(v),
                     _ => serde_json::Value::String(format!("{}", scalar)),
@@ -433,7 +520,7 @@ async fn get_rows(
             rows.push(row);
         }
     }
-    
+
     Ok(Json(QueryResponse {
         row_count: rows.len(),
         columns,
@@ -446,33 +533,43 @@ async fn insert_row(
     Extension(engine): Extension<Arc<MiracleEngine>>,
     Json(data): Json<serde_json::Value>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let obj = data.as_object()
-        .ok_or((StatusCode::BAD_REQUEST, "Request body must be a JSON object".to_string()))?;
-    
+    let obj = data.as_object().ok_or((
+        StatusCode::BAD_REQUEST,
+        "Request body must be a JSON object".to_string(),
+    ))?;
+
     let columns: Vec<&String> = obj.keys().collect();
-    let values: Vec<String> = obj.values().map(|v| {
-        match v {
+    let values: Vec<String> = obj
+        .values()
+        .map(|v| match v {
             serde_json::Value::String(s) => format!("'{}'", s.replace("'", "''")),
             serde_json::Value::Number(n) => n.to_string(),
             serde_json::Value::Bool(b) => b.to_string(),
             serde_json::Value::Null => "NULL".to_string(),
             _ => format!("'{}'", v.to_string().replace("'", "''")),
-        }
-    }).collect();
-    
+        })
+        .collect();
+
     let sql = format!(
         "INSERT INTO {} ({}) VALUES ({})",
         name,
-        columns.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "),
+        columns
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
         values.join(", ")
     );
-    
-    let df = engine.query(&sql).await
+
+    let df = engine
+        .query(&sql)
+        .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    
-    df.collect().await
+
+    df.collect()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    
+
     Ok(StatusCode::CREATED)
 }
 
@@ -482,41 +579,48 @@ async fn get_row(
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     // Assuming 'id' column exists - in production, would need metadata
     let sql = format!("SELECT * FROM {} WHERE id = '{}'", name, id);
-    
-    let df = engine.query(&sql).await
+
+    let df = engine
+        .query(&sql)
+        .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    
+
     // Clone schema BEFORE consuming df
     let schema = df.schema().clone();
 
-    let batches = df.collect().await
+    let batches = df
+        .collect()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    
+
     if batches.is_empty() || batches[0].num_rows() == 0 {
         return Err((StatusCode::NOT_FOUND, "Row not found".to_string()));
     }
-    
+
     // Convert first row to JSON
     let batch = &batches[0];
     let mut row_obj = serde_json::Map::new();
-    
+
     // We only access row 0
     for (col_idx, field) in schema.fields().iter().enumerate() {
         let col = batch.column(col_idx);
-        let scalar = datafusion::common::ScalarValue::try_from_array(col, 0).unwrap_or(datafusion::common::ScalarValue::Null);
-        
+        let scalar = datafusion::common::ScalarValue::try_from_array(col, 0)
+            .unwrap_or(datafusion::common::ScalarValue::Null);
+
         let json_val = match scalar {
             datafusion::common::ScalarValue::Int64(Some(v)) => serde_json::Value::Number(v.into()),
             datafusion::common::ScalarValue::Int32(Some(v)) => serde_json::Value::Number(v.into()),
-            datafusion::common::ScalarValue::Float64(Some(v)) => serde_json::Number::from_f64(v).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null),
+            datafusion::common::ScalarValue::Float64(Some(v)) => serde_json::Number::from_f64(v)
+                .map(serde_json::Value::Number)
+                .unwrap_or(serde_json::Value::Null),
             datafusion::common::ScalarValue::Utf8(Some(v)) => serde_json::Value::String(v),
             datafusion::common::ScalarValue::Boolean(Some(v)) => serde_json::Value::Bool(v),
             _ => serde_json::Value::String(format!("{}", scalar)),
         };
-        
+
         row_obj.insert(field.name().clone(), json_val);
     }
-    
+
     Ok(Json(serde_json::Value::Object(row_obj)))
 }
 
@@ -525,33 +629,41 @@ async fn update_row(
     Extension(engine): Extension<Arc<MiracleEngine>>,
     Json(data): Json<serde_json::Value>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let obj = data.as_object()
-        .ok_or((StatusCode::BAD_REQUEST, "Request body must be a JSON object".to_string()))?;
-    
-    let updates: Vec<String> = obj.iter().map(|(k, v)| {
-        let value = match v {
-            serde_json::Value::String(s) => format!("'{}'", s.replace("'", "''")),
-            serde_json::Value::Number(n) => n.to_string(),
-            serde_json::Value::Bool(b) => b.to_string(),
-            serde_json::Value::Null => "NULL".to_string(),
-            _ => format!("'{}'", v.to_string().replace("'", "''")),
-        };
-        format!("{} = {}", k, value)
-    }).collect();
-    
+    let obj = data.as_object().ok_or((
+        StatusCode::BAD_REQUEST,
+        "Request body must be a JSON object".to_string(),
+    ))?;
+
+    let updates: Vec<String> = obj
+        .iter()
+        .map(|(k, v)| {
+            let value = match v {
+                serde_json::Value::String(s) => format!("'{}'", s.replace("'", "''")),
+                serde_json::Value::Number(n) => n.to_string(),
+                serde_json::Value::Bool(b) => b.to_string(),
+                serde_json::Value::Null => "NULL".to_string(),
+                _ => format!("'{}'", v.to_string().replace("'", "''")),
+            };
+            format!("{} = {}", k, value)
+        })
+        .collect();
+
     let sql = format!(
         "UPDATE {} SET {} WHERE id = '{}'",
         name,
         updates.join(", "),
         id
     );
-    
-    let df = engine.query(&sql).await
+
+    let df = engine
+        .query(&sql)
+        .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-        
-    df.collect().await
+
+    df.collect()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    
+
     Ok(StatusCode::OK)
 }
 
@@ -560,13 +672,16 @@ async fn delete_row(
     Extension(engine): Extension<Arc<MiracleEngine>>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     let sql = format!("DELETE FROM {} WHERE id = '{}'", name, id);
-    
-    let df = engine.query(&sql).await
+
+    let df = engine
+        .query(&sql)
+        .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    
-    df.collect().await
+
+    df.collect()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    
+
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -575,20 +690,36 @@ struct TransactionResponse {
     transaction_id: u64,
 }
 
-async fn begin_transaction(Extension(engine): Extension<Arc<MiracleEngine>>) -> Result<Json<TransactionResponse>, (StatusCode, String)> {
-    let tx_id = engine.begin_transaction().await
+async fn begin_transaction(
+    Extension(engine): Extension<Arc<MiracleEngine>>,
+) -> Result<Json<TransactionResponse>, (StatusCode, String)> {
+    let tx_id = engine
+        .begin_transaction()
+        .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(TransactionResponse { transaction_id: tx_id }))
+    Ok(Json(TransactionResponse {
+        transaction_id: tx_id,
+    }))
 }
 
-async fn commit_transaction(Path(id): Path<u64>, Extension(engine): Extension<Arc<MiracleEngine>>) -> Result<StatusCode, (StatusCode, String)> {
-    engine.commit_transaction(id).await
+async fn commit_transaction(
+    Path(id): Path<u64>,
+    Extension(engine): Extension<Arc<MiracleEngine>>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    engine
+        .commit_transaction(id)
+        .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     Ok(StatusCode::OK)
 }
 
-async fn rollback_transaction(Path(id): Path<u64>, Extension(engine): Extension<Arc<MiracleEngine>>) -> Result<StatusCode, (StatusCode, String)> {
-    engine.rollback_transaction(id).await
+async fn rollback_transaction(
+    Path(id): Path<u64>,
+    Extension(engine): Extension<Arc<MiracleEngine>>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    engine
+        .rollback_transaction(id)
+        .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     Ok(StatusCode::OK)
 }
@@ -600,25 +731,51 @@ async fn import_csv(
 ) -> Result<StatusCode, (StatusCode, String)> {
     // 1. stream file to disk (temp)
     let temp_file_path = format!("data/{}_temp_import.csv", name);
-    
+
     // Create directory if needed
     let _ = std::fs::create_dir_all("data");
 
-    let mut file = std::fs::File::create(&temp_file_path)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to create temp file: {}", e)))?;
-    
-    while let Some(field) = multipart.next_field().await.map_err(|e: axum::extract::multipart::MultipartError| (StatusCode::BAD_REQUEST, e.to_string()))? {
-        let data = field.bytes().await.map_err(|e: axum::extract::multipart::MultipartError| (StatusCode::BAD_REQUEST, e.to_string()))?;
-        file.write_all(&data).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to write to temp file: {}", e)))?;
+    let mut file = std::fs::File::create(&temp_file_path).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to create temp file: {}", e),
+        )
+    })?;
+
+    while let Some(field) =
+        multipart
+            .next_field()
+            .await
+            .map_err(|e: axum::extract::multipart::MultipartError| {
+                (StatusCode::BAD_REQUEST, e.to_string())
+            })?
+    {
+        let data = field
+            .bytes()
+            .await
+            .map_err(|e: axum::extract::multipart::MultipartError| {
+                (StatusCode::BAD_REQUEST, e.to_string())
+            })?;
+        file.write_all(&data).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to write to temp file: {}", e),
+            )
+        })?;
     }
-    
+
     // Ensure flush
-    file.flush().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to flush temp file: {}", e)))?;
+    file.flush().map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to flush temp file: {}", e),
+        )
+    })?;
     drop(file); // Close file
 
     // 2. Use Engine to Convert CSV -> Arrow (Memory Map)
     // We register the CSV as a temporary external table, then COPY it to the actual Arrow table
-    
+
     // A. Define table path for Arrow storage
     let table_dir = format!("data/{}", name);
     let _ = std::fs::create_dir_all(&table_dir);
@@ -626,38 +783,58 @@ async fn import_csv(
 
     // B. Read CSV and Write Arrow
     // This uses DataFusion's CSV reader which is fast and handles schema inference (if needed) or we assume schema matches
-    match engine.ctx.read_csv(&temp_file_path, datafusion::prelude::CsvReadOptions::new()).await {
+    match engine
+        .ctx
+        .read_csv(&temp_file_path, datafusion::prelude::CsvReadOptions::new())
+        .await
+    {
         Ok(df) => {
-             // Register temp view
-             let temp_view_name = format!("{}_loading_stage_{}", name, uuid::Uuid::new_v4().simple());
-             let _ = engine.ctx.register_csv(&temp_view_name, &temp_file_path, datafusion::prelude::CsvReadOptions::new()).await;
-             
-             // Execute COPY
-             let sql = format!(
-                 "COPY (SELECT * FROM {}) TO '{}' STORED AS ARROW",
-                 temp_view_name,
-                 arrow_file_path
-             );
-             
-             let res = engine.query(&sql).await;
-             
-             // Cleanup
-             let _ = std::fs::remove_file(&temp_file_path);
-             
-             match res {
-                 Ok(df) => {
-                     if let Err(e) = df.collect().await {
-                         Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Conversion execution failed: {}", e)))
-                     } else {
-                         Ok(StatusCode::CREATED)
-                     }
-                 },
-                 Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Conversion planning failed: {}", e)))
-             }
-        },
+            // Register temp view
+            let temp_view_name =
+                format!("{}_loading_stage_{}", name, uuid::Uuid::new_v4().simple());
+            let _ = engine
+                .ctx
+                .register_csv(
+                    &temp_view_name,
+                    &temp_file_path,
+                    datafusion::prelude::CsvReadOptions::new(),
+                )
+                .await;
+
+            // Execute COPY
+            let sql = format!(
+                "COPY (SELECT * FROM {}) TO '{}' STORED AS ARROW",
+                temp_view_name, arrow_file_path
+            );
+
+            let res = engine.query(&sql).await;
+
+            // Cleanup
+            let _ = std::fs::remove_file(&temp_file_path);
+
+            match res {
+                Ok(df) => {
+                    if let Err(e) = df.collect().await {
+                        Err((
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("Conversion execution failed: {}", e),
+                        ))
+                    } else {
+                        Ok(StatusCode::CREATED)
+                    }
+                }
+                Err(e) => Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Conversion planning failed: {}", e),
+                )),
+            }
+        }
         Err(e) => {
-             let _ = std::fs::remove_file(&temp_file_path);
-             Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to read CSV: {}", e)))
+            let _ = std::fs::remove_file(&temp_file_path);
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to read CSV: {}", e),
+            ))
         }
     }
 }
@@ -677,11 +854,15 @@ async fn get_table_columns(
 ) -> Result<Json<Vec<ColumnInfo>>, (StatusCode, String)> {
     match engine.get_table_schema(&name).await {
         Some(schema) => {
-            let columns: Vec<ColumnInfo> = schema.fields().iter().map(|f| ColumnInfo {
-                name: f.name().clone(),
-                data_type: f.data_type().to_string(),
-                nullable: f.is_nullable(),
-            }).collect();
+            let columns: Vec<ColumnInfo> = schema
+                .fields()
+                .iter()
+                .map(|f| ColumnInfo {
+                    name: f.name().clone(),
+                    data_type: f.data_type().to_string(),
+                    nullable: f.is_nullable(),
+                })
+                .collect();
             Ok(Json(columns))
         }
         None => Err((StatusCode::NOT_FOUND, format!("Table '{}' not found", name))),
@@ -697,13 +878,11 @@ struct IndexInfo {
     unique: bool,
 }
 
-async fn list_indexes(
-    Extension(engine): Extension<Arc<MiracleEngine>>,
-) -> Json<Vec<IndexInfo>> {
+async fn list_indexes(Extension(engine): Extension<Arc<MiracleEngine>>) -> Json<Vec<IndexInfo>> {
     // Query actual tables and generate index info based on schema
     let tables = engine.list_tables().await;
     let mut indexes = Vec::new();
-    
+
     for table_name in tables {
         // Get table schema to find columns
         if let Some(schema) = engine.get_table_schema(&table_name).await {
@@ -717,7 +896,7 @@ async fn list_indexes(
                     unique: true,
                 });
             }
-            
+
             // Auto-detect potential unique indexes (columns ending with _id, email, etc.)
             for field in schema.fields() {
                 let name: String = field.name().to_lowercase();
@@ -741,7 +920,7 @@ async fn list_indexes(
             }
         }
     }
-    
+
     Json(indexes)
 }
 
@@ -751,9 +930,7 @@ struct ViewInfo {
     definition: String,
 }
 
-async fn list_views(
-    Extension(_engine): Extension<Arc<MiracleEngine>>,
-) -> Json<Vec<ViewInfo>> {
+async fn list_views(Extension(_engine): Extension<Arc<MiracleEngine>>) -> Json<Vec<ViewInfo>> {
     Json(vec![])
 }
 
@@ -783,13 +960,25 @@ async fn list_functions(
 ) -> Json<Vec<FunctionInfo>> {
     // Query DataFusion's registered functions
     let mut functions = Vec::new();
-    
+
     // Get scalar functions from the context
     let state = engine.ctx.state();
-    
+
     // Add built-in aggregate functions
-    for name in &["count", "sum", "avg", "min", "max", "first", "last", "array_agg", "approx_percentile_cont"] {
-        if state.aggregate_functions().contains_key(*name) || state.scalar_functions().contains_key(*name) {
+    for name in &[
+        "count",
+        "sum",
+        "avg",
+        "min",
+        "max",
+        "first",
+        "last",
+        "array_agg",
+        "approx_percentile_cont",
+    ] {
+        if state.aggregate_functions().contains_key(*name)
+            || state.scalar_functions().contains_key(*name)
+        {
             functions.push(FunctionInfo {
                 name: name.to_string(),
                 args: "varies".to_string(),
@@ -798,9 +987,21 @@ async fn list_functions(
             });
         }
     }
-    
+
     // Add common scalar functions
-    for name in &["abs", "round", "ceil", "floor", "concat", "length", "upper", "lower", "trim", "now", "current_date"] {
+    for name in &[
+        "abs",
+        "round",
+        "ceil",
+        "floor",
+        "concat",
+        "length",
+        "upper",
+        "lower",
+        "trim",
+        "now",
+        "current_date",
+    ] {
         functions.push(FunctionInfo {
             name: name.to_string(),
             args: "varies".to_string(),
@@ -808,13 +1009,33 @@ async fn list_functions(
             language: "builtin".to_string(),
         });
     }
-    
+
     // Add MiracleDb UDFs
-    functions.push(FunctionInfo { name: "vector_search".to_string(), args: "embedding, k".to_string(), return_type: "array".to_string(), language: "rust".to_string() });
-    functions.push(FunctionInfo { name: "nlp_sentiment".to_string(), args: "text".to_string(), return_type: "double".to_string(), language: "rust".to_string() });
-    functions.push(FunctionInfo { name: "geo_distance".to_string(), args: "point, point".to_string(), return_type: "double".to_string(), language: "rust".to_string() });
-    functions.push(FunctionInfo { name: "ml_predict".to_string(), args: "model, features".to_string(), return_type: "double".to_string(), language: "rust".to_string() });
-    
+    functions.push(FunctionInfo {
+        name: "vector_search".to_string(),
+        args: "embedding, k".to_string(),
+        return_type: "array".to_string(),
+        language: "rust".to_string(),
+    });
+    functions.push(FunctionInfo {
+        name: "nlp_sentiment".to_string(),
+        args: "text".to_string(),
+        return_type: "double".to_string(),
+        language: "rust".to_string(),
+    });
+    functions.push(FunctionInfo {
+        name: "geo_distance".to_string(),
+        args: "point, point".to_string(),
+        return_type: "double".to_string(),
+        language: "rust".to_string(),
+    });
+    functions.push(FunctionInfo {
+        name: "ml_predict".to_string(),
+        args: "model, features".to_string(),
+        return_type: "double".to_string(),
+        language: "rust".to_string(),
+    });
+
     Json(functions)
 }
 
@@ -824,12 +1045,16 @@ struct SchemaInfo {
     owner: String,
 }
 
-async fn list_schemas(
-    Extension(_engine): Extension<Arc<MiracleEngine>>,
-) -> Json<Vec<SchemaInfo>> {
+async fn list_schemas(Extension(_engine): Extension<Arc<MiracleEngine>>) -> Json<Vec<SchemaInfo>> {
     Json(vec![
-        SchemaInfo { name: "public".to_string(), owner: "admin".to_string() },
-        SchemaInfo { name: "information_schema".to_string(), owner: "system".to_string() },
+        SchemaInfo {
+            name: "public".to_string(),
+            owner: "admin".to_string(),
+        },
+        SchemaInfo {
+            name: "information_schema".to_string(),
+            owner: "system".to_string(),
+        },
     ])
 }
 
@@ -849,8 +1074,18 @@ async fn list_users(
     let roles = security_mgr.rbac.list_roles().await;
     // In production, query actual user store
     Json(vec![
-        UserInfo { username: "admin".to_string(), roles: vec!["admin".to_string()], created_at: "2026-01-01".to_string(), active: true },
-        UserInfo { username: "readonly".to_string(), roles: vec!["viewer".to_string()], created_at: "2026-01-15".to_string(), active: true },
+        UserInfo {
+            username: "admin".to_string(),
+            roles: vec!["admin".to_string()],
+            created_at: "2026-01-01".to_string(),
+            active: true,
+        },
+        UserInfo {
+            username: "readonly".to_string(),
+            roles: vec!["viewer".to_string()],
+            created_at: "2026-01-15".to_string(),
+            active: true,
+        },
     ])
 }
 
@@ -865,17 +1100,20 @@ async fn list_roles(
 ) -> Json<Vec<RoleInfo>> {
     let roles = security_mgr.rbac.list_roles().await;
     let mut role_infos = Vec::new();
-    
+
     for role_name in roles {
         // Get permissions for this role from RBAC
-        let permissions = security_mgr.rbac.get_role_permissions(&role_name).await
+        let permissions = security_mgr
+            .rbac
+            .get_role_permissions(&role_name)
+            .await
             .unwrap_or_else(|| vec!["*".to_string()]);
         role_infos.push(RoleInfo {
             name: role_name,
             permissions,
         });
     }
-    
+
     Json(role_infos)
 }
 
@@ -890,8 +1128,16 @@ async fn list_grants(
     Extension(_security_mgr): Extension<Arc<SecurityManager>>,
 ) -> Json<Vec<GrantInfo>> {
     Json(vec![
-        GrantInfo { grantee: "admin".to_string(), resource: "*".to_string(), privileges: vec!["ALL".to_string()] },
-        GrantInfo { grantee: "readonly".to_string(), resource: "users".to_string(), privileges: vec!["SELECT".to_string()] },
+        GrantInfo {
+            grantee: "admin".to_string(),
+            resource: "*".to_string(),
+            privileges: vec!["ALL".to_string()],
+        },
+        GrantInfo {
+            grantee: "readonly".to_string(),
+            resource: "users".to_string(),
+            privileges: vec!["SELECT".to_string()],
+        },
     ])
 }
 
@@ -908,21 +1154,22 @@ struct SessionInfo {
     client_addr: String,
 }
 
-async fn list_sessions(
-    Extension(engine): Extension<Arc<MiracleEngine>>,
-) -> Json<Vec<SessionInfo>> {
+async fn list_sessions(Extension(engine): Extension<Arc<MiracleEngine>>) -> Json<Vec<SessionInfo>> {
     // Get real sessions from session manager
     let sessions = engine.session_manager.list_sessions().await;
-    let session_infos: Vec<SessionInfo> = sessions.into_iter().map(|s| SessionInfo {
-        pid: s.pid,
-        username: s.username,
-        database: s.database,
-        state: s.state,
-        query: s.current_query,
-        connected_at: s.connected_at.to_rfc3339(),
-        client_addr: s.client_addr,
-    }).collect();
-    
+    let session_infos: Vec<SessionInfo> = sessions
+        .into_iter()
+        .map(|s| SessionInfo {
+            pid: s.pid,
+            username: s.username,
+            database: s.database,
+            state: s.state,
+            query: s.current_query,
+            connected_at: s.connected_at.to_rfc3339(),
+            client_addr: s.client_addr,
+        })
+        .collect();
+
     // If no sessions, show at least the current API connection
     if session_infos.is_empty() {
         Json(vec![SessionInfo {
@@ -939,9 +1186,7 @@ async fn list_sessions(
     }
 }
 
-async fn kill_session(
-    Path(pid): Path<u32>,
-) -> Result<StatusCode, (StatusCode, String)> {
+async fn kill_session(Path(pid): Path<u32>) -> Result<StatusCode, (StatusCode, String)> {
     // In production, terminate the session
     tracing::info!("Killing session {}", pid);
     Ok(StatusCode::OK)
@@ -956,9 +1201,7 @@ struct LockInfo {
     granted: bool,
 }
 
-async fn list_locks(
-    Extension(_engine): Extension<Arc<MiracleEngine>>,
-) -> Json<Vec<LockInfo>> {
+async fn list_locks(Extension(_engine): Extension<Arc<MiracleEngine>>) -> Json<Vec<LockInfo>> {
     Json(vec![])
 }
 
@@ -972,12 +1215,10 @@ struct StatsInfo {
     memory_used_mb: u64,
 }
 
-async fn get_stats(
-    Extension(engine): Extension<Arc<MiracleEngine>>,
-) -> Json<StatsInfo> {
+async fn get_stats(Extension(engine): Extension<Arc<MiracleEngine>>) -> Json<StatsInfo> {
     // Get real statistics from engine
     let session_count = engine.session_manager.session_count().await;
-    
+
     // Get memory usage (approximate)
     let memory_mb = {
         // Use sysinfo if available, otherwise estimate
@@ -993,7 +1234,7 @@ async fn get_stats(
             (tables * 10 + 64) as u64 // Rough estimate: 10MB per table + base
         }
     };
-    
+
     Json(StatsInfo {
         total_queries: engine.stats.get_total_queries(),
         cache_hit_ratio: engine.stats.get_cache_hit_ratio(),
@@ -1013,9 +1254,7 @@ struct CacheStats {
     evictions: u64,
 }
 
-async fn get_cache_stats(
-    Extension(_engine): Extension<Arc<MiracleEngine>>,
-) -> Json<CacheStats> {
+async fn get_cache_stats(Extension(_engine): Extension<Arc<MiracleEngine>>) -> Json<CacheStats> {
     Json(CacheStats {
         buffer_pool_size_mb: 128,
         cache_hits: 45000,
@@ -1030,23 +1269,33 @@ struct ConfigInfo {
     settings: std::collections::HashMap<String, String>,
 }
 
-async fn get_config(
-    Extension(engine): Extension<Arc<MiracleEngine>>,
-) -> Json<ConfigInfo> {
+async fn get_config(Extension(engine): Extension<Arc<MiracleEngine>>) -> Json<ConfigInfo> {
     let mut settings = std::collections::HashMap::new();
-    
+
     // Real config from engine
     settings.insert("data_dir".to_string(), engine.config.data_dir.clone());
-    settings.insert("enable_transactions".to_string(), engine.config.enable_transactions.to_string());
-    settings.insert("enable_compliance".to_string(), engine.config.enable_compliance.to_string());
-    settings.insert("enable_triggers".to_string(), engine.config.enable_triggers.to_string());
-    settings.insert("max_concurrent_queries".to_string(), engine.config.max_concurrent_queries.to_string());
-    
+    settings.insert(
+        "enable_transactions".to_string(),
+        engine.config.enable_transactions.to_string(),
+    );
+    settings.insert(
+        "enable_compliance".to_string(),
+        engine.config.enable_compliance.to_string(),
+    );
+    settings.insert(
+        "enable_triggers".to_string(),
+        engine.config.enable_triggers.to_string(),
+    );
+    settings.insert(
+        "max_concurrent_queries".to_string(),
+        engine.config.max_concurrent_queries.to_string(),
+    );
+
     // DataFusion runtime settings
     settings.insert("target_partitions".to_string(), num_cpus::get().to_string());
     settings.insert("batch_size".to_string(), "8192".to_string());
     settings.insert("memory_limit".to_string(), "6GB".to_string());
-    
+
     Json(ConfigInfo { settings })
 }
 
@@ -1089,9 +1338,21 @@ async fn list_databases(
     Extension(_engine): Extension<Arc<MiracleEngine>>,
 ) -> Json<Vec<DatabaseInfo>> {
     Json(vec![
-        DatabaseInfo { name: "miracle".to_string(), owner: "admin".to_string(), size_mb: 256 },
-        DatabaseInfo { name: "template0".to_string(), owner: "system".to_string(), size_mb: 8 },
-        DatabaseInfo { name: "template1".to_string(), owner: "system".to_string(), size_mb: 8 },
+        DatabaseInfo {
+            name: "miracle".to_string(),
+            owner: "admin".to_string(),
+            size_mb: 256,
+        },
+        DatabaseInfo {
+            name: "template0".to_string(),
+            owner: "system".to_string(),
+            size_mb: 8,
+        },
+        DatabaseInfo {
+            name: "template1".to_string(),
+            owner: "system".to_string(),
+            size_mb: 8,
+        },
     ])
 }
 
@@ -1109,7 +1370,7 @@ async fn run_vacuum(
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let table = req.table.as_deref().unwrap_or("ALL TABLES");
     tracing::info!("Running VACUUM on {}", table);
-    
+
     // In production, run actual vacuum
     Ok(Json(serde_json::json!({
         "status": "completed",
@@ -1130,7 +1391,7 @@ async fn run_analyze(
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let table = req.table.as_deref().unwrap_or("ALL TABLES");
     tracing::info!("Running ANALYZE on {}", table);
-    
+
     Ok(Json(serde_json::json!({
         "status": "completed",
         "table": table,
@@ -1187,11 +1448,20 @@ async fn load_model(
     claims: Option<Extension<crate::api::middleware::Claims>>,
     Json(req): Json<LoadModelRequest>,
 ) -> Result<Json<LoadModelResponse>, (StatusCode, String)> {
-    let user_id = claims.map(|c| c.sub.clone()).unwrap_or_else(|| "anonymous".to_string());
+    let user_id = claims
+        .map(|c| c.sub.clone())
+        .unwrap_or_else(|| "anonymous".to_string());
 
     // Check admin permissions for model management
-    if user_id != "admin" && !security_mgr.check_access(&user_id, "models", Action::Execute).await {
-        return Err((StatusCode::FORBIDDEN, "Access denied - admin permission required".to_string()));
+    if user_id != "admin"
+        && !security_mgr
+            .check_access(&user_id, "models", Action::Execute)
+            .await
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Access denied - admin permission required".to_string(),
+        ));
     }
 
     #[cfg(feature = "ml")]
@@ -1201,7 +1471,7 @@ async fn load_model(
                 // tracing::info!("Loading ONNX model '{}' from file: {}", req.name, path);
                 // engine.model_registry.load_model(&req.name, &path)
                 Err(datafusion::error::DataFusionError::NotImplemented(
-                    "ONNX model support temporarily disabled".to_string()
+                    "ONNX model support temporarily disabled".to_string(),
                 ))
             }
             ModelSource::Url { url: _ } => {
@@ -1211,7 +1481,7 @@ async fn load_model(
                 //     Err(e) => Err(e),
                 // }
                 Err(datafusion::error::DataFusionError::NotImplemented(
-                    "ONNX model support temporarily disabled".to_string()
+                    "ONNX model support temporarily disabled".to_string(),
                 ))
             }
         };
@@ -1227,14 +1497,20 @@ async fn load_model(
             }
             Err(e) => {
                 tracing::error!("Failed to load model '{}': {}", req.name, e);
-                Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to load model: {}", e)))
+                Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Failed to load model: {}", e),
+                ))
             }
         }
     }
 
     #[cfg(not(feature = "ml"))]
     {
-        Err((StatusCode::NOT_IMPLEMENTED, "ONNX ML support not enabled - recompile with 'ml' feature".to_string()))
+        Err((
+            StatusCode::NOT_IMPLEMENTED,
+            "ONNX ML support not enabled - recompile with 'ml' feature".to_string(),
+        ))
     }
 }
 
@@ -1243,9 +1519,15 @@ async fn list_models(
     Extension(security_mgr): Extension<Arc<SecurityManager>>,
     claims: Option<Extension<crate::api::middleware::Claims>>,
 ) -> Result<Json<Vec<ModelInfo>>, (StatusCode, String)> {
-    let user_id = claims.map(|c| c.sub.clone()).unwrap_or_else(|| "anonymous".to_string());
+    let user_id = claims
+        .map(|c| c.sub.clone())
+        .unwrap_or_else(|| "anonymous".to_string());
 
-    if user_id != "admin" && !security_mgr.check_access(&user_id, "models", Action::Select).await {
+    if user_id != "admin"
+        && !security_mgr
+            .check_access(&user_id, "models", Action::Select)
+            .await
+    {
         return Err((StatusCode::FORBIDDEN, "Access denied".to_string()));
     }
 
@@ -1260,7 +1542,10 @@ async fn list_models(
 
     #[cfg(not(feature = "ml"))]
     {
-        Err((StatusCode::NOT_IMPLEMENTED, "ONNX ML support not enabled - recompile with 'ml' feature".to_string()))
+        Err((
+            StatusCode::NOT_IMPLEMENTED,
+            "ONNX ML support not enabled - recompile with 'ml' feature".to_string(),
+        ))
     }
 }
 
@@ -1270,21 +1555,36 @@ async fn unload_model(
     Extension(security_mgr): Extension<Arc<SecurityManager>>,
     claims: Option<Extension<crate::api::middleware::Claims>>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let user_id = claims.map(|c| c.sub.clone()).unwrap_or_else(|| "anonymous".to_string());
+    let user_id = claims
+        .map(|c| c.sub.clone())
+        .unwrap_or_else(|| "anonymous".to_string());
 
-    if user_id != "admin" && !security_mgr.check_access(&user_id, "models", Action::Execute).await {
-        return Err((StatusCode::FORBIDDEN, "Access denied - admin permission required".to_string()));
+    if user_id != "admin"
+        && !security_mgr
+            .check_access(&user_id, "models", Action::Execute)
+            .await
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Access denied - admin permission required".to_string(),
+        ));
     }
 
     #[cfg(feature = "ml")]
     {
         // Temporarily disabled
         tracing::info!("Model unloading temporarily disabled");
-        Err((StatusCode::NOT_IMPLEMENTED, "ONNX model support temporarily disabled".to_string()))
+        Err((
+            StatusCode::NOT_IMPLEMENTED,
+            "ONNX model support temporarily disabled".to_string(),
+        ))
     }
 
     #[cfg(not(feature = "ml"))]
     {
-        Err((StatusCode::NOT_IMPLEMENTED, "ONNX ML support not enabled - recompile with 'ml' feature".to_string()))
+        Err((
+            StatusCode::NOT_IMPLEMENTED,
+            "ONNX ML support not enabled - recompile with 'ml' feature".to_string(),
+        ))
     }
 }

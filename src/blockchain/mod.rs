@@ -2,10 +2,10 @@
 
 pub mod audit_log;
 
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
-use sha2::{Sha256, Digest};
 
 /// Block in the chain
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -69,13 +69,11 @@ pub fn build_merkle_tree(data: &[Vec<u8>]) -> Option<MerkleNode> {
         return None;
     }
 
-    let mut nodes: Vec<MerkleNode> = data.iter()
-        .map(|d| MerkleNode::leaf(d))
-        .collect();
+    let mut nodes: Vec<MerkleNode> = data.iter().map(|d| MerkleNode::leaf(d)).collect();
 
     while nodes.len() > 1 {
         let mut new_level = Vec::new();
-        
+
         for chunk in nodes.chunks(2) {
             if chunk.len() == 2 {
                 new_level.push(MerkleNode::branch(chunk[0].clone(), chunk[1].clone()));
@@ -83,7 +81,7 @@ pub fn build_merkle_tree(data: &[Vec<u8>]) -> Option<MerkleNode> {
                 new_level.push(chunk[0].clone());
             }
         }
-        
+
         nodes = new_level;
     }
 
@@ -108,7 +106,7 @@ impl Blockchain {
             hash: "0".repeat(64),
             nonce: 0,
         };
-        
+
         Self {
             chain: RwLock::new(vec![genesis]),
             pending_transactions: RwLock::new(Vec::new()),
@@ -146,8 +144,7 @@ impl Blockchain {
         drop(pending);
 
         let chain = self.chain.read().await;
-        let last_block = chain.last()
-            .ok_or("Chain is empty")?;
+        let last_block = chain.last().ok_or("Chain is empty")?;
 
         let mut new_block = Block {
             index: last_block.index + 1,
@@ -178,7 +175,7 @@ impl Blockchain {
     /// Verify chain integrity
     pub async fn verify_chain(&self) -> bool {
         let chain = self.chain.read().await;
-        
+
         for i in 1..chain.len() {
             let current = &chain[i];
             let previous = &chain[i - 1];
@@ -212,7 +209,8 @@ impl Blockchain {
     /// Get all transactions for a table
     pub async fn get_table_history(&self, table: &str) -> Vec<Transaction> {
         let chain = self.chain.read().await;
-        chain.iter()
+        chain
+            .iter()
             .flat_map(|b| b.transactions.iter())
             .filter(|tx| tx.table == table)
             .cloned()
@@ -246,7 +244,7 @@ mod tests {
     #[tokio::test]
     async fn test_blockchain() {
         let chain = Blockchain::new(1);
-        
+
         let tx = Transaction {
             id: "tx1".to_string(),
             operation: Operation::Insert,
@@ -258,7 +256,7 @@ mod tests {
 
         chain.add_transaction(tx).await;
         let block = chain.mine_block().await.unwrap();
-        
+
         assert_eq!(block.index, 1);
         assert!(chain.verify_chain().await);
     }

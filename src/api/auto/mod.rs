@@ -7,13 +7,15 @@
 //! - Field-level permissions
 //! - Relationship support
 
-pub mod registry;
 pub mod crud;
-pub mod search;
+pub mod registry;
 pub mod schema;
+pub mod search;
 
-pub use registry::ApiRegistry;
 pub use crud::CrudHandlers;
-pub use search::{SearchRequest, SearchResponse, SearchType,
-    BatchVectorSearchRequest, BatchVectorSearchResponse, SearchHit};
-pub use schema::{TableSchema, ColumnInfo, IndexInfo};
+pub use registry::ApiRegistry;
+pub use schema::{ColumnInfo, IndexInfo, TableSchema};
+pub use search::{
+    BatchVectorSearchRequest, BatchVectorSearchResponse, SearchHit, SearchRequest, SearchResponse,
+    SearchType,
+};

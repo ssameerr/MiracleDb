@@ -1,8 +1,8 @@
 //! Lineage Module - Data lineage and impact analysis
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Lineage node type
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -83,7 +83,13 @@ impl LineageManager {
         result
     }
 
-    fn traverse_upstream(&self, graph: &LineageGraph, node_id: &str, visited: &mut HashSet<String>, result: &mut Vec<LineageNode>) {
+    fn traverse_upstream(
+        &self,
+        graph: &LineageGraph,
+        node_id: &str,
+        visited: &mut HashSet<String>,
+        result: &mut Vec<LineageNode>,
+    ) {
         if visited.contains(node_id) {
             return;
         }
@@ -109,7 +115,13 @@ impl LineageManager {
         result
     }
 
-    fn traverse_downstream(&self, graph: &LineageGraph, node_id: &str, visited: &mut HashSet<String>, result: &mut Vec<LineageNode>) {
+    fn traverse_downstream(
+        &self,
+        graph: &LineageGraph,
+        node_id: &str,
+        visited: &mut HashSet<String>,
+        result: &mut Vec<LineageNode>,
+    ) {
         if visited.contains(node_id) {
             return;
         }
@@ -128,7 +140,7 @@ impl LineageManager {
     /// Impact analysis: what would be affected by changing this node?
     pub async fn impact_analysis(&self, node_id: &str) -> ImpactReport {
         let downstream = self.get_downstream(node_id).await;
-        
+
         let mut tables = Vec::new();
         let mut views = Vec::new();
         let mut pipelines = Vec::new();
@@ -152,7 +164,13 @@ impl LineageManager {
     }
 
     /// Track lineage from a SQL query
-    pub async fn track_query(&self, query_id: &str, sql: &str, input_tables: Vec<String>, output_table: Option<String>) {
+    pub async fn track_query(
+        &self,
+        query_id: &str,
+        sql: &str,
+        input_tables: Vec<String>,
+        output_table: Option<String>,
+    ) {
         // Add query node
         let query_node = LineageNode {
             id: query_id.to_string(),
@@ -206,11 +224,17 @@ impl LineageManager {
                 LineageNodeType::Pipeline => "hexagon",
                 LineageNodeType::ExternalSource => "cylinder",
             };
-            output.push_str(&format!("  \"{}\" [label=\"{}\" shape={}];\n", id, node.name, shape));
+            output.push_str(&format!(
+                "  \"{}\" [label=\"{}\" shape={}];\n",
+                id, node.name, shape
+            ));
         }
 
         for edge in &graph.edges {
-            output.push_str(&format!("  \"{}\" -> \"{}\";\n", edge.source_id, edge.target_id));
+            output.push_str(&format!(
+                "  \"{}\" -> \"{}\";\n",
+                edge.source_id, edge.target_id
+            ));
         }
 
         output.push_str("}\n");

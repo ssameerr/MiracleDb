@@ -6,23 +6,23 @@
 //! - Field-level encryption
 //! - Differential privacy
 
-pub mod rbac;
-pub mod pqc;
-pub mod encryption;
-pub mod masking;
-pub mod privacy;
-pub mod mtls;
 pub mod ad;
 pub mod apikey;
+pub mod encryption;
+pub mod masking;
+pub mod mtls;
+pub mod pqc;
+pub mod privacy;
+pub mod rbac;
 
-pub use rbac::*;
-pub use pqc::*;
-pub use encryption::*;
-pub use masking::*;
-pub use privacy::*;
-pub use mtls::*;
 pub use ad::*;
 pub use apikey::*;
+pub use encryption::*;
+pub use masking::*;
+pub use mtls::*;
+pub use pqc::*;
+pub use privacy::*;
+pub use rbac::*;
 
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -45,16 +45,18 @@ impl SecurityManager {
             encryption: Arc::new(EncryptionManager::new()),
             privacy: Arc::new(DifferentialPrivacyEngine::new(1.0)), // epsilon=1.0
             pqc: Arc::new(PqcProvider::new()),
-            ad: Arc::new(AdProvider::new(Arc::new(RwLock::new(crate::config::AdConfig::default())))), // Placeholder config
+            ad: Arc::new(AdProvider::new(Arc::new(RwLock::new(
+                crate::config::AdConfig::default(),
+            )))), // Placeholder config
             api_keys: Arc::new(ApiKeyManager::new()),
         }
     }
 
     pub fn with_config(ad_config: Arc<RwLock<crate::config::AdConfig>>) -> Self {
-         Self {
+        Self {
             rbac: Arc::new(RbacManager::new()),
             encryption: Arc::new(EncryptionManager::new()),
-            privacy: Arc::new(DifferentialPrivacyEngine::new(1.0)), 
+            privacy: Arc::new(DifferentialPrivacyEngine::new(1.0)),
             pqc: Arc::new(PqcProvider::new()),
             ad: Arc::new(AdProvider::new(ad_config)),
             api_keys: Arc::new(ApiKeyManager::new()),
@@ -62,12 +64,7 @@ impl SecurityManager {
     }
 
     /// Check if a user can access a resource
-    pub async fn check_access(
-        &self,
-        user_id: &str,
-        resource: &str,
-        action: Action,
-    ) -> bool {
+    pub async fn check_access(&self, user_id: &str, resource: &str, action: Action) -> bool {
         self.rbac.check_permission(user_id, resource, action).await
     }
 
@@ -112,7 +109,9 @@ impl std::fmt::Display for SecurityError {
             SecurityError::DecryptionError(msg) => write!(f, "Decryption error: {}", msg),
             SecurityError::KeyNotFound(key) => write!(f, "Key not found: {}", key),
             SecurityError::InvalidToken(msg) => write!(f, "Invalid token: {}", msg),
-            SecurityError::PrivacyBudgetExceeded => write!(f, "Differential privacy budget exceeded"),
+            SecurityError::PrivacyBudgetExceeded => {
+                write!(f, "Differential privacy budget exceeded")
+            }
         }
     }
 }

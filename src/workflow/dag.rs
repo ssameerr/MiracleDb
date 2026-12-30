@@ -1,7 +1,7 @@
 //! DAG Executor — topological-sort based workflow orchestration.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
-use serde::{Serialize, Deserialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum TaskStatus {
@@ -17,7 +17,7 @@ pub struct WorkflowTask {
     pub id: String,
     pub name: String,
     pub depends_on: Vec<String>,
-    pub command: String,         // SQL or shell command
+    pub command: String, // SQL or shell command
     pub retry_count: u32,
     pub timeout_secs: Option<u64>,
 }
@@ -36,7 +36,9 @@ pub struct DagExecutor {
 
 impl DagExecutor {
     pub fn new(workflow: DagWorkflow) -> Self {
-        let status = workflow.tasks.iter()
+        let status = workflow
+            .tasks
+            .iter()
             .map(|t| (t.id.clone(), TaskStatus::Pending))
             .collect();
         Self { workflow, status }
@@ -55,7 +57,8 @@ impl DagExecutor {
             }
         }
 
-        let mut queue: VecDeque<&str> = in_degree.iter()
+        let mut queue: VecDeque<&str> = in_degree
+            .iter()
             .filter(|(_, &d)| d == 0)
             .map(|(&id, _)| id)
             .collect();
@@ -83,12 +86,16 @@ impl DagExecutor {
 
     /// Returns tasks whose dependencies have all succeeded and that are still pending.
     pub fn ready_tasks(&self) -> Vec<&WorkflowTask> {
-        self.workflow.tasks.iter().filter(|t| {
-            matches!(self.status.get(&t.id), Some(TaskStatus::Pending))
-                && t.depends_on.iter().all(|dep| {
-                    matches!(self.status.get(dep), Some(TaskStatus::Success))
-                })
-        }).collect()
+        self.workflow
+            .tasks
+            .iter()
+            .filter(|t| {
+                matches!(self.status.get(&t.id), Some(TaskStatus::Pending))
+                    && t.depends_on
+                        .iter()
+                        .all(|dep| matches!(self.status.get(dep), Some(TaskStatus::Success)))
+            })
+            .collect()
     }
 
     /// Update the status of a task.
@@ -99,7 +106,10 @@ impl DagExecutor {
     /// Returns true when every task has a terminal status (Success, Failed, or Skipped).
     pub fn is_complete(&self) -> bool {
         self.status.values().all(|s| {
-            matches!(s, TaskStatus::Success | TaskStatus::Failed(_) | TaskStatus::Skipped)
+            matches!(
+                s,
+                TaskStatus::Success | TaskStatus::Failed(_) | TaskStatus::Skipped
+            )
         })
     }
 }

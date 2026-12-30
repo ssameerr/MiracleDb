@@ -1,6 +1,6 @@
-use tokio::net::TcpListener;
-use std::sync::Arc;
 use std::path::Path;
+use std::sync::Arc;
+use tokio::net::TcpListener;
 
 // ─── Task 5: Config-gated SSL/TLS ────────────────────────────────────────────
 
@@ -31,8 +31,7 @@ pub fn build_tls_acceptor(
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
 
-    let private_key = rustls_pemfile::private_key(&mut key_pem.as_slice())
-        .ok()??;
+    let private_key = rustls_pemfile::private_key(&mut key_pem.as_slice()).ok()??;
 
     let config = rustls::ServerConfig::builder()
         .with_no_client_auth()
@@ -46,9 +45,11 @@ pub fn build_tls_acceptor(
 
 // ─── pgwire-based handler (Task 2 + Task 3) ──────────────────────────────────
 
+use crate::engine::MiracleEngine;
+use crate::protocol::pg_compat::{InterceptResult, SessionVars};
+use crate::protocol::type_map::arrow_to_pg_oid;
 use arrow::array::ArrayRef;
 use arrow::datatypes::DataType;
-use pgwire::api::ClientInfo;
 use pgwire::api::portal::Portal;
 use pgwire::api::query::{ExtendedQueryHandler, SimpleQueryHandler};
 use pgwire::api::results::{
@@ -56,9 +57,8 @@ use pgwire::api::results::{
     FieldFormat, FieldInfo, QueryResponse, Response, Tag,
 };
 use pgwire::api::stmt::{NoopQueryParser, StoredStatement};
+use pgwire::api::ClientInfo;
 use pgwire::error::{PgWireError, PgWireResult};
-use crate::engine::MiracleEngine;
-use crate::protocol::type_map::arrow_to_pg_oid;
 
 /// Convert a single Arrow array cell to its PostgreSQL text representation.
 /// Returns None for null values.
@@ -164,15 +164,8 @@ fn schema_to_fields(schema: &arrow::datatypes::Schema) -> Vec<FieldInfo> {
         .iter()
         .map(|f| {
             let oid = arrow_to_pg_oid(f.data_type());
-            let pg_type =
-                pgwire::api::Type::from_oid(oid).unwrap_or(pgwire::api::Type::TEXT);
-            FieldInfo::new(
-                f.name().clone(),
-                None,
-                None,
-                pg_type,
-                FieldFormat::Text,
-            )
+            let pg_type = pgwire::api::Type::from_oid(oid).unwrap_or(pgwire::api::Type::TEXT);
+            FieldInfo::new(f.name().clone(), None, None, pg_type, FieldFormat::Text)
         })
         .collect()
 }
@@ -180,16 +173,63 @@ fn schema_to_fields(schema: &arrow::datatypes::Schema) -> Vec<FieldInfo> {
 #[derive(Clone)]
 pub struct MiracleDbHandler {
     engine: Arc<MiracleEngine>,
+    session: Arc<tokio::sync::Mutex<SessionVars>>,
 }
 
 impl MiracleDbHandler {
     pub fn new(engine: Arc<MiracleEngine>) -> Self {
-        Self { engine }
+        Self {
+            engine,
+            session: Arc::new(tokio::sync::Mutex::new(SessionVars::new())),
+        }
+    }
+
+    /// Plan the SQL to extract output column types without executing.
+    /// Used by DescribeStatement / DescribePortal to return real type info.
+    async fn describe_sql(&self, sql: &str) -> Result<Vec<FieldInfo>, PgWireError> {
+        // Try to intercept SET/SHOW etc. — these have no output columns
+        {
+            let mut session = self.session.lock().await;
+            if let InterceptResult::Handled(_) =
+                crate::protocol::pg_compat::try_intercept(sql, &mut session)?
+            {
+                return Ok(vec![]);
+            }
+        }
+
+        let df = self
+            .engine
+            .ctx
+            .sql(sql)
+            .await
+            .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
+
+        let schema = df.schema();
+        let fields = schema
+            .fields()
+            .iter()
+            .map(|f| {
+                let arrow_dt = f.data_type();
+                let oid = arrow_to_pg_oid(arrow_dt);
+                let pg_type = pgwire::api::Type::from_oid(oid).unwrap_or(pgwire::api::Type::TEXT);
+                FieldInfo::new(f.name().clone(), None, None, pg_type, FieldFormat::Text)
+            })
+            .collect();
+        Ok(fields)
     }
 
     /// Shared execution logic used by both SimpleQueryHandler and ExtendedQueryHandler.
     async fn execute_sql(&self, sql: &str) -> PgWireResult<Response> {
         let trimmed = sql.trim_end_matches(';').trim();
+
+        // Try pg_compat interception first (SET, SHOW, DISCARD, etc.)
+        {
+            let mut session = self.session.lock().await;
+            match crate::protocol::pg_compat::try_intercept(trimmed, &mut session)? {
+                InterceptResult::Handled(response) => return Ok(response),
+                InterceptResult::PassThrough => {}
+            }
+        }
 
         let df = self
             .engine
@@ -239,11 +279,7 @@ impl MiracleDbHandler {
 
 #[async_trait::async_trait]
 impl SimpleQueryHandler for MiracleDbHandler {
-    async fn do_query<C>(
-        &self,
-        _client: &mut C,
-        query: &str,
-    ) -> PgWireResult<Vec<Response>>
+    async fn do_query<C>(&self, _client: &mut C, query: &str) -> PgWireResult<Vec<Response>>
     where
         C: ClientInfo
             + pgwire::api::ClientPortalStore
@@ -278,21 +314,30 @@ pub fn substitute_params(sql: &str, params: &[Option<String>]) -> String {
         let re = regex::Regex::new(&placeholder).unwrap();
         let replacement = match value {
             None => "NULL".to_string(),
-            Some(v) if {
-                let lower = v.trim().to_lowercase();
-                lower != "inf" && lower != "-inf" && lower != "nan"
-                && lower != "infinity" && lower != "-infinity"
-                && v.parse::<f64>().is_ok()
-            } => v.clone(),
+            Some(v)
+                if {
+                    let lower = v.trim().to_lowercase();
+                    lower != "inf"
+                        && lower != "-inf"
+                        && lower != "nan"
+                        && lower != "infinity"
+                        && lower != "-infinity"
+                        && v.parse::<f64>().is_ok()
+                } =>
+            {
+                v.clone()
+            }
             Some(v) => format!("'{}'", v.replace('\'', "''")),
         };
         // Use a closure so the replacement string is never interpreted for
         // backreferences — prevents `$` in param values (e.g., "$100") from
         // being mangled by the regex engine.
-        result = re.replace_all(&result, |caps: &regex::Captures| {
-            let suffix = caps.get(1).map_or("", |m| m.as_str());
-            format!("{}{}", replacement, suffix)
-        }).to_string();
+        result = re
+            .replace_all(&result, |caps: &regex::Captures| {
+                let suffix = caps.get(1).map_or("", |m| m.as_str());
+                format!("{}{}", replacement, suffix)
+            })
+            .to_string();
     }
     result
 }
@@ -340,29 +385,41 @@ impl ExtendedQueryHandler for MiracleDbHandler {
         self.execute_sql(&sql).await
     }
 
-    /// Describe a prepared statement: we cannot resolve types without executing,
-    /// so return no-data (psql and JDBC still function correctly without this).
+    /// Describe a prepared statement by planning the SQL to infer output types.
     async fn do_describe_statement<C>(
         &self,
         _client: &mut C,
-        _stmt: &StoredStatement<Self::Statement>,
+        stmt: &StoredStatement<Self::Statement>,
     ) -> PgWireResult<DescribeStatementResponse>
     where
         C: ClientInfo + Unpin + Send + Sync,
     {
-        Ok(<DescribeStatementResponse as DescribeResponse>::no_data())
+        let sql = stmt.statement.as_str().trim().trim_end_matches(';');
+        match self.describe_sql(sql).await {
+            Ok(fields) => Ok(DescribeStatementResponse::new(vec![], fields)),
+            Err(_) => Ok(<DescribeStatementResponse as DescribeResponse>::no_data()),
+        }
     }
 
-    /// Describe a portal: same reasoning — return no-data.
+    /// Describe a portal by planning the SQL to infer output types.
     async fn do_describe_portal<C>(
         &self,
         _client: &mut C,
-        _portal: &Portal<Self::Statement>,
+        portal: &Portal<Self::Statement>,
     ) -> PgWireResult<DescribePortalResponse>
     where
         C: ClientInfo + Unpin + Send + Sync,
     {
-        Ok(<DescribePortalResponse as DescribeResponse>::no_data())
+        let sql = portal
+            .statement
+            .statement
+            .as_str()
+            .trim()
+            .trim_end_matches(';');
+        match self.describe_sql(sql).await {
+            Ok(fields) => Ok(DescribePortalResponse::new(fields)),
+            Err(_) => Ok(<DescribePortalResponse as DescribeResponse>::no_data()),
+        }
     }
 }
 
@@ -412,7 +469,11 @@ pub struct PgServer {
 
 impl PgServer {
     pub fn new(addr: &str, engine: Arc<MiracleEngine>) -> Self {
-        Self { addr: addr.to_string(), engine, tls: None }
+        Self {
+            addr: addr.to_string(),
+            engine,
+            tls: None,
+        }
     }
 
     /// Configure TLS.  Accepts the acceptor produced by [`build_tls_acceptor`].
@@ -430,12 +491,7 @@ impl PgServer {
             let handlers = MiracleHandlers::new(self.engine.clone());
             let tls = self.tls.clone();
             tokio::spawn(async move {
-                let result = pgwire::tokio::process_socket(
-                    socket,
-                    tls,
-                    handlers,
-                )
-                .await;
+                let result = pgwire::tokio::process_socket(socket, tls, handlers).await;
                 if let Err(e) = result {
                     eprintln!("PG connection error: {e}");
                 }
@@ -466,7 +522,10 @@ mod tls_tests {
             Some("/nonexistent/path/server.crt"),
             Some("/nonexistent/path/server.key"),
         );
-        assert!(result.is_none(), "expected None for non-existent cert/key files");
+        assert!(
+            result.is_none(),
+            "expected None for non-existent cert/key files"
+        );
     }
 }
 
@@ -500,8 +559,11 @@ mod handler_tests {
 
     #[test]
     fn test_encode_float64_as_text() {
-        let schema =
-            Arc::new(Schema::new(vec![Field::new("price", DataType::Float64, false)]));
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "price",
+            DataType::Float64,
+            false,
+        )]));
         let arr = Arc::new(Float64Array::from(vec![3.14]));
         let batch = RecordBatch::try_new(schema, vec![arr]).unwrap();
         let text = arrow_col_to_text(batch.column(0), 0);
@@ -552,7 +614,10 @@ mod handler_tests {
         let sql = "SELECT $1, $2";
         let params = vec![Some("hello".to_string())];
         let result = substitute_params(sql, &params);
-        assert!(result.contains("$2"), "unresolved placeholder should remain");
+        assert!(
+            result.contains("$2"),
+            "unresolved placeholder should remain"
+        );
     }
 
     #[test]
@@ -619,12 +684,7 @@ mod tests {
         tokio::spawn(async move {
             if let Ok((socket, _)) = listener.accept().await {
                 let handlers = MiracleHandlers::new(engine);
-                let _ = pgwire::tokio::process_socket(
-                    socket,
-                    None,
-                    handlers,
-                )
-                .await;
+                let _ = pgwire::tokio::process_socket(socket, None, handlers).await;
             }
         });
         addr
@@ -675,7 +735,11 @@ mod tests {
         let mut buf = [0u8; 64];
         let n = stream.read(&mut buf).await.unwrap();
         assert!(n >= 9, "expected at least AuthOK bytes, got {}", n);
-        assert_eq!(buf[0], b'R', "expected AuthOK ('R'), got '{}'", buf[0] as char);
+        assert_eq!(
+            buf[0], b'R',
+            "expected AuthOK ('R'), got '{}'",
+            buf[0] as char
+        );
     }
 
     #[tokio::test]
@@ -701,7 +765,9 @@ mod tests {
         assert!(n > 0, "expected response to SELECT 1");
         assert!(
             rbuf[0] == b'T' || rbuf[0] == b'C' || rbuf[0] == b'D',
-            "unexpected first byte: {} ({})", rbuf[0] as char, rbuf[0]
+            "unexpected first byte: {} ({})",
+            rbuf[0] as char,
+            rbuf[0]
         );
     }
 
@@ -713,7 +779,10 @@ mod tests {
 
         // Drain the full startup response; it must contain a ReadyForQuery 'Z'.
         let all = drain_startup(&mut stream).await;
-        assert!(all.contains(&b'Z'), "ReadyForQuery ('Z') not found in startup response");
+        assert!(
+            all.contains(&b'Z'),
+            "ReadyForQuery ('Z') not found in startup response"
+        );
     }
 
     #[tokio::test]
@@ -728,12 +797,7 @@ mod tests {
         tokio::spawn(async move {
             if let Ok((socket, _)) = listener.accept().await {
                 let handlers = MiracleHandlers::new(engine);
-                let _ = pgwire::tokio::process_socket(
-                    socket,
-                    None,
-                    handlers,
-                )
-                .await;
+                let _ = pgwire::tokio::process_socket(socket, None, handlers).await;
             }
         });
 
@@ -749,6 +813,10 @@ mod tests {
         let mut buf = [0u8; 64];
         let n = stream.read(&mut buf).await.unwrap();
         assert!(n > 0, "expected response from pgwire server");
-        assert_eq!(buf[0], b'R', "expected AuthOK ('R'), got '{}'", buf[0] as char);
+        assert_eq!(
+            buf[0], b'R',
+            "expected AuthOK ('R'), got '{}'",
+            buf[0] as char
+        );
     }
 }

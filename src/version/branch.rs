@@ -1,5 +1,5 @@
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use serde::{Serialize, Deserialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Branch {
@@ -15,21 +15,31 @@ pub struct BranchManager {
 
 impl BranchManager {
     pub fn new() -> Self {
-        let main = Branch { name: "main".to_string(), base_snapshot_id: String::new(), commits: vec![] };
+        let main = Branch {
+            name: "main".to_string(),
+            base_snapshot_id: String::new(),
+            commits: vec![],
+        };
         let mut branches = HashMap::new();
         branches.insert("main".to_string(), main);
-        Self { branches, current: "main".to_string() }
+        Self {
+            branches,
+            current: "main".to_string(),
+        }
     }
 
     pub fn create_branch(&mut self, name: &str, from_snapshot_id: &str) -> Result<(), String> {
         if self.branches.contains_key(name) {
             return Err(format!("Branch '{}' already exists", name));
         }
-        self.branches.insert(name.to_string(), Branch {
-            name: name.to_string(),
-            base_snapshot_id: from_snapshot_id.to_string(),
-            commits: vec![],
-        });
+        self.branches.insert(
+            name.to_string(),
+            Branch {
+                name: name.to_string(),
+                base_snapshot_id: from_snapshot_id.to_string(),
+                commits: vec![],
+            },
+        );
         Ok(())
     }
 
@@ -41,5 +51,7 @@ impl BranchManager {
         Ok(())
     }
 
-    pub fn current_branch(&self) -> &str { &self.current }
+    pub fn current_branch(&self) -> &str {
+        &self.current
+    }
 }

@@ -1,4 +1,6 @@
-use datafusion::arrow::array::{Array, ArrayRef, Float32Array, Float64Array, StringArray, ListArray};
+use datafusion::arrow::array::{
+    Array, ArrayRef, Float32Array, Float64Array, ListArray, StringArray,
+};
 use datafusion::arrow::datatypes::DataType;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::logical_expr::{ScalarUDF, Signature, TypeSignature, Volatility};
@@ -110,7 +112,11 @@ impl ModelRegistry {
 
             // Create temporary file
             let temp_dir = std::env::temp_dir();
-            let temp_path = temp_dir.join(format!("miracledb_model_{}_{}.onnx", name, uuid::Uuid::new_v4()));
+            let temp_path = temp_dir.join(format!(
+                "miracledb_model_{}_{}.onnx",
+                name,
+                uuid::Uuid::new_v4()
+            ));
 
             std::fs::write(&temp_path, bytes)
                 .map_err(|e| DataFusionError::External(Box::new(e)))?;
@@ -195,25 +201,31 @@ pub fn create_predict_udf(registry: Arc<ModelRegistry>) -> ScalarUDF {
             }
 
             // First argument is model name
-            let model_name_arr = args[0]
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .ok_or_else(|| {
-                    DataFusionError::Execution("First argument must be model name (string)".to_string())
-                })?;
+            let model_name_arr =
+                args[0]
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .ok_or_else(|| {
+                        DataFusionError::Execution(
+                            "First argument must be model name (string)".to_string(),
+                        )
+                    })?;
 
             if model_name_arr.len() == 0 {
-                return Err(DataFusionError::Execution("Empty model name array".to_string()));
+                return Err(DataFusionError::Execution(
+                    "Empty model name array".to_string(),
+                ));
             }
 
             let model_name = model_name_arr.value(0);
 
             // Get model from registry
-            let session = registry
-                .get_model(model_name)
-                .ok_or_else(|| {
-                    DataFusionError::Execution(format!("Model '{}' not found. Use load_model() first.", model_name))
-                })?;
+            let session = registry.get_model(model_name).ok_or_else(|| {
+                DataFusionError::Execution(format!(
+                    "Model '{}' not found. Use load_model() first.",
+                    model_name
+                ))
+            })?;
 
             // Extract input features from remaining arguments
             let num_rows = args[1].len();
@@ -232,7 +244,8 @@ pub fn create_predict_udf(registry: Arc<ModelRegistry>) -> ScalarUDF {
 
                 // Collect features for this row
                 for arg in &args[1..] {
-                    let value = if let Some(float_arr) = arg.as_any().downcast_ref::<Float32Array>() {
+                    let value = if let Some(float_arr) = arg.as_any().downcast_ref::<Float32Array>()
+                    {
                         float_arr.value(row_idx)
                     } else if let Some(float_arr) = arg.as_any().downcast_ref::<Float64Array>() {
                         float_arr.value(row_idx) as f32
@@ -288,9 +301,8 @@ pub fn create_predict_udf(registry: Arc<ModelRegistry>) -> ScalarUDF {
             ],
             Volatility::Stable,
         ),
-        &(Arc::new(|_args: &[DataType]| {
-            Ok(Arc::new(DataType::Float32))
-        }) as Arc<dyn Fn(&[DataType]) -> Result<Arc<DataType>> + Send + Sync>),
+        &(Arc::new(|_args: &[DataType]| Ok(Arc::new(DataType::Float32)))
+            as Arc<dyn Fn(&[DataType]) -> Result<Arc<DataType>> + Send + Sync>),
         &predict,
     )
 }
@@ -308,19 +320,24 @@ pub fn create_onnx_predict_udf(registry: Arc<ModelRegistry>) -> ScalarUDF {
             }
 
             // First argument is model name
-            let model_name_arr = args[0]
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .ok_or_else(|| {
-                    DataFusionError::Execution("First argument must be model name (string)".to_string())
-                })?;
+            let model_name_arr =
+                args[0]
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .ok_or_else(|| {
+                        DataFusionError::Execution(
+                            "First argument must be model name (string)".to_string(),
+                        )
+                    })?;
 
             // Second argument is features array
             let features_list = args[1]
                 .as_any()
                 .downcast_ref::<ListArray>()
                 .ok_or_else(|| {
-                    DataFusionError::Execution("Second argument must be an array of floats".to_string())
+                    DataFusionError::Execution(
+                        "Second argument must be an array of floats".to_string(),
+                    )
                 })?;
 
             let num_rows = model_name_arr.len();
@@ -342,24 +359,26 @@ pub fn create_onnx_predict_udf(registry: Arc<ModelRegistry>) -> ScalarUDF {
                 }
 
                 // Get model from registry
-                let session = registry
-                    .get_model(model_name)
-                    .ok_or_else(|| {
-                        DataFusionError::Execution(format!(
-                            "Model '{}' not found. Use CREATE MODEL first.",
-                            model_name
-                        ))
-                    })?;
+                let session = registry.get_model(model_name).ok_or_else(|| {
+                    DataFusionError::Execution(format!(
+                        "Model '{}' not found. Use CREATE MODEL first.",
+                        model_name
+                    ))
+                })?;
 
                 // Extract features from list array
                 let features_array = features_list.value(row_idx);
 
-                let input_features: Vec<f32> = if let Some(float32_arr) = features_array.as_any().downcast_ref::<Float32Array>() {
+                let input_features: Vec<f32> = if let Some(float32_arr) =
+                    features_array.as_any().downcast_ref::<Float32Array>()
+                {
                     // Extract f32 values
                     (0..float32_arr.len())
                         .map(|i| float32_arr.value(i))
                         .collect()
-                } else if let Some(float64_arr) = features_array.as_any().downcast_ref::<Float64Array>() {
+                } else if let Some(float64_arr) =
+                    features_array.as_any().downcast_ref::<Float64Array>()
+                {
                     // Extract f64 values and convert to f32
                     (0..float64_arr.len())
                         .map(|i| float64_arr.value(i) as f32)
@@ -422,19 +441,15 @@ pub fn create_onnx_predict_udf(registry: Arc<ModelRegistry>) -> ScalarUDF {
             ],
             Volatility::Stable,
         ),
-        &(Arc::new(|_args: &[DataType]| {
-            Ok(Arc::new(DataType::Float32))
-        }) as Arc<dyn Fn(&[DataType]) -> Result<Arc<DataType>> + Send + Sync>),
+        &(Arc::new(|_args: &[DataType]| Ok(Arc::new(DataType::Float32)))
+            as Arc<dyn Fn(&[DataType]) -> Result<Arc<DataType>> + Send + Sync>),
         &onnx_predict,
     )
 }
 
 /// Batch prediction for better throughput
 #[cfg(feature = "ml")]
-pub fn predict_batch(
-    session: &mut Session,
-    inputs: Vec<Vec<f32>>,
-) -> Result<Vec<f32>> {
+pub fn predict_batch(session: &mut Session, inputs: Vec<Vec<f32>>) -> Result<Vec<f32>> {
     let batch_size = inputs.len();
     if batch_size == 0 {
         return Ok(vec![]);

@@ -21,15 +21,18 @@ pub struct ApiKeyManager {
 impl ApiKeyManager {
     pub fn new() -> Self {
         let mut keys = HashMap::new();
-        
+
         // Add a default test key for development
         // In production, keys would be loaded from DB/Vault
-        keys.insert("test-key".to_string(), ApiKey {
-            key: "test-key".to_string(),
-            user_id: "api_user".to_string(),
-            roles: vec!["admin".to_string()],
-            Active: true,
-        });
+        keys.insert(
+            "test-key".to_string(),
+            ApiKey {
+                key: "test-key".to_string(),
+                user_id: "api_user".to_string(),
+                roles: vec!["admin".to_string()],
+                Active: true,
+            },
+        );
 
         Self {
             keys: RwLock::new(keys),
@@ -54,11 +57,11 @@ impl ApiKeyManager {
             roles,
             Active: true,
         };
-        
+
         self.keys.write().await.insert(key.clone(), api_key);
         key
     }
-    
+
     pub async fn revoke_key(&self, key: &str) -> bool {
         let mut keys = self.keys.write().await;
         if let Some(api_key) = keys.get_mut(key) {

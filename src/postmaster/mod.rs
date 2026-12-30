@@ -1,10 +1,10 @@
 //! Postmaster Module - Main Server Process
 
+use crate::config::ConfigManager;
+use crate::tcop::TrafficCop;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::signal;
-use crate::tcop::TrafficCop;
-use crate::config::ConfigManager;
 
 /// Postmaster state
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,7 +35,7 @@ impl Postmaster {
     /// Run the postmaster loop
     pub async fn run(&mut self) -> Result<(), String> {
         self.state = PmState::Startup;
-        
+
         // 1. Load config
         // self.config.load().await?;
 
@@ -45,12 +45,20 @@ impl Postmaster {
         self.state = PmState::Run;
 
         // 3. Listen for connections
-        let addr = format!("{}:{}", 
-            self.config.get_value("server.host").await.unwrap_or("127.0.0.1".to_string()),
-            self.config.get_value("server.port").await.unwrap_or("5432".to_string())
+        let addr = format!(
+            "{}:{}",
+            self.config
+                .get_value("server.host")
+                .await
+                .unwrap_or("127.0.0.1".to_string()),
+            self.config
+                .get_value("server.port")
+                .await
+                .unwrap_or("5432".to_string())
         );
 
-        let listener = TcpListener::bind(&addr).await
+        let listener = TcpListener::bind(&addr)
+            .await
             .map_err(|e| format!("Failed to bind to {}: {}", addr, e))?;
 
         println!("Postmaster listening on {}", addr);

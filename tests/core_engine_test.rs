@@ -1,5 +1,5 @@
 use miracledb::engine::{MiracleEngine, EngineConfig};
-use arrow::array::{Float32Array, Int64Array, RecordBatch};
+use arrow::array::{FixedSizeListArray, Float32Array, Int64Array, RecordBatch, RecordBatchIterator};
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
 use lance::dataset::{Dataset, WriteParams};
@@ -38,13 +38,15 @@ async fn test_core_engine_full_flow() {
         0.0, 0.0, 1.0, 0.0,
     ]);
     
+    let field = Arc::new(Field::new("item", DataType::Float32, true));
     let batch = RecordBatch::try_new(schema.clone(), vec![
         Arc::new(ids),
-        Arc::new(arrow::array::FixedSizeListArray::try_new_from_values(Arc::new(vectors), 4).unwrap()),
+        Arc::new(FixedSizeListArray::new(field, 4, Arc::new(vectors), None)),
     ]).unwrap();
     
-    let mut write_params = WriteParams::default();
-    Dataset::write(&mut vec![batch], lance_path.to_str().unwrap(), Some(write_params)).await.expect("Failed to write lance dataset");
+    let write_params = WriteParams::default();
+    let reader = RecordBatchIterator::new(vec![Ok(batch)], schema.clone());
+    Dataset::write(reader, lance_path.to_str().unwrap(), Some(write_params)).await.expect("Failed to write lance dataset");
     
     // 3. Register Table
     engine.register_lance("vectors", lance_path.to_str().unwrap()).await.expect("Failed to register table");

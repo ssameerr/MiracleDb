@@ -1,8 +1,8 @@
 //! Relcache Module - Relation Cache
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Relation kind
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -142,7 +142,8 @@ impl RelationCache {
     /// Get all relations in namespace
     pub async fn get_namespace(&self, namespace: u64) -> Vec<CachedRelation> {
         let cache = self.cache.read().await;
-        cache.values()
+        cache
+            .values()
             .filter(|r| r.namespace == namespace)
             .cloned()
             .collect()
@@ -151,7 +152,8 @@ impl RelationCache {
     /// Get relation indexes
     pub async fn get_indexes(&self, oid: u64) -> Vec<u64> {
         let cache = self.cache.read().await;
-        cache.get(&oid)
+        cache
+            .get(&oid)
             .map(|r| r.indexes.clone())
             .unwrap_or_default()
     }

@@ -8,12 +8,18 @@
 //! - User management
 //! - Performance monitoring
 
-use axum::{Router, routing::{get, post, put, delete}, extract::{Json, Extension, Path}, http::StatusCode, response::{Html, IntoResponse}};
+use crate::security::{SecurityManager, User};
+use axum::{
+    extract::{Extension, Json, Path},
+    http::StatusCode,
+    response::{Html, IntoResponse},
+    routing::{delete, get, post, put},
+    Router,
+};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use std::collections::HashMap;
-use crate::security::{SecurityManager, User};
 
 // =============================================================================
 // Dashboard Configuration
@@ -165,37 +171,32 @@ pub fn routes(state: Arc<DashboardState>) -> Router {
         // Dashboard UI (embedded HTML)
         .route("/", get(serve_dashboard))
         .route("/dashboard", get(serve_dashboard))
-        
         // Auth
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
-        
         // Overview
         .route("/api/overview", get(get_overview))
-        
         // Tables
         .route("/api/tables", get(list_tables))
         .route("/api/tables/:name", get(get_table).delete(drop_table))
         .route("/api/tables/:name/data", get(get_table_data))
-        
         // Query
         .route("/api/query", post(execute_query))
-        
         // Configuration
         .route("/api/config", get(get_config).put(update_config))
-        .route("/api/config/ssl", get(get_ssl_config).put(update_ssl_config))
+        .route(
+            "/api/config/ssl",
+            get(get_ssl_config).put(update_ssl_config),
+        )
         .route("/api/config/ssl/enable", post(enable_ssl))
         .route("/api/config/ssl/disable", post(disable_ssl))
         .route("/api/config/ssl/upload-cert", post(upload_certificate))
-        
         // Monitoring
         .route("/api/metrics", get(get_metrics))
         .route("/api/connections", get(get_connections))
         .route("/api/slow-queries", get(get_slow_queries))
-        
         // User Management
         .route("/api/users", post(create_user))
-
         .layer(Extension(state))
 }
 
@@ -589,11 +590,11 @@ async fn login(
     Json(req): Json<LoginRequest>,
 ) -> impl IntoResponse {
     let config = state.config.read().await;
-    
+
     // Simple auth check (in production: use proper password hashing like argon2)
     // For now, checks against configured password hash (or plain text if we haven't implemented hashing yet)
     // Default is empty string, which means disabled/unconfigured.
-    
+
     let mut is_valid = if config.admin_password_hash.is_empty() {
         // If no password configured, use default "admin"
         req.username == config.admin_username && req.password == "admin"
@@ -603,7 +604,10 @@ async fn login(
 
     // If local dashboard auth fails, try Active Directory
     if !is_valid {
-        is_valid = security_mgr.ad.authenticate(&req.username, &req.password).await;
+        is_valid = security_mgr
+            .ad
+            .authenticate(&req.username, &req.password)
+            .await;
     }
 
     if is_valid {
@@ -612,11 +616,12 @@ async fn login(
             id: token.clone(),
             username: req.username,
             created_at: chrono::Utc::now().timestamp(),
-            expires_at: chrono::Utc::now().timestamp() + (config.session_timeout_minutes as i64 * 60),
+            expires_at: chrono::Utc::now().timestamp()
+                + (config.session_timeout_minutes as i64 * 60),
         };
-        
+
         state.sessions.write().await.push(session);
-        
+
         Json(LoginResponse {
             success: true,
             token: Some(token),
@@ -635,11 +640,9 @@ async fn logout() -> impl IntoResponse {
     StatusCode::OK
 }
 
-async fn get_overview(
-    Extension(state): Extension<Arc<DashboardState>>,
-) -> impl IntoResponse {
+async fn get_overview(Extension(state): Extension<Arc<DashboardState>>) -> impl IntoResponse {
     let ssl_config = state.ssl_config.read().await;
-    
+
     Json(DashboardOverview {
         version: "0.1.0".to_string(),
         uptime_seconds: 3600, // Would be actual uptime
@@ -654,18 +657,24 @@ async fn get_overview(
 }
 
 async fn list_tables() -> impl IntoResponse {
-    Json(vec![
-        TableInfo {
-            name: "benchmark".to_string(),
-            row_count: 1_000_000,
-            size_bytes: 50_000_000,
-            columns: vec![
-                ColumnInfo { name: "id".to_string(), data_type: "BIGINT".to_string(), nullable: false },
-                ColumnInfo { name: "name".to_string(), data_type: "TEXT".to_string(), nullable: true },
-            ],
-            created_at: "2026-01-18".to_string(),
-        },
-    ])
+    Json(vec![TableInfo {
+        name: "benchmark".to_string(),
+        row_count: 1_000_000,
+        size_bytes: 50_000_000,
+        columns: vec![
+            ColumnInfo {
+                name: "id".to_string(),
+                data_type: "BIGINT".to_string(),
+                nullable: false,
+            },
+            ColumnInfo {
+                name: "name".to_string(),
+                data_type: "TEXT".to_string(),
+                nullable: true,
+            },
+        ],
+        created_at: "2026-01-18".to_string(),
+    }])
 }
 
 async fn get_table(Path(name): Path<String>) -> impl IntoResponse {
@@ -690,15 +699,15 @@ async fn execute_query(Json(req): Json<QueryRequest>) -> impl IntoResponse {
     // Would execute actual query
     Json(QueryResult {
         columns: vec!["result".to_string()],
-        rows: vec![vec![serde_json::Value::String("Query executed".to_string())]],
+        rows: vec![vec![serde_json::Value::String(
+            "Query executed".to_string(),
+        )]],
         execution_time_ms: 5,
         rows_affected: Some(0),
     })
 }
 
-async fn get_config(
-    Extension(state): Extension<Arc<DashboardState>>,
-) -> impl IntoResponse {
+async fn get_config(Extension(state): Extension<Arc<DashboardState>>) -> impl IntoResponse {
     let config = state.config.read().await;
     Json(config.clone())
 }
@@ -711,9 +720,7 @@ async fn update_config(
     StatusCode::OK
 }
 
-async fn get_ssl_config(
-    Extension(state): Extension<Arc<DashboardState>>,
-) -> impl IntoResponse {
+async fn get_ssl_config(Extension(state): Extension<Arc<DashboardState>>) -> impl IntoResponse {
     let config = state.ssl_config.read().await;
     Json(config.clone())
 }
@@ -726,16 +733,12 @@ async fn update_ssl_config(
     StatusCode::OK
 }
 
-async fn enable_ssl(
-    Extension(state): Extension<Arc<DashboardState>>,
-) -> impl IntoResponse {
+async fn enable_ssl(Extension(state): Extension<Arc<DashboardState>>) -> impl IntoResponse {
     state.ssl_config.write().await.enabled = true;
     Json(serde_json::json!({ "message": "SSL enabled" }))
 }
 
-async fn disable_ssl(
-    Extension(state): Extension<Arc<DashboardState>>,
-) -> impl IntoResponse {
+async fn disable_ssl(Extension(state): Extension<Arc<DashboardState>>) -> impl IntoResponse {
     state.ssl_config.write().await.enabled = false;
     Json(serde_json::json!({ "message": "SSL disabled" }))
 }
@@ -814,9 +817,13 @@ async fn create_user(
         created_at: chrono::Utc::now(),
         last_login: None,
     };
-    
+
     match security_mgr.rbac.create_user(user).await {
         Ok(_) => (StatusCode::CREATED, "User created").into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, format!("User creation failed: {}", e)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            format!("User creation failed: {}", e),
+        )
+            .into_response(),
     }
 }

@@ -1,8 +1,8 @@
 //! Stats Module - Table and database statistics
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Column statistics
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -94,10 +94,14 @@ impl StatsManager {
                     }
 
                     // Update min/max
-                    if col.min_value.is_none() || Self::compare_values(value, col.min_value.as_ref().unwrap()) < 0 {
+                    if col.min_value.is_none()
+                        || Self::compare_values(value, col.min_value.as_ref().unwrap()) < 0
+                    {
                         col.min_value = Some(value.clone());
                     }
-                    if col.max_value.is_none() || Self::compare_values(value, col.max_value.as_ref().unwrap()) > 0 {
+                    if col.max_value.is_none()
+                        || Self::compare_values(value, col.max_value.as_ref().unwrap()) > 0
+                    {
                         col.max_value = Some(value.clone());
                     }
                 }
@@ -125,8 +129,11 @@ impl StatsManager {
             serde_json::Value::Null => "null".to_string(),
             serde_json::Value::Bool(_) => "boolean".to_string(),
             serde_json::Value::Number(n) => {
-                if n.is_i64() { "integer".to_string() }
-                else { "float".to_string() }
+                if n.is_i64() {
+                    "integer".to_string()
+                } else {
+                    "float".to_string()
+                }
             }
             serde_json::Value::String(_) => "string".to_string(),
             serde_json::Value::Array(_) => "array".to_string(),
@@ -141,9 +148,7 @@ impl StatsManager {
                 let b = b.as_f64().unwrap_or(0.0);
                 a.partial_cmp(&b).map(|o| o as i32).unwrap_or(0)
             }
-            (serde_json::Value::String(a), serde_json::Value::String(b)) => {
-                a.cmp(b) as i32
-            }
+            (serde_json::Value::String(a), serde_json::Value::String(b)) => a.cmp(b) as i32,
             _ => 0,
         }
     }
@@ -173,7 +178,13 @@ impl StatsManager {
     }
 
     /// Estimate selectivity for a predicate
-    pub async fn estimate_selectivity(&self, table: &str, column: &str, operator: &str, value: &serde_json::Value) -> f64 {
+    pub async fn estimate_selectivity(
+        &self,
+        table: &str,
+        column: &str,
+        operator: &str,
+        value: &serde_json::Value,
+    ) -> f64 {
         let stats = self.table_stats.read().await;
         let table_stats = match stats.get(table) {
             Some(s) => s,
@@ -209,7 +220,13 @@ impl StatsManager {
     }
 
     /// Build histogram for a column
-    pub async fn build_histogram(&self, table: &str, column: &str, num_buckets: usize, values: &[serde_json::Value]) -> Histogram {
+    pub async fn build_histogram(
+        &self,
+        table: &str,
+        column: &str,
+        num_buckets: usize,
+        values: &[serde_json::Value],
+    ) -> Histogram {
         let mut sorted = values.to_vec();
         sorted.sort_by(|a, b| Self::compare_values(a, b).cmp(&0));
 
@@ -217,7 +234,9 @@ impl StatsManager {
         let mut buckets = Vec::new();
 
         for chunk in sorted.chunks(bucket_size) {
-            if chunk.is_empty() { continue; }
+            if chunk.is_empty() {
+                continue;
+            }
             let bucket = HistogramBucket {
                 lower_bound: chunk.first().unwrap().clone(),
                 upper_bound: chunk.last().unwrap().clone(),
@@ -229,7 +248,10 @@ impl StatsManager {
 
         Histogram {
             buckets,
-            num_distinct: sorted.iter().collect::<std::collections::HashSet<_>>().len() as u64,
+            num_distinct: sorted
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len() as u64,
         }
     }
 }

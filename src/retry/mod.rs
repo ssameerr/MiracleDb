@@ -1,8 +1,8 @@
 //! Retry Module - Retry and backoff utilities
 
-use std::time::Duration;
+use serde::{Deserialize, Serialize};
 use std::future::Future;
-use serde::{Serialize, Deserialize};
+use std::time::Duration;
 
 /// Retry policy
 #[derive(Clone, Debug)]
@@ -265,22 +265,34 @@ impl CircuitBreaker {
     pub fn record_success(&self) {
         match self.state() {
             CircuitState::HalfOpen => {
-                let count = self.success_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                let count = self
+                    .success_count
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                    + 1;
                 if count >= self.success_threshold {
                     self.state.store(0, std::sync::atomic::Ordering::SeqCst); // Closed
-                    self.failure_count.store(0, std::sync::atomic::Ordering::SeqCst);
-                    self.success_count.store(0, std::sync::atomic::Ordering::SeqCst);
+                    self.failure_count
+                        .store(0, std::sync::atomic::Ordering::SeqCst);
+                    self.success_count
+                        .store(0, std::sync::atomic::Ordering::SeqCst);
                 }
             }
             _ => {
-                self.failure_count.store(0, std::sync::atomic::Ordering::SeqCst);
+                self.failure_count
+                    .store(0, std::sync::atomic::Ordering::SeqCst);
             }
         }
     }
 
     pub fn record_failure(&self) {
-        let count = self.failure_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        self.last_failure.store(chrono::Utc::now().timestamp(), std::sync::atomic::Ordering::SeqCst);
+        let count = self
+            .failure_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        self.last_failure.store(
+            chrono::Utc::now().timestamp(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
 
         if count >= self.failure_threshold {
             self.state.store(1, std::sync::atomic::Ordering::SeqCst); // Open

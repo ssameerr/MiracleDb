@@ -1,9 +1,9 @@
 //! Data Governance Module - PII detection, retention policies, GDPR compliance
 
+use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
-use regex::Regex;
 
 /// Data classification levels
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -91,11 +91,32 @@ pub struct PIIDetector {
 impl PIIDetector {
     pub fn new() -> Self {
         let patterns = vec![
-            ("email".to_string(), Regex::new(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}").unwrap(), DataClassification::PII),
-            ("ssn".to_string(), Regex::new(r"\d{3}-\d{2}-\d{4}").unwrap(), DataClassification::PII),
-            ("phone".to_string(), Regex::new(r"\+?1?[-.\s]?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}|\d{3}[-.\s]?\d{4}").unwrap(), DataClassification::PII),
-            ("credit_card".to_string(), Regex::new(r"\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}").unwrap(), DataClassification::PCI),
-            ("ip_address".to_string(), Regex::new(r"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}").unwrap(), DataClassification::PII),
+            (
+                "email".to_string(),
+                Regex::new(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}").unwrap(),
+                DataClassification::PII,
+            ),
+            (
+                "ssn".to_string(),
+                Regex::new(r"\d{3}-\d{2}-\d{4}").unwrap(),
+                DataClassification::PII,
+            ),
+            (
+                "phone".to_string(),
+                Regex::new(r"\+?1?[-.\s]?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}|\d{3}[-.\s]?\d{4}")
+                    .unwrap(),
+                DataClassification::PII,
+            ),
+            (
+                "credit_card".to_string(),
+                Regex::new(r"\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}").unwrap(),
+                DataClassification::PCI,
+            ),
+            (
+                "ip_address".to_string(),
+                Regex::new(r"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}").unwrap(),
+                DataClassification::PII,
+            ),
         ];
         Self { patterns }
     }
@@ -114,8 +135,9 @@ impl PIIDetector {
     /// Scan column data and classify
     pub fn scan_column(&self, values: &[String]) -> Option<DataClassification> {
         let mut classifications = HashMap::new();
-        
-        for value in values.iter().take(100) { // Sample first 100 values
+
+        for value in values.iter().take(100) {
+            // Sample first 100 values
             for (name, class) in self.detect(value) {
                 *classifications.entry(class).or_insert(0) += 1;
             }
@@ -161,10 +183,17 @@ impl GovernanceManager {
     }
 
     /// Classify a column
-    pub async fn classify_column(&self, table: &str, column: &str, data_sample: &[String]) -> ColumnClassification {
-        let classification = self.pii_detector.scan_column(data_sample)
+    pub async fn classify_column(
+        &self,
+        table: &str,
+        column: &str,
+        data_sample: &[String],
+    ) -> ColumnClassification {
+        let classification = self
+            .pii_detector
+            .scan_column(data_sample)
             .unwrap_or(DataClassification::Internal);
-        
+
         let col_class = ColumnClassification {
             table: table.to_string(),
             column: column.to_string(),
@@ -200,7 +229,8 @@ impl GovernanceManager {
     /// Record user consent
     pub async fn record_consent(&self, user_id: &str, consent: ConsentRecord) {
         let mut records = self.consent_records.write().await;
-        records.entry(user_id.to_string())
+        records
+            .entry(user_id.to_string())
             .or_insert_with(Vec::new)
             .push(consent);
     }
@@ -237,8 +267,12 @@ impl GovernanceManager {
     /// Handle right to erasure (GDPR Article 17)
     pub async fn execute_erasure(&self, user_id: &str) -> Result<Vec<String>, String> {
         // In production: would iterate through all tables and delete user data
-        let affected_tables = vec!["users".to_string(), "orders".to_string(), "sessions".to_string()];
-        
+        let affected_tables = vec![
+            "users".to_string(),
+            "orders".to_string(),
+            "sessions".to_string(),
+        ];
+
         // Mark DSR as completed
         let mut requests = self.dsr_requests.write().await;
         for request in requests.iter_mut() {
@@ -274,9 +308,13 @@ impl GovernanceManager {
     }
 
     /// Get columns by classification
-    pub async fn get_columns_by_classification(&self, class: DataClassification) -> Vec<ColumnClassification> {
+    pub async fn get_columns_by_classification(
+        &self,
+        class: DataClassification,
+    ) -> Vec<ColumnClassification> {
         let classifications = self.classifications.read().await;
-        classifications.values()
+        classifications
+            .values()
             .filter(|c| c.classification == class)
             .cloned()
             .collect()

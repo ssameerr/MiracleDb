@@ -1,7 +1,7 @@
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use tokio::sync::broadcast;
-use serde::{Serialize, Deserialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PubSubMessage {
@@ -17,17 +17,25 @@ pub struct PubSubBroker {
 
 impl PubSubBroker {
     pub fn new() -> Self {
-        Self { channels: Arc::new(RwLock::new(HashMap::new())) }
+        Self {
+            channels: Arc::new(RwLock::new(HashMap::new())),
+        }
     }
 
     pub fn subscribe(&self, channel: &str) -> broadcast::Receiver<PubSubMessage> {
         let mut channels = self.channels.write().unwrap();
-        channels.entry(channel.to_string())
+        channels
+            .entry(channel.to_string())
             .or_insert_with(|| broadcast::channel(1024).0)
             .subscribe()
     }
 
-    pub fn publish(&self, channel: &str, payload: serde_json::Value, sender: Option<String>) -> Result<usize, String> {
+    pub fn publish(
+        &self,
+        channel: &str,
+        payload: serde_json::Value,
+        sender: Option<String>,
+    ) -> Result<usize, String> {
         let channels = self.channels.read().unwrap();
         if let Some(tx) = channels.get(channel) {
             let msg = PubSubMessage {

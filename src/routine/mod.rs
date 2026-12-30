@@ -1,8 +1,8 @@
 //! Routine Module - Stored procedures and functions
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Routine type
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -141,7 +141,9 @@ impl Routine {
 
     /// Get signature for overload resolution
     pub fn signature(&self) -> String {
-        let params: Vec<String> = self.parameters.iter()
+        let params: Vec<String> = self
+            .parameters
+            .iter()
             .filter(|p| p.mode == ParamMode::In || p.mode == ParamMode::InOut)
             .map(|p| p.data_type.clone())
             .collect();
@@ -165,7 +167,7 @@ impl RoutineManager {
     pub async fn create(&self, routine: Routine, replace: bool) -> Result<(), String> {
         let mut routines = self.routines.write().await;
         let key = routine.full_name();
-        
+
         let overloads = routines.entry(key).or_insert_with(Vec::new);
         let signature = routine.signature();
 
@@ -188,17 +190,25 @@ impl RoutineManager {
     }
 
     /// Drop routine
-    pub async fn drop(&self, schema: &str, name: &str, param_types: Option<Vec<String>>) -> Result<(), String> {
+    pub async fn drop(
+        &self,
+        schema: &str,
+        name: &str,
+        param_types: Option<Vec<String>>,
+    ) -> Result<(), String> {
         let mut routines = self.routines.write().await;
         let key = format!("{}.{}", schema, name);
 
-        let overloads = routines.get_mut(&key)
+        let overloads = routines
+            .get_mut(&key)
             .ok_or_else(|| format!("Routine {} not found", key))?;
 
         match param_types {
             Some(types) => {
                 let signature = format!("{}({})", key, types.join(", "));
-                let pos = overloads.iter().position(|r| r.signature() == signature)
+                let pos = overloads
+                    .iter()
+                    .position(|r| r.signature() == signature)
                     .ok_or_else(|| format!("Routine {} not found", signature))?;
                 overloads.remove(pos);
             }
@@ -222,10 +232,13 @@ impl RoutineManager {
         let routines = self.routines.read().await;
         let key = format!("{}.{}", schema, name);
 
-        routines.get(&key)?
+        routines
+            .get(&key)?
             .iter()
             .find(|r| {
-                let param_types: Vec<&str> = r.parameters.iter()
+                let param_types: Vec<&str> = r
+                    .parameters
+                    .iter()
                     .filter(|p| p.mode == ParamMode::In || p.mode == ParamMode::InOut)
                     .map(|p| p.data_type.as_str())
                     .collect();
@@ -235,13 +248,18 @@ impl RoutineManager {
     }
 
     /// List all routines
-    pub async fn list(&self, schema: Option<&str>, routine_type: Option<RoutineType>) -> Vec<Routine> {
+    pub async fn list(
+        &self,
+        schema: Option<&str>,
+        routine_type: Option<RoutineType>,
+    ) -> Vec<Routine> {
         let routines = self.routines.read().await;
-        routines.values()
+        routines
+            .values()
             .flat_map(|v| v.iter())
             .filter(|r| {
-                schema.map(|s| r.schema == s).unwrap_or(true) &&
-                routine_type.map(|t| r.routine_type == t).unwrap_or(true)
+                schema.map(|s| r.schema == s).unwrap_or(true)
+                    && routine_type.map(|t| r.routine_type == t).unwrap_or(true)
             })
             .cloned()
             .collect()

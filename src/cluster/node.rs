@@ -1,10 +1,14 @@
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct NodeId(pub String);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum NodeStatus { Active, Draining, Dead }
+pub enum NodeStatus {
+    Active,
+    Draining,
+    Dead,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClusterNode {
@@ -27,7 +31,11 @@ impl ClusterNode {
     }
 
     pub fn is_alive(&self, timeout_secs: u64) -> bool {
-        matches!(self.status, NodeStatus::Active) &&
-        self.last_heartbeat.elapsed().map(|d| d.as_secs() < timeout_secs).unwrap_or(false)
+        matches!(self.status, NodeStatus::Active)
+            && self
+                .last_heartbeat
+                .elapsed()
+                .map(|d| d.as_secs() < timeout_secs)
+                .unwrap_or(false)
     }
 }

@@ -3,11 +3,11 @@
 pub mod metrics;
 pub mod tracing;
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Metric types
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -136,7 +136,8 @@ impl Histogram {
     }
 
     pub fn observe(&self, value: f64) {
-        self.sum.fetch_add((value * 1000.0) as u64, Ordering::Relaxed);
+        self.sum
+            .fetch_add((value * 1000.0) as u64, Ordering::Relaxed);
         self.count.fetch_add(1, Ordering::Relaxed);
 
         for (i, bound) in self.bucket_bounds.iter().enumerate() {
@@ -166,22 +167,27 @@ impl MetricsRegistry {
 
     pub async fn counter(&self, name: &str) -> Arc<Counter> {
         let mut counters = self.counters.write().await;
-        counters.entry(name.to_string())
+        counters
+            .entry(name.to_string())
             .or_insert_with(|| Arc::new(Counter::new(name)))
             .clone()
     }
 
     pub async fn gauge(&self, name: &str) -> Arc<Gauge> {
         let mut gauges = self.gauges.write().await;
-        gauges.entry(name.to_string())
+        gauges
+            .entry(name.to_string())
             .or_insert_with(|| Arc::new(Gauge::new(name)))
             .clone()
     }
 
     pub async fn histogram(&self, name: &str) -> Arc<Histogram> {
-        let bounds = vec![0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0];
+        let bounds = vec![
+            0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+        ];
         let mut histograms = self.histograms.write().await;
-        histograms.entry(name.to_string())
+        histograms
+            .entry(name.to_string())
             .or_insert_with(|| Arc::new(Histogram::new(name, bounds)))
             .clone()
     }
@@ -222,7 +228,12 @@ impl Tracer {
         }
     }
 
-    pub async fn start_span(&self, trace_id: &str, operation: &str, parent: Option<&str>) -> String {
+    pub async fn start_span(
+        &self,
+        trace_id: &str,
+        operation: &str,
+        parent: Option<&str>,
+    ) -> String {
         let span_id = uuid::Uuid::new_v4().to_string();
         let span = Span {
             trace_id: trace_id.to_string(),
@@ -248,7 +259,12 @@ impl Tracer {
         }
     }
 
-    pub async fn record_slow_query(&self, query: &str, execution_time_ms: u64, user_id: Option<&str>) {
+    pub async fn record_slow_query(
+        &self,
+        query: &str,
+        execution_time_ms: u64,
+        user_id: Option<&str>,
+    ) {
         if execution_time_ms >= self.slow_query_threshold_ms {
             let mut slow_queries = self.slow_queries.write().await;
             slow_queries.push(SlowQuery {

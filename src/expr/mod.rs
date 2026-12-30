@@ -1,7 +1,7 @@
 //! Expression Module - Expression parsing and evaluation
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use serde::{Serialize, Deserialize};
 
 /// Expression AST
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -12,18 +12,18 @@ pub enum Expr {
     Int(i64),
     Float(f64),
     String(String),
-    
+
     // References
     Column(String),
     Qualified(String, String), // table.column
-    
+
     // Binary operations
     Add(Box<Expr>, Box<Expr>),
     Sub(Box<Expr>, Box<Expr>),
     Mul(Box<Expr>, Box<Expr>),
     Div(Box<Expr>, Box<Expr>),
     Mod(Box<Expr>, Box<Expr>),
-    
+
     // Comparisons
     Eq(Box<Expr>, Box<Expr>),
     Ne(Box<Expr>, Box<Expr>),
@@ -31,21 +31,24 @@ pub enum Expr {
     Le(Box<Expr>, Box<Expr>),
     Gt(Box<Expr>, Box<Expr>),
     Ge(Box<Expr>, Box<Expr>),
-    
+
     // Logical
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
     Not(Box<Expr>),
-    
+
     // Patterns
     Like(Box<Expr>, String),
     In(Box<Expr>, Vec<Expr>),
     Between(Box<Expr>, Box<Expr>, Box<Expr>),
     IsNull(Box<Expr>),
-    
+
     // Functions
     Function(String, Vec<Expr>),
-    Case { when_then: Vec<(Expr, Expr)>, else_expr: Option<Box<Expr>> },
+    Case {
+        when_then: Vec<(Expr, Expr)>,
+        else_expr: Option<Box<Expr>>,
+    },
     Cast(Box<Expr>, String),
 }
 
@@ -117,19 +120,11 @@ impl Evaluator {
             Expr::Int(i) => Value::Int(*i),
             Expr::Float(f) => Value::Float(*f),
             Expr::String(s) => Value::String(s.clone()),
-            
-            Expr::Column(name) => {
-                row.get(name)
-                    .map(Value::from_json)
-                    .unwrap_or(Value::Null)
-            }
-            
-            Expr::Qualified(_, col) => {
-                row.get(col)
-                    .map(Value::from_json)
-                    .unwrap_or(Value::Null)
-            }
-            
+
+            Expr::Column(name) => row.get(name).map(Value::from_json).unwrap_or(Value::Null),
+
+            Expr::Qualified(_, col) => row.get(col).map(Value::from_json).unwrap_or(Value::Null),
+
             Expr::Add(left, right) => Self::binary_op(row, left, right, |a, b| match (a, b) {
                 (Value::Int(a), Value::Int(b)) => Value::Int(a + b),
                 (Value::Float(a), Value::Float(b)) => Value::Float(a + b),
@@ -138,76 +133,82 @@ impl Evaluator {
                 (Value::String(a), Value::String(b)) => Value::String(format!("{}{}", a, b)),
                 _ => Value::Null,
             }),
-            
+
             Expr::Sub(left, right) => Self::binary_op(row, left, right, |a, b| match (a, b) {
                 (Value::Int(a), Value::Int(b)) => Value::Int(a - b),
                 (Value::Float(a), Value::Float(b)) => Value::Float(a - b),
                 _ => Value::Null,
             }),
-            
+
             Expr::Mul(left, right) => Self::binary_op(row, left, right, |a, b| match (a, b) {
                 (Value::Int(a), Value::Int(b)) => Value::Int(a * b),
                 (Value::Float(a), Value::Float(b)) => Value::Float(a * b),
                 _ => Value::Null,
             }),
-            
+
             Expr::Div(left, right) => Self::binary_op(row, left, right, |a, b| match (a, b) {
                 (Value::Int(a), Value::Int(b)) if b != 0 => Value::Int(a / b),
                 (Value::Float(a), Value::Float(b)) if b != 0.0 => Value::Float(a / b),
                 _ => Value::Null,
             }),
-            
+
             Expr::Eq(left, right) => {
                 let l = Self::eval(left, row);
                 let r = Self::eval(right, row);
                 Value::Bool(Self::values_equal(&l, &r))
             }
-            
+
             Expr::Ne(left, right) => {
                 let l = Self::eval(left, row);
                 let r = Self::eval(right, row);
                 Value::Bool(!Self::values_equal(&l, &r))
             }
-            
-            Expr::Lt(left, right) => Self::compare_op(row, left, right, |ord| ord == std::cmp::Ordering::Less),
-            Expr::Le(left, right) => Self::compare_op(row, left, right, |ord| ord != std::cmp::Ordering::Greater),
-            Expr::Gt(left, right) => Self::compare_op(row, left, right, |ord| ord == std::cmp::Ordering::Greater),
-            Expr::Ge(left, right) => Self::compare_op(row, left, right, |ord| ord != std::cmp::Ordering::Less),
-            
+
+            Expr::Lt(left, right) => {
+                Self::compare_op(row, left, right, |ord| ord == std::cmp::Ordering::Less)
+            }
+            Expr::Le(left, right) => {
+                Self::compare_op(row, left, right, |ord| ord != std::cmp::Ordering::Greater)
+            }
+            Expr::Gt(left, right) => {
+                Self::compare_op(row, left, right, |ord| ord == std::cmp::Ordering::Greater)
+            }
+            Expr::Ge(left, right) => {
+                Self::compare_op(row, left, right, |ord| ord != std::cmp::Ordering::Less)
+            }
+
             Expr::And(left, right) => {
                 let l = Self::eval(left, row);
                 let r = Self::eval(right, row);
                 Value::Bool(l.is_truthy() && r.is_truthy())
             }
-            
+
             Expr::Or(left, right) => {
                 let l = Self::eval(left, row);
                 let r = Self::eval(right, row);
                 Value::Bool(l.is_truthy() || r.is_truthy())
             }
-            
+
             Expr::Not(inner) => {
                 let v = Self::eval(inner, row);
                 Value::Bool(!v.is_truthy())
             }
-            
+
             Expr::IsNull(inner) => {
                 let v = Self::eval(inner, row);
                 Value::Bool(matches!(v, Value::Null))
             }
-            
+
             Expr::Like(expr, pattern) => {
                 if let Value::String(s) = Self::eval(expr, row) {
-                    let regex_pattern = pattern
-                        .replace('%', ".*")
-                        .replace('_', ".");
+                    let regex_pattern = pattern.replace('%', ".*").replace('_', ".");
                     if let Ok(re) = regex::Regex::new(&format!("^{}$", regex_pattern)) {
                         return Value::Bool(re.is_match(&s));
                     }
                 }
                 Value::Bool(false)
             }
-            
+
             Expr::In(expr, list) => {
                 let val = Self::eval(expr, row);
                 let found = list.iter().any(|item| {
@@ -216,25 +217,27 @@ impl Evaluator {
                 });
                 Value::Bool(found)
             }
-            
+
             Expr::Function(name, args) => {
-                let evaluated_args: Vec<Value> = args.iter()
-                    .map(|a| Self::eval(a, row))
-                    .collect();
+                let evaluated_args: Vec<Value> = args.iter().map(|a| Self::eval(a, row)).collect();
                 Self::call_function(name, &evaluated_args)
             }
-            
-            Expr::Case { when_then, else_expr } => {
+
+            Expr::Case {
+                when_then,
+                else_expr,
+            } => {
                 for (when, then) in when_then {
                     if Self::eval(when, row).is_truthy() {
                         return Self::eval(then, row);
                     }
                 }
-                else_expr.as_ref()
+                else_expr
+                    .as_ref()
                     .map(|e| Self::eval(e, row))
                     .unwrap_or(Value::Null)
             }
-            
+
             _ => Value::Null,
         }
     }
@@ -304,22 +307,17 @@ impl Evaluator {
                     Value::Null
                 }
             }
-            "ABS" => {
-                match args.first() {
-                    Some(Value::Int(i)) => Value::Int(i.abs()),
-                    Some(Value::Float(f)) => Value::Float(f.abs()),
-                    _ => Value::Null,
-                }
-            }
-            "COALESCE" => {
-                args.iter()
-                    .find(|v| !matches!(v, Value::Null))
-                    .cloned()
-                    .unwrap_or(Value::Null)
-            }
-            "NOW" => {
-                Value::Int(chrono::Utc::now().timestamp())
-            }
+            "ABS" => match args.first() {
+                Some(Value::Int(i)) => Value::Int(i.abs()),
+                Some(Value::Float(f)) => Value::Float(f.abs()),
+                _ => Value::Null,
+            },
+            "COALESCE" => args
+                .iter()
+                .find(|v| !matches!(v, Value::Null))
+                .cloned()
+                .unwrap_or(Value::Null),
+            "NOW" => Value::Int(chrono::Utc::now().timestamp()),
             _ => Value::Null,
         }
     }

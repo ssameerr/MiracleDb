@@ -1,8 +1,8 @@
 //! Export Module - Data export utilities
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Write;
-use serde::{Serialize, Deserialize};
 
 /// Export format
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -69,7 +69,8 @@ impl Exporter {
         }
 
         // Get headers
-        let headers: Vec<String> = rows.first()
+        let headers: Vec<String> = rows
+            .first()
             .and_then(|r| r.as_object())
             .map(|o| o.keys().cloned().collect())
             .unwrap_or_default();
@@ -83,7 +84,8 @@ impl Exporter {
         // Write rows
         for row in rows {
             if let Some(obj) = row.as_object() {
-                let values: Vec<String> = headers.iter()
+                let values: Vec<String> = headers
+                    .iter()
                     .map(|h| {
                         obj.get(h)
                             .map(|v| Self::format_value(v, options))
@@ -123,14 +125,16 @@ impl Exporter {
             return output;
         }
 
-        let headers: Vec<String> = rows.first()
+        let headers: Vec<String> = rows
+            .first()
             .and_then(|r| r.as_object())
             .map(|o| o.keys().cloned().collect())
             .unwrap_or_default();
 
         for row in rows {
             if let Some(obj) = row.as_object() {
-                let values: Vec<String> = headers.iter()
+                let values: Vec<String> = headers
+                    .iter()
                     .map(|h| {
                         obj.get(h)
                             .map(|v| Self::format_sql_value(v))
@@ -178,7 +182,15 @@ impl Exporter {
             serde_json::Value::Null => options.null_string.clone(),
             serde_json::Value::String(s) => {
                 if s.contains(options.delimiter) || s.contains(options.quote) || s.contains('\n') {
-                    format!("{}{}{}", options.quote, s.replace(options.quote, &format!("{}{}", options.escape, options.quote)), options.quote)
+                    format!(
+                        "{}{}{}",
+                        options.quote,
+                        s.replace(
+                            options.quote,
+                            &format!("{}{}", options.escape, options.quote)
+                        ),
+                        options.quote
+                    )
                 } else {
                     s.clone()
                 }
@@ -258,9 +270,7 @@ mod tests {
 
     #[test]
     fn test_sql_export() {
-        let rows = vec![
-            serde_json::json!({"id": 1, "name": "Test"}),
-        ];
+        let rows = vec![serde_json::json!({"id": 1, "name": "Test"})];
         let sql = Exporter::to_sql(&rows, "users");
         assert!(sql.contains("INSERT INTO users"));
     }

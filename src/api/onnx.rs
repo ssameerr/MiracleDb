@@ -1,11 +1,10 @@
 //! REST API endpoints for ONNX model management
 
 use axum::{
-    extract::{State, Path},
+    extract::{Path, State},
     http::StatusCode,
-    Json,
-    routing::{get, post, delete},
-    Router,
+    routing::{delete, get, post},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -70,7 +69,8 @@ pub async fn load_model(
     Path(model_name): Path<String>,
     Json(request): Json<LoadModelRequest>,
 ) -> Result<Json<OnnxResponse>, (StatusCode, Json<OnnxResponse>)> {
-    engine.model_registry
+    engine
+        .model_registry
         .load_model(&model_name, &request.file_path)
         .map_err(|e| {
             (
@@ -119,7 +119,8 @@ pub async fn load_model_from_url(
     Path(model_name): Path<String>,
     Json(request): Json<LoadModelFromUrlRequest>,
 ) -> Result<Json<OnnxResponse>, (StatusCode, Json<OnnxResponse>)> {
-    engine.model_registry
+    engine
+        .model_registry
         .load_model_from_url(&model_name, &request.url)
         .await
         .map_err(|e| {
@@ -168,7 +169,8 @@ pub async fn unload_model(
     State(engine): State<Arc<MiracleEngine>>,
     Path(model_name): Path<String>,
 ) -> Result<Json<OnnxResponse>, (StatusCode, Json<OnnxResponse>)> {
-    engine.model_registry
+    engine
+        .model_registry
         .unload_model(&model_name)
         .map_err(|e| {
             (
@@ -214,16 +216,19 @@ pub async fn get_model_info(
     State(engine): State<Arc<MiracleEngine>>,
     Path(model_name): Path<String>,
 ) -> Result<Json<OnnxResponse>, (StatusCode, Json<OnnxResponse>)> {
-    let model = engine.model_registry.get_model(&model_name).ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(OnnxResponse {
-                success: false,
-                message: format!("Model '{}' not found", model_name),
-                data: None,
-            }),
-        )
-    })?;
+    let model = engine
+        .model_registry
+        .get_model(&model_name)
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(OnnxResponse {
+                    success: false,
+                    message: format!("Model '{}' not found", model_name),
+                    data: None,
+                }),
+            )
+        })?;
 
     // Get model metadata (lock mutex for access)
     let model_guard = model.lock().unwrap();
@@ -231,8 +236,16 @@ pub async fn get_model_info(
     let outputs = model_guard.outputs().len();
 
     // Get input/output names - ort 2.0 API uses name() method
-    let input_names: Vec<String> = model_guard.inputs().iter().map(|input| input.name().to_string()).collect();
-    let output_names: Vec<String> = model_guard.outputs().iter().map(|output| output.name().to_string()).collect();
+    let input_names: Vec<String> = model_guard
+        .inputs()
+        .iter()
+        .map(|input| input.name().to_string())
+        .collect();
+    let output_names: Vec<String> = model_guard
+        .outputs()
+        .iter()
+        .map(|output| output.name().to_string())
+        .collect();
 
     Ok(Json(OnnxResponse {
         success: true,

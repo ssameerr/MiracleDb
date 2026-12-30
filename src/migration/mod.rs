@@ -1,8 +1,8 @@
 //! Migration Module - Schema migrations and versioning
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Migration definition
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -58,8 +58,9 @@ impl MigrationManager {
     pub async fn pending(&self) -> Vec<Migration> {
         let migrations = self.migrations.read().await;
         let applied = self.applied.read().await;
-        
-        migrations.iter()
+
+        migrations
+            .iter()
             .filter(|m| !applied.contains_key(&m.version))
             .cloned()
             .collect()
@@ -68,15 +69,16 @@ impl MigrationManager {
     /// Apply a single migration
     pub async fn apply(&self, version: u64) -> MigrationResult {
         let migrations = self.migrations.read().await;
-        let migration = migrations.iter()
-            .find(|m| m.version == version);
+        let migration = migrations.iter().find(|m| m.version == version);
 
         let migration = match migration {
             Some(m) => m.clone(),
-            None => return MigrationResult::Error {
-                version,
-                error: "Migration not found".to_string(),
-            },
+            None => {
+                return MigrationResult::Error {
+                    version,
+                    error: "Migration not found".to_string(),
+                }
+            }
         };
         drop(migrations);
 
@@ -116,17 +118,17 @@ impl MigrationManager {
         drop(applied);
 
         let migrations = self.migrations.read().await;
-        let migration = migrations.iter()
-            .find(|m| m.version == version)
-            .cloned();
+        let migration = migrations.iter().find(|m| m.version == version).cloned();
         drop(migrations);
 
         let migration = match migration {
             Some(m) => m,
-            None => return MigrationResult::Error {
-                version,
-                error: "Migration not found".to_string(),
-            },
+            None => {
+                return MigrationResult::Error {
+                    version,
+                    error: "Migration not found".to_string(),
+                }
+            }
         };
 
         // Execute rollback (in production: would execute SQL)
@@ -147,7 +149,7 @@ impl MigrationManager {
             let result = self.apply(migration.version).await;
             let is_error = matches!(result, MigrationResult::Error { .. });
             results.push(result);
-            
+
             if is_error {
                 break; // Stop on first error
             }
@@ -159,7 +161,8 @@ impl MigrationManager {
     /// Rollback to a specific version
     pub async fn rollback_to(&self, target_version: u64) -> Vec<MigrationResult> {
         let applied = self.applied.read().await;
-        let mut to_rollback: Vec<u64> = applied.keys()
+        let mut to_rollback: Vec<u64> = applied
+            .keys()
             .filter(|&&v| v > target_version)
             .copied()
             .collect();
@@ -187,7 +190,8 @@ impl MigrationManager {
         let migrations = self.migrations.read().await;
         let applied = self.applied.read().await;
 
-        migrations.iter()
+        migrations
+            .iter()
             .map(|m| (m.clone(), applied.get(&m.version).cloned()))
             .collect()
     }
@@ -197,11 +201,12 @@ impl MigrationManager {
         let migrations = self.migrations.read().await;
         let applied = self.applied.read().await;
 
-        migrations.iter()
+        migrations
+            .iter()
             .filter_map(|m| {
-                applied.get(&m.version).map(|record| {
-                    (m.version, m.checksum == record.checksum)
-                })
+                applied
+                    .get(&m.version)
+                    .map(|record| (m.version, m.checksum == record.checksum))
             })
             .collect()
     }
@@ -215,9 +220,9 @@ impl Default for MigrationManager {
 
 /// Create migration helper
 pub fn create_migration(version: u64, name: &str, up: &str, down: &str) -> Migration {
-    use sha2::{Sha256, Digest};
+    use sha2::{Digest, Sha256};
     let checksum = format!("{:x}", Sha256::digest(format!("{}{}", up, down).as_bytes()));
-    
+
     Migration {
         version,
         name: name.to_string(),
@@ -235,13 +240,19 @@ mod tests {
     async fn test_migrations() {
         let manager = MigrationManager::new();
 
-        let m1 = create_migration(1, "create_users", 
+        let m1 = create_migration(
+            1,
+            "create_users",
             "CREATE TABLE users (id INT PRIMARY KEY)",
-            "DROP TABLE users");
+            "DROP TABLE users",
+        );
 
-        let m2 = create_migration(2, "add_email",
+        let m2 = create_migration(
+            2,
+            "add_email",
             "ALTER TABLE users ADD email VARCHAR(255)",
-            "ALTER TABLE users DROP email");
+            "ALTER TABLE users DROP email",
+        );
 
         manager.register(m1).await;
         manager.register(m2).await;

@@ -1,8 +1,8 @@
 //! FDW Module - Foreign Data Wrappers
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Foreign data wrapper
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -233,7 +233,8 @@ impl FdwManager {
     /// List foreign tables
     pub async fn list_foreign_tables(&self, schema: Option<&str>) -> Vec<ForeignTable> {
         let tables = self.foreign_tables.read().await;
-        tables.values()
+        tables
+            .values()
             .filter(|t| schema.map(|s| t.schema == s).unwrap_or(true))
             .cloned()
             .collect()

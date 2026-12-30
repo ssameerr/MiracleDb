@@ -50,9 +50,11 @@ impl HybridSearchEngine {
         for list in lists {
             // Deduplicate within each list by id (keep first occurrence, highest rank)
             let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-            let deduped: Vec<_> = list.into_iter().enumerate().filter(|(_, r)| {
-                seen.insert(r.id.clone())
-            }).collect();
+            let deduped: Vec<_> = list
+                .into_iter()
+                .enumerate()
+                .filter(|(_, r)| seen.insert(r.id.clone()))
+                .collect();
 
             for (rank, result) in deduped {
                 let rrf_score = 1.0 / (self.rrf_k + rank as f32 + 1.0);
@@ -61,17 +63,27 @@ impl HybridSearchEngine {
             }
         }
 
-        let mut results: Vec<HybridResult> = best.into_values()
-            .map(|mut r| { r.score = *scores.get(&r.id).unwrap_or(&0.0); r })
+        let mut results: Vec<HybridResult> = best
+            .into_values()
+            .map(|mut r| {
+                r.score = *scores.get(&r.id).unwrap_or(&0.0);
+                r
+            })
             .collect();
 
-        results.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        results.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         results
     }
 }
 
 impl Default for HybridSearchEngine {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[cfg(test)]
@@ -79,14 +91,25 @@ mod tests {
     use super::*;
 
     fn make_result(id: &str, score: f32, source: &str) -> HybridResult {
-        HybridResult { id: id.to_string(), score, source: source.to_string(), data: serde_json::Value::Null }
+        HybridResult {
+            id: id.to_string(),
+            score,
+            source: source.to_string(),
+            data: serde_json::Value::Null,
+        }
     }
 
     #[test]
     fn test_rrf_fusion_combines_sources() {
         let engine = HybridSearchEngine::new();
-        let vector_results = vec![make_result("a", 0.9, "vector"), make_result("b", 0.7, "vector")];
-        let fulltext_results = vec![make_result("b", 0.95, "fulltext"), make_result("c", 0.6, "fulltext")];
+        let vector_results = vec![
+            make_result("a", 0.9, "vector"),
+            make_result("b", 0.7, "vector"),
+        ];
+        let fulltext_results = vec![
+            make_result("b", 0.95, "fulltext"),
+            make_result("c", 0.6, "fulltext"),
+        ];
 
         let fused = engine.fuse(vec![vector_results, fulltext_results]);
         assert!(!fused.is_empty());
@@ -98,7 +121,10 @@ mod tests {
     #[test]
     fn test_rrf_deduplicates() {
         let engine = HybridSearchEngine::new();
-        let r1 = vec![make_result("x", 1.0, "vector"), make_result("x", 0.9, "vector")];
+        let r1 = vec![
+            make_result("x", 1.0, "vector"),
+            make_result("x", 0.9, "vector"),
+        ];
         let fused = engine.fuse(vec![r1]);
         assert_eq!(fused.iter().filter(|r| r.id == "x").count(), 1);
     }
@@ -106,7 +132,10 @@ mod tests {
     #[test]
     fn test_search_sources_parse() {
         assert_eq!(SearchSource::from_str("vector"), Some(SearchSource::Vector));
-        assert_eq!(SearchSource::from_str("fulltext"), Some(SearchSource::Fulltext));
+        assert_eq!(
+            SearchSource::from_str("fulltext"),
+            Some(SearchSource::Fulltext)
+        );
         assert_eq!(SearchSource::from_str("graph"), Some(SearchSource::Graph));
         assert_eq!(SearchSource::from_str("unknown"), None);
     }

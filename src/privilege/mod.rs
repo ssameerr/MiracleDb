@@ -1,8 +1,8 @@
 //! Privilege Module - Object-level privileges
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Privilege type
 #[derive(Clone, Copy, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
@@ -36,11 +36,7 @@ impl Privilege {
     }
 
     pub fn all_database_privileges() -> Vec<Self> {
-        vec![
-            Privilege::Create,
-            Privilege::Connect,
-            Privilege::Temporary,
-        ]
+        vec![Privilege::Create, Privilege::Connect, Privilege::Temporary]
     }
 
     pub fn all_function_privileges() -> Vec<Self> {
@@ -197,7 +193,8 @@ impl PrivilegeManager {
     /// Add user to role
     pub async fn grant_role(&self, role: &str, member: &str) {
         let mut role_members = self.role_members.write().await;
-        role_members.entry(role.to_string())
+        role_members
+            .entry(role.to_string())
             .or_insert_with(HashSet::new)
             .insert(member.to_string());
     }
@@ -211,9 +208,14 @@ impl PrivilegeManager {
     }
 
     /// Get all privileges for object
-    pub async fn get_object_privileges(&self, object_type: &str, object_name: &str) -> Vec<PrivilegeGrant> {
+    pub async fn get_object_privileges(
+        &self,
+        object_type: &str,
+        object_name: &str,
+    ) -> Vec<PrivilegeGrant> {
         let grants = self.grants.read().await;
-        grants.values()
+        grants
+            .values()
             .filter(|g| g.object_type == object_type && g.object_name == object_name)
             .cloned()
             .collect()
@@ -222,7 +224,8 @@ impl PrivilegeManager {
     /// Get all privileges for user
     pub async fn get_user_privileges(&self, user: &str) -> Vec<PrivilegeGrant> {
         let grants = self.grants.read().await;
-        grants.values()
+        grants
+            .values()
             .filter(|g| g.grantee == user)
             .cloned()
             .collect()

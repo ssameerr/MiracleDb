@@ -1,9 +1,9 @@
 //! Extensions Module - WASM plugins, A2A protocol, and hooks
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Extension metadata
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -81,7 +81,11 @@ impl ExtensionManager {
     }
 
     /// Install extension from manifest and WASM bytes
-    pub async fn install(&self, manifest: ExtensionManifest, wasm: Vec<u8>) -> Result<Extension, String> {
+    pub async fn install(
+        &self,
+        manifest: ExtensionManifest,
+        wasm: Vec<u8>,
+    ) -> Result<Extension, String> {
         let id = format!("{}@{}", manifest.name, manifest.version);
 
         let ext = Extension {
@@ -100,7 +104,8 @@ impl ExtensionManager {
         let mut hook_registry = self.hook_registry.write().await;
         for hook in &manifest.hooks {
             let hook_name = format!("{:?}", hook.hook_point);
-            hook_registry.entry(hook_name)
+            hook_registry
+                .entry(hook_name)
                 .or_insert_with(Vec::new)
                 .push((id.clone(), hook.function_name.clone(), hook.priority));
         }
@@ -116,7 +121,7 @@ impl ExtensionManager {
         // Store extension and WASM
         let mut extensions = self.extensions.write().await;
         let mut wasm_modules = self.wasm_modules.write().await;
-        
+
         extensions.insert(id.clone(), ext.clone());
         wasm_modules.insert(id, wasm);
 
@@ -126,8 +131,7 @@ impl ExtensionManager {
     /// Uninstall extension
     pub async fn uninstall(&self, id: &str) -> Result<(), String> {
         let mut extensions = self.extensions.write().await;
-        let ext = extensions.remove(id)
-            .ok_or("Extension not found")?;
+        let ext = extensions.remove(id).ok_or("Extension not found")?;
 
         let mut wasm_modules = self.wasm_modules.write().await;
         wasm_modules.remove(id);
@@ -144,8 +148,7 @@ impl ExtensionManager {
     /// Enable/disable extension
     pub async fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
         let mut extensions = self.extensions.write().await;
-        let ext = extensions.get_mut(id)
-            .ok_or("Extension not found")?;
+        let ext = extensions.get_mut(id).ok_or("Extension not found")?;
         ext.enabled = enabled;
         Ok(())
     }
@@ -156,9 +159,11 @@ impl ExtensionManager {
         let hook_registry = self.hook_registry.read().await;
         let extensions = self.extensions.read().await;
 
-        hook_registry.get(&hook_name)
+        hook_registry
+            .get(&hook_name)
             .map(|hooks| {
-                hooks.iter()
+                hooks
+                    .iter()
                     .filter(|(ext_id, _, _)| {
                         extensions.get(ext_id).map(|e| e.enabled).unwrap_or(false)
                     })
@@ -220,7 +225,8 @@ pub struct A2AResponse {
 pub struct A2AInterface {
     agent_id: String,
     capabilities: RwLock<Vec<A2ACapability>>,
-    handlers: RwLock<HashMap<String, Arc<dyn Fn(serde_json::Value) -> serde_json::Value + Send + Sync>>>,
+    handlers:
+        RwLock<HashMap<String, Arc<dyn Fn(serde_json::Value) -> serde_json::Value + Send + Sync>>>,
 }
 
 impl A2AInterface {
@@ -239,7 +245,7 @@ impl A2AInterface {
     {
         let mut caps = self.capabilities.write().await;
         let mut handlers = self.handlers.write().await;
-        
+
         handlers.insert(cap.name.clone(), Arc::new(handler));
         caps.push(cap);
     }
@@ -253,7 +259,7 @@ impl A2AInterface {
     /// Handle incoming message
     pub async fn handle_message(&self, msg: A2AMessage) -> A2AResponse {
         let handlers = self.handlers.read().await;
-        
+
         if let Some(handler) = handlers.get(&msg.capability) {
             let result = handler(msg.payload);
             A2AResponse {

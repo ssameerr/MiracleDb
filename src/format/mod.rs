@@ -1,6 +1,6 @@
 //! Format Module - Data formatting utilities
 
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Output format
@@ -48,11 +48,7 @@ impl ResultFormatter {
                     if let Some(obj) = row.as_object() {
                         let values: Vec<_> = headers
                             .iter()
-                            .map(|h| {
-                                obj.get(*h)
-                                    .map(|v| Self::csv_escape(v))
-                                    .unwrap_or_default()
-                            })
+                            .map(|h| obj.get(*h).map(|v| Self::csv_escape(v)).unwrap_or_default())
                             .collect();
                         output.push_str(&values.join(","));
                         output.push('\n');
@@ -87,7 +83,8 @@ impl ResultFormatter {
         let mut output = String::new();
 
         // Get headers and column widths
-        let headers: Vec<String> = rows.first()
+        let headers: Vec<String> = rows
+            .first()
             .and_then(|r| r.as_object())
             .map(|o| o.keys().cloned().collect())
             .unwrap_or_default();
@@ -98,9 +95,7 @@ impl ResultFormatter {
         for row in rows {
             if let Some(obj) = row.as_object() {
                 for (i, header) in headers.iter().enumerate() {
-                    let val = obj.get(header)
-                        .map(|v| v.to_string())
-                        .unwrap_or_default();
+                    let val = obj.get(header).map(|v| v.to_string()).unwrap_or_default();
                     widths[i] = widths[i].max(val.len());
                 }
             }
@@ -124,9 +119,7 @@ impl ResultFormatter {
             output.push('│');
             if let Some(obj) = row.as_object() {
                 for (i, header) in headers.iter().enumerate() {
-                    let val = obj.get(header)
-                        .map(|v| v.to_string())
-                        .unwrap_or_default();
+                    let val = obj.get(header).map(|v| v.to_string()).unwrap_or_default();
                     output.push_str(&format!(" {:width$} │", val, width = widths[i]));
                 }
             }
@@ -162,7 +155,8 @@ impl ResultFormatter {
         let mut output = String::new();
 
         // Get headers
-        let headers: Vec<String> = rows.first()
+        let headers: Vec<String> = rows
+            .first()
             .and_then(|r| r.as_object())
             .map(|o| o.keys().cloned().collect())
             .unwrap_or_default();
@@ -186,9 +180,7 @@ impl ResultFormatter {
             output.push('|');
             if let Some(obj) = row.as_object() {
                 for header in &headers {
-                    let val = obj.get(header)
-                        .map(|v| v.to_string())
-                        .unwrap_or_default();
+                    let val = obj.get(header).map(|v| v.to_string()).unwrap_or_default();
                     output.push_str(&format!(" {} |", val));
                 }
             }
@@ -206,9 +198,7 @@ impl ResultFormatter {
             OutputFormat::Csv => Self::to_csv(rows),
             OutputFormat::Table => Self::to_table(rows),
             OutputFormat::Markdown => Self::to_markdown(rows),
-            OutputFormat::Yaml => {
-                serde_yaml::to_string(rows).unwrap_or_default()
-            }
+            OutputFormat::Yaml => serde_yaml::to_string(rows).unwrap_or_default(),
         }
     }
 }
@@ -221,7 +211,7 @@ impl NumberFormatter {
     pub fn with_separators(n: i64) -> String {
         let s = n.abs().to_string();
         let mut result = String::new();
-        
+
         for (i, c) in s.chars().rev().enumerate() {
             if i > 0 && i % 3 == 0 {
                 result.insert(0, ',');
@@ -239,7 +229,7 @@ impl NumberFormatter {
     /// Format bytes as human readable
     pub fn bytes_to_human(bytes: u64) -> String {
         const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB", "PB"];
-        
+
         if bytes == 0 {
             return "0 B".to_string();
         }

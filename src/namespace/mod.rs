@@ -1,8 +1,8 @@
 //! Namespace Module - Logical namespace management
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Namespace
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -85,9 +85,12 @@ impl NamespaceManager {
     /// Create a namespace
     pub async fn create(&self, namespace: Namespace) -> Result<(), String> {
         let mut namespaces = self.namespaces.write().await;
-        
+
         if namespaces.contains_key(&namespace.full_name()) {
-            return Err(format!("Namespace {} already exists", namespace.full_name()));
+            return Err(format!(
+                "Namespace {} already exists",
+                namespace.full_name()
+            ));
         }
 
         // Check parent exists
@@ -107,7 +110,8 @@ impl NamespaceManager {
         let objects = self.objects.read().await;
 
         // Check for child namespaces
-        let has_children = namespaces.values()
+        let has_children = namespaces
+            .values()
             .any(|ns| ns.parent.as_deref() == Some(name));
 
         if has_children && !cascade {
@@ -122,14 +126,15 @@ impl NamespaceManager {
         }
 
         namespaces.remove(name);
-        
+
         // Remove children if cascade
         if cascade {
-            let children: Vec<String> = namespaces.values()
+            let children: Vec<String> = namespaces
+                .values()
                 .filter(|ns| ns.parent.as_deref() == Some(name))
                 .map(|ns| ns.full_name())
                 .collect();
-            
+
             for child in children {
                 namespaces.remove(&child);
             }
@@ -153,7 +158,8 @@ impl NamespaceManager {
     /// List child namespaces
     pub async fn list_children(&self, parent: &str) -> Vec<Namespace> {
         let namespaces = self.namespaces.read().await;
-        namespaces.values()
+        namespaces
+            .values()
             .filter(|ns| ns.parent.as_deref() == Some(parent))
             .cloned()
             .collect()
@@ -162,14 +168,17 @@ impl NamespaceManager {
     /// Register an object in a namespace
     pub async fn register_object(&self, object: NamespacedObject) -> Result<(), String> {
         let namespaces = self.namespaces.read().await;
-        
-        if !namespaces.contains_key(&object.namespace) && object.namespace != self.default_namespace {
+
+        if !namespaces.contains_key(&object.namespace) && object.namespace != self.default_namespace
+        {
             return Err(format!("Namespace {} does not exist", object.namespace));
         }
         drop(namespaces);
 
         let mut objects = self.objects.write().await;
-        let ns_objects = objects.entry(object.namespace.clone()).or_insert_with(Vec::new);
+        let ns_objects = objects
+            .entry(object.namespace.clone())
+            .or_insert_with(Vec::new);
         ns_objects.push(object);
 
         Ok(())
@@ -214,7 +223,8 @@ impl NamespaceManager {
         let objects = self.objects.read().await;
         let pattern_lower = pattern.to_lowercase();
 
-        objects.values()
+        objects
+            .values()
             .flat_map(|ns_objects| ns_objects.iter())
             .filter(|o| o.name.to_lowercase().contains(&pattern_lower))
             .cloned()

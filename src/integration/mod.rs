@@ -1,8 +1,8 @@
 //! Integration Module - CDC, ETL, and data connectors
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use tokio::sync::{RwLock, mpsc};
-use serde::{Serialize, Deserialize};
+use tokio::sync::{mpsc, RwLock};
 
 /// Change event for CDC
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -77,7 +77,7 @@ impl CDCManager {
         // Add to log
         let mut log = self.change_log.write().await;
         log.push(event.clone());
-        
+
         // Trim if too large
         while log.len() > self.max_log_size {
             log.remove(0);
@@ -111,7 +111,7 @@ impl CDCManager {
     /// Trigger webhooks for event
     async fn trigger_webhooks(&self, event: &ChangeEvent) {
         let webhooks = self.webhooks.read().await;
-        
+
         for webhook in webhooks.iter() {
             if !webhook.enabled {
                 continue;
@@ -124,8 +124,9 @@ impl CDCManager {
                 ChangeOperation::Delete => "delete",
             };
 
-            if !webhook.events.contains(&event_type.to_string()) && 
-               !webhook.events.contains(&"*".to_string()) {
+            if !webhook.events.contains(&event_type.to_string())
+                && !webhook.events.contains(&"*".to_string())
+            {
                 continue;
             }
 
@@ -142,7 +143,7 @@ impl CDCManager {
     /// Get recent changes
     pub async fn get_changes(&self, since_id: Option<&str>, limit: usize) -> Vec<ChangeEvent> {
         let log = self.change_log.read().await;
-        
+
         let iter: Box<dyn Iterator<Item = &ChangeEvent>> = if let Some(id) = since_id {
             let start_idx = log.iter().position(|e| e.id == id).unwrap_or(0);
             Box::new(log.iter().skip(start_idx + 1))
@@ -180,10 +181,13 @@ impl ETLPipeline {
     }
 
     /// Extract data from source
-    pub async fn extract(&self, source_id: &str, query: &str) -> Result<Vec<serde_json::Value>, String> {
+    pub async fn extract(
+        &self,
+        source_id: &str,
+        query: &str,
+    ) -> Result<Vec<serde_json::Value>, String> {
         let sources = self.sources.read().await;
-        let source = sources.get(source_id)
-            .ok_or("Source not found")?;
+        let source = sources.get(source_id).ok_or("Source not found")?;
 
         if !source.enabled {
             return Err("Source is disabled".to_string());
@@ -204,7 +208,7 @@ impl ETLPipeline {
     /// Transform data through pipeline
     pub async fn transform(&self, data: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
         let transformers = self.transformers.read().await;
-        
+
         data.into_iter()
             .map(|mut row| {
                 for transformer in transformers.iter() {

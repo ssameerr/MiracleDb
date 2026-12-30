@@ -1,9 +1,9 @@
 //! Template Module - SQL and query templates
 
+use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
-use regex::Regex;
 
 /// Template parameter
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -91,7 +91,8 @@ impl Template {
 
         // Replace parameters
         for param in &self.parameters {
-            let value = params.get(&param.name)
+            let value = params
+                .get(&param.name)
                 .map(|v| self.format_value(v, &param.param_type))
                 .or_else(|| param.default.clone())
                 .unwrap_or("NULL".to_string());
@@ -111,9 +112,7 @@ impl Template {
                     value.to_string()
                 }
             }
-            ParamType::Integer | ParamType::Float => {
-                value.to_string()
-            }
+            ParamType::Integer | ParamType::Float => value.to_string(),
             ParamType::Boolean => {
                 if value.as_bool().unwrap_or(false) {
                     "TRUE".to_string()
@@ -130,7 +129,8 @@ impl Template {
             }
             ParamType::Array => {
                 if let Some(arr) = value.as_array() {
-                    let vals: Vec<String> = arr.iter()
+                    let vals: Vec<String> = arr
+                        .iter()
                         .map(|v| self.format_value(v, &ParamType::String))
                         .collect();
                     format!("({})", vals.join(", "))
@@ -170,9 +170,12 @@ impl TemplateManager {
     }
 
     /// Execute template with parameters
-    pub async fn execute(&self, id: &str, params: &HashMap<String, serde_json::Value>) -> Result<String, String> {
-        let template = self.get(id).await
-            .ok_or("Template not found")?;
+    pub async fn execute(
+        &self,
+        id: &str,
+        params: &HashMap<String, serde_json::Value>,
+    ) -> Result<String, String> {
+        let template = self.get(id).await.ok_or("Template not found")?;
         template.render(params)
     }
 
@@ -185,7 +188,8 @@ impl TemplateManager {
     /// Search templates by tag
     pub async fn search_by_tag(&self, tag: &str) -> Vec<Template> {
         let templates = self.templates.read().await;
-        templates.values()
+        templates
+            .values()
             .filter(|t| t.tags.contains(&tag.to_string()))
             .cloned()
             .collect()
@@ -200,8 +204,7 @@ impl TemplateManager {
     /// Update template
     pub async fn update(&self, id: &str, sql: &str) -> Result<(), String> {
         let mut templates = self.templates.write().await;
-        let template = templates.get_mut(id)
-            .ok_or("Template not found")?;
+        let template = templates.get_mut(id).ok_or("Template not found")?;
 
         template.sql = sql.to_string();
         template.parameters = Template::extract_parameters(sql);
@@ -217,27 +220,27 @@ impl TemplateManager {
             Template::new(
                 "select_all",
                 "Select All",
-                "SELECT * FROM {{table}} LIMIT {{limit}}"
+                "SELECT * FROM {{table}} LIMIT {{limit}}",
             ),
             Template::new(
                 "count_rows",
                 "Count Rows",
-                "SELECT COUNT(*) as count FROM {{table}}"
+                "SELECT COUNT(*) as count FROM {{table}}",
             ),
             Template::new(
                 "find_by_id",
                 "Find By ID",
-                "SELECT * FROM {{table}} WHERE id = {{id}}"
+                "SELECT * FROM {{table}} WHERE id = {{id}}",
             ),
             Template::new(
                 "delete_by_id",
                 "Delete By ID",
-                "DELETE FROM {{table}} WHERE id = {{id}}"
+                "DELETE FROM {{table}} WHERE id = {{id}}",
             ),
             Template::new(
                 "recent_rows",
                 "Recent Rows",
-                "SELECT * FROM {{table}} ORDER BY {{order_column}} DESC LIMIT {{limit}}"
+                "SELECT * FROM {{table}} ORDER BY {{order_column}} DESC LIMIT {{limit}}",
             ),
         ];
 
@@ -260,7 +263,7 @@ mod tests {
     #[test]
     fn test_template_render() {
         let template = Template::new("test", "Test", "SELECT * FROM {{table}} WHERE id = {{id}}");
-        
+
         let mut params = HashMap::new();
         params.insert("table".to_string(), serde_json::json!("users"));
         params.insert("id".to_string(), serde_json::json!(123));

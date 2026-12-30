@@ -1,7 +1,7 @@
 //! Query Builder Module - Fluent query construction
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use serde::{Serialize, Deserialize};
 
 /// Query builder for constructing SQL queries programmatically
 pub struct QueryBuilder {
@@ -246,13 +246,15 @@ impl QueryBuilder {
     }
 
     fn build_select(&self) -> String {
-        let mut sql = format!("SELECT {} FROM {}", 
+        let mut sql = format!(
+            "SELECT {} FROM {}",
             self.select_columns.join(", "),
             self.table
         );
 
         for join in &self.joins {
-            sql.push_str(&format!(" {} JOIN {} ON {} = {}", 
+            sql.push_str(&format!(
+                " {} JOIN {} ON {} = {}",
                 join.join_type, join.table, join.on_left, join.on_right
             ));
         }
@@ -263,8 +265,12 @@ impl QueryBuilder {
                 if i > 0 {
                     sql.push_str(&format!(" {} ", clause.conjunction));
                 }
-                sql.push_str(&format!("{} {} {}", clause.column, clause.operator, 
-                    Self::format_value(&clause.value)));
+                sql.push_str(&format!(
+                    "{} {} {}",
+                    clause.column,
+                    clause.operator,
+                    Self::format_value(&clause.value)
+                ));
             }
         }
 
@@ -277,7 +283,9 @@ impl QueryBuilder {
         }
 
         if !self.order_by.is_empty() {
-            let order: Vec<_> = self.order_by.iter()
+            let order: Vec<_> = self
+                .order_by
+                .iter()
                 .map(|o| format!("{} {}", o.column, o.direction))
                 .collect();
             sql.push_str(&format!(" ORDER BY {}", order.join(", ")));
@@ -300,21 +308,36 @@ impl QueryBuilder {
         }
 
         let columns: Vec<_> = self.values[0].keys().cloned().collect();
-        let mut sql = format!("INSERT INTO {} ({}) VALUES ", self.table, columns.join(", "));
+        let mut sql = format!(
+            "INSERT INTO {} ({}) VALUES ",
+            self.table,
+            columns.join(", ")
+        );
 
-        let value_rows: Vec<_> = self.values.iter().map(|row| {
-            let vals: Vec<_> = columns.iter()
-                .map(|c| row.get(c).map(Self::format_value).unwrap_or("NULL".to_string()))
-                .collect();
-            format!("({})", vals.join(", "))
-        }).collect();
+        let value_rows: Vec<_> = self
+            .values
+            .iter()
+            .map(|row| {
+                let vals: Vec<_> = columns
+                    .iter()
+                    .map(|c| {
+                        row.get(c)
+                            .map(Self::format_value)
+                            .unwrap_or("NULL".to_string())
+                    })
+                    .collect();
+                format!("({})", vals.join(", "))
+            })
+            .collect();
 
         sql.push_str(&value_rows.join(", "));
         sql
     }
 
     fn build_update(&self) -> String {
-        let sets: Vec<_> = self.set_values.iter()
+        let sets: Vec<_> = self
+            .set_values
+            .iter()
             .map(|(k, v)| format!("{} = {}", k, Self::format_value(v)))
             .collect();
 
@@ -326,8 +349,12 @@ impl QueryBuilder {
                 if i > 0 {
                     sql.push_str(&format!(" {} ", clause.conjunction));
                 }
-                sql.push_str(&format!("{} {} {}", clause.column, clause.operator, 
-                    Self::format_value(&clause.value)));
+                sql.push_str(&format!(
+                    "{} {} {}",
+                    clause.column,
+                    clause.operator,
+                    Self::format_value(&clause.value)
+                ));
             }
         }
 
@@ -343,8 +370,12 @@ impl QueryBuilder {
                 if i > 0 {
                     sql.push_str(&format!(" {} ", clause.conjunction));
                 }
-                sql.push_str(&format!("{} {} {}", clause.column, clause.operator, 
-                    Self::format_value(&clause.value)));
+                sql.push_str(&format!(
+                    "{} {} {}",
+                    clause.column,
+                    clause.operator,
+                    Self::format_value(&clause.value)
+                ));
             }
         }
 
@@ -384,9 +415,7 @@ mod tests {
         row.insert("name".to_string(), serde_json::json!("John"));
         row.insert("age".to_string(), serde_json::json!(30));
 
-        let sql = QueryBuilder::insert_into("users")
-            .values(row)
-            .build();
+        let sql = QueryBuilder::insert_into("users").values(row).build();
 
         assert!(sql.contains("INSERT INTO users"));
     }

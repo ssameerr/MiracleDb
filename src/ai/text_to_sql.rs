@@ -24,7 +24,8 @@ impl TextToSqlEngine {
         let schema_str = if schema.is_empty() {
             String::new()
         } else {
-            let tables: Vec<String> = schema.iter()
+            let tables: Vec<String> = schema
+                .iter()
                 .map(|t| format!("  {}({})", t.name, t.columns.join(", ")))
                 .collect();
             format!("Available tables:\n{}\n\n", tables.join("\n"))
@@ -51,7 +52,11 @@ impl TextToSqlEngine {
         } else {
             trimmed
         };
-        let sql = inner.strip_suffix("```").unwrap_or(inner).trim().to_string();
+        let sql = inner
+            .strip_suffix("```")
+            .unwrap_or(inner)
+            .trim()
+            .to_string();
         Ok(sql)
     }
 }
@@ -66,8 +71,12 @@ mod tests {
 
     #[async_trait]
     impl LlmProvider for MockLlm {
-        async fn complete(&self, _p: &str) -> Result<String, AiError> { Ok(self.0.clone()) }
-        fn name(&self) -> &str { "mock" }
+        async fn complete(&self, _p: &str) -> Result<String, AiError> {
+            Ok(self.0.clone())
+        }
+        fn name(&self) -> &str {
+            "mock"
+        }
     }
 
     #[tokio::test]
@@ -80,7 +89,10 @@ mod tests {
     #[tokio::test]
     async fn test_text_to_sql_injects_schema() {
         let engine = TextToSqlEngine::new(Arc::new(MockLlm("SELECT 1".to_string())));
-        let schema = vec![TableSchema { name: "orders".to_string(), columns: vec!["id".to_string(), "amount".to_string()] }];
+        let schema = vec![TableSchema {
+            name: "orders".to_string(),
+            columns: vec!["id".to_string(), "amount".to_string()],
+        }];
         let sql = engine.translate("get all orders", &schema).await.unwrap();
         assert_eq!(sql, "SELECT 1");
     }
@@ -97,7 +109,10 @@ mod tests {
     #[test]
     fn test_build_prompt_includes_schema() {
         let engine = TextToSqlEngine::new(Arc::new(MockLlm("".to_string())));
-        let schema = vec![TableSchema { name: "products".to_string(), columns: vec!["id".to_string(), "price".to_string()] }];
+        let schema = vec![TableSchema {
+            name: "products".to_string(),
+            columns: vec!["id".to_string(), "price".to_string()],
+        }];
         let prompt = engine.build_prompt("cheapest product", &schema);
         assert!(prompt.contains("products"));
         assert!(prompt.contains("price"));

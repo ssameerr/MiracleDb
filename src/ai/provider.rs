@@ -39,15 +39,21 @@ pub trait EmbeddingProvider: Send + Sync {
 mod tests {
     use super::*;
 
-    struct MockLlm { response: String }
-    struct MockEmbedder { dims: usize }
+    struct MockLlm {
+        response: String,
+    }
+    struct MockEmbedder {
+        dims: usize,
+    }
 
     #[async_trait::async_trait]
     impl LlmProvider for MockLlm {
         async fn complete(&self, _prompt: &str) -> Result<String, AiError> {
             Ok(self.response.clone())
         }
-        fn name(&self) -> &str { "mock" }
+        fn name(&self) -> &str {
+            "mock"
+        }
     }
 
     #[async_trait::async_trait]
@@ -55,13 +61,19 @@ mod tests {
         async fn embed(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, AiError> {
             Ok(texts.iter().map(|_| vec![0.1f32; self.dims]).collect())
         }
-        fn dimensions(&self) -> usize { self.dims }
-        fn name(&self) -> &str { "mock_embed" }
+        fn dimensions(&self) -> usize {
+            self.dims
+        }
+        fn name(&self) -> &str {
+            "mock_embed"
+        }
     }
 
     #[tokio::test]
     async fn test_llm_provider_trait() {
-        let llm = MockLlm { response: "SELECT * FROM users".to_string() };
+        let llm = MockLlm {
+            response: "SELECT * FROM users".to_string(),
+        };
         let result = llm.complete("show all users").await.unwrap();
         assert_eq!(result, "SELECT * FROM users");
         assert_eq!(llm.name(), "mock");

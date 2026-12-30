@@ -1,9 +1,9 @@
 //! Subscription Module - Logical replication subscriptions
 
+use crate::crypto::Crypto;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
-use crate::crypto::Crypto;
 
 /// Subscription definition
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -111,16 +111,20 @@ impl Subscription {
 impl ConnectionInfo {
     /// Encryption key for subscription passwords (derived from system secret)
     fn get_encryption_key() -> [u8; 32] {
-        let system_secret = std::env::var("MIRACLEDB_SYSTEM_SECRET")
-            .unwrap_or_else(|_| {
-                // Generate a stable key from hostname for development
-                // In production, MIRACLEDB_SYSTEM_SECRET must be set
-                let hostname = std::env::var("HOSTNAME")
-                    .or_else(|_| std::env::var("COMPUTERNAME"))
-                    .unwrap_or_else(|_| "miracledb".to_string());
-                format!("dev-key-{}-do-not-use-in-prod", hostname)
-            });
-        let key = Crypto::derive_key(system_secret.as_bytes(), b"subscription-password-key", 100_000, 32);
+        let system_secret = std::env::var("MIRACLEDB_SYSTEM_SECRET").unwrap_or_else(|_| {
+            // Generate a stable key from hostname for development
+            // In production, MIRACLEDB_SYSTEM_SECRET must be set
+            let hostname = std::env::var("HOSTNAME")
+                .or_else(|_| std::env::var("COMPUTERNAME"))
+                .unwrap_or_else(|_| "miracledb".to_string());
+            format!("dev-key-{}-do-not-use-in-prod", hostname)
+        });
+        let key = Crypto::derive_key(
+            system_secret.as_bytes(),
+            b"subscription-password-key",
+            100_000,
+            32,
+        );
         let mut arr = [0u8; 32];
         arr.copy_from_slice(&key);
         arr
@@ -139,8 +143,8 @@ impl ConnectionInfo {
 
     /// Set password with encryption
     pub fn with_password(mut self, password: &str) -> Self {
-        use aes_gcm::{Aes256Gcm, Key, Nonce};
         use aes_gcm::aead::{Aead, KeyInit};
+        use aes_gcm::{Aes256Gcm, Key, Nonce};
 
         let key_bytes = Self::get_encryption_key();
         let key = Key::<Aes256Gcm>::from_slice(&key_bytes);
@@ -164,8 +168,8 @@ impl ConnectionInfo {
 
     /// Decrypt and retrieve password
     fn decrypt_password(&self) -> Option<String> {
-        use aes_gcm::{Aes256Gcm, Key, Nonce};
         use aes_gcm::aead::{Aead, KeyInit};
+        use aes_gcm::{Aes256Gcm, Key, Nonce};
 
         let encrypted = self.encrypted_password.as_ref()?;
         let encrypted_bytes = Crypto::base64_decode(encrypted).ok()?;
@@ -180,7 +184,8 @@ impl ConnectionInfo {
         let cipher = Aes256Gcm::new(key);
         let nonce = Nonce::from_slice(nonce_bytes);
 
-        cipher.decrypt(nonce, ciphertext)
+        cipher
+            .decrypt(nonce, ciphertext)
             .ok()
             .and_then(|plaintext| String::from_utf8(plaintext).ok())
     }
@@ -238,7 +243,8 @@ impl SubscriptionManager {
         let mut subscriptions = self.subscriptions.write().await;
         let mut stats = self.stats.write().await;
 
-        subscriptions.remove(name)
+        subscriptions
+            .remove(name)
             .ok_or_else(|| format!("Subscription {} not found", name))?;
         stats.remove(name);
         Ok(())
@@ -260,11 +266,16 @@ impl SubscriptionManager {
     pub async fn set_enabled(&self, name: &str, enabled: bool) -> Result<(), String> {
         let mut subscriptions = self.subscriptions.write().await;
 
-        let sub = subscriptions.get_mut(name)
+        let sub = subscriptions
+            .get_mut(name)
             .ok_or_else(|| format!("Subscription {} not found", name))?;
 
         sub.enabled = enabled;
-        sub.state = if enabled { SubscriptionState::Ready } else { SubscriptionState::Disabled };
+        sub.state = if enabled {
+            SubscriptionState::Ready
+        } else {
+            SubscriptionState::Disabled
+        };
         Ok(())
     }
 
@@ -286,7 +297,8 @@ impl SubscriptionManager {
     pub async fn refresh(&self, name: &str, copy_data: bool) -> Result<(), String> {
         let mut subscriptions = self.subscriptions.write().await;
 
-        let sub = subscriptions.get_mut(name)
+        let sub = subscriptions
+            .get_mut(name)
             .ok_or_else(|| format!("Subscription {} not found", name))?;
 
         sub.state = if copy_data {

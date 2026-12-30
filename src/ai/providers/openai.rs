@@ -40,7 +40,8 @@ impl LlmProvider for OpenAiProvider {
             "temperature": 0.0
         });
 
-        let resp = self.client
+        let resp = self
+            .client
             .post(format!("{}/chat/completions", self.base_url))
             .bearer_auth(&self.api_key)
             .json(&body)
@@ -53,7 +54,9 @@ impl LlmProvider for OpenAiProvider {
         self.parse_response(&json)
     }
 
-    fn name(&self) -> &str { "openai" }
+    fn name(&self) -> &str {
+        "openai"
+    }
 }
 
 #[async_trait]
@@ -64,7 +67,8 @@ impl EmbeddingProvider for OpenAiProvider {
             "input": texts
         });
 
-        let resp = self.client
+        let resp = self
+            .client
             .post(format!("{}/embeddings", self.base_url))
             .bearer_auth(&self.api_key)
             .json(&body)
@@ -74,21 +78,32 @@ impl EmbeddingProvider for OpenAiProvider {
             .error_for_status()?;
 
         let json: Value = resp.json().await?;
-        let data = json.get("data")
+        let data = json
+            .get("data")
             .and_then(|v| v.as_array())
             .ok_or_else(|| AiError::Parse("Missing data array".to_string()))?;
 
-        data.iter().map(|item| {
-            item.get("embedding")
-                .and_then(|v| v.as_array())
-                .ok_or_else(|| AiError::Parse("Missing embedding".to_string()))
-                .map(|arr| arr.iter().filter_map(|v| v.as_f64().map(|f| f as f32)).collect())
-        }).collect()
+        data.iter()
+            .map(|item| {
+                item.get("embedding")
+                    .and_then(|v| v.as_array())
+                    .ok_or_else(|| AiError::Parse("Missing embedding".to_string()))
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_f64().map(|f| f as f32))
+                            .collect()
+                    })
+            })
+            .collect()
     }
 
-    fn dimensions(&self) -> usize { self.embedding_dims }
+    fn dimensions(&self) -> usize {
+        self.embedding_dims
+    }
 
-    fn name(&self) -> &str { "openai" }
+    fn name(&self) -> &str {
+        "openai"
+    }
 }
 
 #[cfg(test)]
@@ -120,6 +135,9 @@ mod tests {
         let raw = serde_json::json!({
             "choices": [{"message": {"content": "SELECT COUNT(*) FROM products"}}]
         });
-        assert_eq!(p.parse_response(&raw).unwrap(), "SELECT COUNT(*) FROM products");
+        assert_eq!(
+            p.parse_response(&raw).unwrap(),
+            "SELECT COUNT(*) FROM products"
+        );
     }
 }

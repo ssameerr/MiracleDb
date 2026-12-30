@@ -54,9 +54,9 @@ impl SpatialTableProvider {
         let indexes = manager.list_table_indexes(table_name);
 
         // Return first spatial index found
-        indexes.first().map(|metadata| {
-            (metadata.column_x.clone(), metadata.column_y.clone())
-        })
+        indexes
+            .first()
+            .map(|metadata| (metadata.column_x.clone(), metadata.column_y.clone()))
     }
 
     /// Check if expression contains spatial predicates
@@ -168,14 +168,14 @@ impl SpatialTableProvider {
                 filter.max_y,
             ) {
                 Ok(row_ids) => {
-                    tracing::info!(
-                        "Spatial index returned {} candidate rows",
-                        row_ids.len()
-                    );
+                    tracing::info!("Spatial index returned {} candidate rows", row_ids.len());
                     Some(row_ids)
                 }
                 Err(e) => {
-                    tracing::warn!("Spatial index query failed: {}, falling back to full scan", e);
+                    tracing::warn!(
+                        "Spatial index query failed: {}, falling back to full scan",
+                        e
+                    );
                     None
                 }
             }

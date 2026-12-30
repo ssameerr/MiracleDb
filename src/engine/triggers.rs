@@ -2,12 +2,12 @@
 //!
 //! Allows defining WASM functions that execute on data changes
 
+use datafusion::error::{DataFusionError, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
-use datafusion::error::{DataFusionError, Result};
-use tracing::{info, warn, error};
-use wasmer::{Store, Module, Instance, imports, Function, Value, TypedFunction};
 use tokio::sync::RwLock;
+use tracing::{error, info, warn};
+use wasmer::{imports, Function, Instance, Module, Store, TypedFunction, Value};
 
 /// Events that can trigger WASM execution
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -101,7 +101,7 @@ impl TriggerRegistry {
         wasm_module: Vec<u8>,
     ) -> Result<String> {
         let trigger_id = format!("{}_{:?}_{}", table, event, chrono::Utc::now().timestamp());
-        
+
         let trigger = Trigger {
             id: trigger_id.clone(),
             table: table.to_string(),
@@ -110,15 +110,18 @@ impl TriggerRegistry {
             enabled: true,
             created_at: chrono::Utc::now(),
         };
-        
+
         self.triggers
             .entry(table.to_string())
             .or_insert_with(HashMap::new)
             .entry(event)
             .or_insert_with(Vec::new)
             .push(trigger);
-        
-        info!("Registered trigger {} on {} for {:?}", trigger_id, table, event);
+
+        info!(
+            "Registered trigger {} on {} for {:?}",
+            trigger_id, table, event
+        );
         Ok(trigger_id)
     }
 
@@ -146,7 +149,10 @@ impl TriggerRegistry {
                 }
             }
         }
-        Err(DataFusionError::Execution(format!("Trigger {} not found", trigger_id)))
+        Err(DataFusionError::Execution(format!(
+            "Trigger {} not found",
+            trigger_id
+        )))
     }
 
     /// Fire triggers for an event
@@ -156,14 +162,15 @@ impl TriggerRegistry {
         event: TriggerEvent,
         context: TriggerContext,
     ) -> Result<TriggerResult> {
-        let triggers = self.triggers
+        let triggers = self
+            .triggers
             .get(table)
             .and_then(|t| t.get(&event))
             .map(|v| v.as_slice())
             .unwrap_or(&[]);
-        
+
         let mut current_row = context.new_row.clone();
-        
+
         for trigger in triggers.iter().filter(|t| t.enabled) {
             match self.execute_trigger(trigger, &context).await {
                 Ok(TriggerResult::Continue) => continue,
@@ -180,13 +187,13 @@ impl TriggerRegistry {
                 }
             }
         }
-        
+
         if let Some(modified_row) = current_row {
             if context.new_row.as_ref() != Some(&modified_row) {
                 return Ok(TriggerResult::Modify(modified_row));
             }
         }
-        
+
         Ok(TriggerResult::Continue)
     }
 
@@ -200,21 +207,21 @@ impl TriggerRegistry {
             "Executing trigger {} for {:?} on {}",
             trigger.id, trigger.event, trigger.table
         );
-        
+
         if trigger.wasm_module.is_empty() {
             return Ok(TriggerResult::Continue);
         }
-        
+
         // Check for WASM magic bytes (0x00 0x61 0x73 0x6D = \0asm)
         if trigger.wasm_module.len() > 8 && &trigger.wasm_module[..4] == b"\0asm" {
             // Real WASM module - execute with wasmer
             return self.execute_wasm_module(trigger, context).await;
         }
-        
+
         // Fallback: Interpret as simple bytecode
         self.execute_bytecode(trigger, context).await
     }
-    
+
     /// Execute a real WASM module using wasmer
     async fn execute_wasm_module(
         &self,
@@ -222,28 +229,37 @@ impl TriggerRegistry {
         context: &TriggerContext,
     ) -> Result<TriggerResult> {
         let mut store = self.store.write().await;
-        
+
         // Compile the module
         let module = match Module::new(&store, &trigger.wasm_module) {
             Ok(m) => m,
             Err(e) => {
-                error!("Failed to compile WASM module for trigger {}: {}", trigger.id, e);
-                return Err(DataFusionError::Execution(format!("WASM compile error: {}", e)));
+                error!(
+                    "Failed to compile WASM module for trigger {}: {}",
+                    trigger.id, e
+                );
+                return Err(DataFusionError::Execution(format!(
+                    "WASM compile error: {}",
+                    e
+                )));
             }
         };
-        
+
         // Create import object (no imports for now - sandboxed execution)
         let import_object = imports! {};
-        
+
         // Instantiate the module
         let instance = match Instance::new(&mut store, &module, &import_object) {
             Ok(i) => i,
             Err(e) => {
                 error!("Failed to instantiate WASM module: {}", e);
-                return Err(DataFusionError::Execution(format!("WASM instantiation error: {}", e)));
+                return Err(DataFusionError::Execution(format!(
+                    "WASM instantiation error: {}",
+                    e
+                )));
             }
         };
-        
+
         // Try to call the "trigger" or "main" export
         let func_name = if instance.exports.get_function("trigger").is_ok() {
             "trigger"
@@ -255,11 +271,13 @@ impl TriggerRegistry {
             warn!("No trigger/main/_start function found in WASM module");
             return Ok(TriggerResult::Continue);
         };
-        
+
         // Get the function
-        let func = instance.exports.get_function(func_name)
+        let func = instance
+            .exports
+            .get_function(func_name)
             .map_err(|e| DataFusionError::Execution(format!("Function lookup error: {}", e)))?;
-        
+
         // Call the function with no arguments, expect i32 result
         // 0 = Continue, 1 = Abort, 2+ = Modify
         match func.call(&mut store, &[]) {
@@ -272,7 +290,9 @@ impl TriggerRegistry {
                         }
                         1 => {
                             info!("WASM trigger returned: Abort");
-                            Ok(TriggerResult::Abort("Trigger aborted operation".to_string()))
+                            Ok(TriggerResult::Abort(
+                                "Trigger aborted operation".to_string(),
+                            ))
                         }
                         _ => {
                             info!("WASM trigger returned: Continue (code={})", result_code);
@@ -286,11 +306,14 @@ impl TriggerRegistry {
             }
             Err(e) => {
                 error!("WASM execution error: {}", e);
-                Err(DataFusionError::Execution(format!("WASM runtime error: {}", e)))
+                Err(DataFusionError::Execution(format!(
+                    "WASM runtime error: {}",
+                    e
+                )))
             }
         }
     }
-    
+
     /// Execute bytecode interpreter (fallback for simple opcodes)
     async fn execute_bytecode(
         &self,
@@ -303,9 +326,9 @@ impl TriggerRegistry {
         //   0x02 = MODIFY (modify row)
         //   0x10 = VALIDATE (check required field)
         //   0x20 = LOG (log and continue)
-        
+
         let opcode = trigger.wasm_module[0];
-        
+
         match opcode {
             0x00 => {
                 // NOP - continue without changes
@@ -324,7 +347,7 @@ impl TriggerRegistry {
                 // MODIFY - apply transformation
                 if let Some(ref new_row) = context.new_row {
                     let mut modified = new_row.clone();
-                    
+
                     // Apply simple transformations based on additional bytes
                     if trigger.wasm_module.len() > 1 {
                         let transform = trigger.wasm_module[1];
@@ -334,7 +357,7 @@ impl TriggerRegistry {
                                 if let Some(obj) = modified.as_object_mut() {
                                     obj.insert(
                                         "modified_at".to_string(),
-                                        serde_json::json!(chrono::Utc::now().to_rfc3339())
+                                        serde_json::json!(chrono::Utc::now().to_rfc3339()),
                                     );
                                 }
                             }
@@ -343,7 +366,7 @@ impl TriggerRegistry {
                                 if let Some(obj) = modified.as_object_mut() {
                                     obj.insert(
                                         "_trigger".to_string(),
-                                        serde_json::json!(trigger.id)
+                                        serde_json::json!(trigger.id),
                                     );
                                 }
                             }
@@ -360,7 +383,7 @@ impl TriggerRegistry {
                             _ => {}
                         }
                     }
-                    
+
                     Ok(TriggerResult::Modify(modified))
                 } else {
                     Ok(TriggerResult::Continue)
@@ -374,9 +397,10 @@ impl TriggerRegistry {
                         let field_name = String::from_utf8_lossy(field_bytes);
                         if let Some(obj) = new_row.as_object() {
                             if !obj.contains_key(field_name.as_ref()) {
-                                return Ok(TriggerResult::Abort(
-                                    format!("Required field '{}' is missing", field_name)
-                                ));
+                                return Ok(TriggerResult::Abort(format!(
+                                    "Required field '{}' is missing",
+                                    field_name
+                                )));
                             }
                         }
                     }
@@ -435,10 +459,12 @@ mod tests {
     #[tokio::test]
     async fn test_trigger_registration() {
         let mut registry = TriggerRegistry::new();
-        
-        let id = registry.register("users", TriggerEvent::AfterInsert, vec![0, 1, 2]).unwrap();
+
+        let id = registry
+            .register("users", TriggerEvent::AfterInsert, vec![0, 1, 2])
+            .unwrap();
         assert!(!id.is_empty());
-        
+
         let triggers = registry.list_triggers("users");
         assert_eq!(triggers.len(), 1);
     }
@@ -446,7 +472,7 @@ mod tests {
     #[tokio::test]
     async fn test_trigger_fire() {
         let registry = TriggerRegistry::new();
-        
+
         let context = TriggerContext {
             table: "users".to_string(),
             event: TriggerEvent::AfterInsert,
@@ -454,8 +480,38 @@ mod tests {
             new_row: Some(serde_json::json!({"id": 1, "name": "test"})),
             transaction_id: None,
         };
-        
-        let result = registry.fire("users", TriggerEvent::AfterInsert, context).await.unwrap();
+
+        let result = registry
+            .fire("users", TriggerEvent::AfterInsert, context)
+            .await
+            .unwrap();
         assert!(matches!(result, TriggerResult::Continue));
+    }
+
+    #[tokio::test]
+    async fn test_trigger_bytecode_abort() {
+        let mut registry = TriggerRegistry::new();
+        let mut bytecode = vec![0x01u8];
+        bytecode.extend_from_slice(b"blocked by policy");
+        registry
+            .register("orders", TriggerEvent::BeforeInsert, bytecode)
+            .unwrap();
+
+        let context = TriggerContext {
+            table: "orders".to_string(),
+            event: TriggerEvent::BeforeInsert,
+            old_row: None,
+            new_row: None,
+            transaction_id: None,
+        };
+
+        let result = registry
+            .fire("orders", TriggerEvent::BeforeInsert, context)
+            .await
+            .unwrap();
+        match result {
+            TriggerResult::Abort(reason) => assert_eq!(reason, "blocked by policy"),
+            other => panic!("expected TriggerResult::Abort, got {:?}", other),
+        }
     }
 }

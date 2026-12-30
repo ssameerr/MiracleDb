@@ -15,7 +15,9 @@ impl EmbeddingEngine {
     /// Embed a single text string.
     pub async fn embed_one(&self, text: &str) -> Result<Vec<f32>, AiError> {
         let vecs = self.provider.embed(&[text]).await?;
-        vecs.into_iter().next().ok_or_else(|| AiError::Parse("Empty embedding result".to_string()))
+        vecs.into_iter()
+            .next()
+            .ok_or_else(|| AiError::Parse("Empty embedding result".to_string()))
     }
 
     /// Embed a batch of texts.
@@ -60,7 +62,11 @@ mod tests {
         let engine = EmbeddingEngine::new(Arc::new(CandleEmbeddingProvider::new()));
         let vec = engine.embed_one("test normalization").await.unwrap();
         let norm: f32 = vec.iter().map(|x| x * x).sum::<f32>().sqrt();
-        assert!((norm - 1.0).abs() < 0.01, "Vector should be unit-normalized, got norm={}", norm);
+        assert!(
+            (norm - 1.0).abs() < 0.01,
+            "Vector should be unit-normalized, got norm={}",
+            norm
+        );
     }
 
     #[test]

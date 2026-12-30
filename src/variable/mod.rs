@@ -1,8 +1,8 @@
 //! Variable Module - Session and system variables
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Variable scope
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -28,9 +28,18 @@ pub struct VariableDefinition {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum VariableType {
     Boolean,
-    Integer { min: Option<i64>, max: Option<i64> },
-    Float { min: Option<f64>, max: Option<f64> },
-    String { max_length: Option<usize>, enum_values: Option<Vec<String>> },
+    Integer {
+        min: Option<i64>,
+        max: Option<i64>,
+    },
+    Float {
+        min: Option<f64>,
+        max: Option<f64>,
+    },
+    String {
+        max_length: Option<usize>,
+        enum_values: Option<Vec<String>>,
+    },
     Duration,
     Size,
 }
@@ -96,7 +105,10 @@ impl SystemVariables {
         self.define(VariableDefinition {
             name: "search_path".to_string(),
             scope: VariableScope::Session,
-            var_type: VariableType::String { max_length: None, enum_values: None },
+            var_type: VariableType::String {
+                max_length: None,
+                enum_values: None,
+            },
             default_value: serde_json::json!("public"),
             description: "Schema search path".to_string(),
             read_only: false,
@@ -118,7 +130,10 @@ impl SystemVariables {
         self.define(VariableDefinition {
             name: "max_connections".to_string(),
             scope: VariableScope::System,
-            var_type: VariableType::Integer { min: Some(1), max: Some(10000) },
+            var_type: VariableType::Integer {
+                min: Some(1),
+                max: Some(10000),
+            },
             default_value: serde_json::json!(100),
             description: "Maximum concurrent connections".to_string(),
             read_only: false,
@@ -139,13 +154,17 @@ impl SystemVariables {
     /// Get variable value
     pub async fn get(&self, name: &str) -> Option<serde_json::Value> {
         let values = self.values.read().await;
-        values.get(name).cloned()
+        values
+            .get(name)
+            .cloned()
             .or_else(|| self.definitions.get(name).map(|d| d.default_value.clone()))
     }
 
     /// Set variable value
     pub async fn set(&self, name: &str, value: serde_json::Value) -> Result<(), String> {
-        let def = self.definitions.get(name)
+        let def = self
+            .definitions
+            .get(name)
             .ok_or_else(|| format!("Unknown variable: {}", name))?;
 
         if def.read_only {
@@ -205,7 +224,9 @@ impl SystemVariables {
 
     /// Reset to default
     pub async fn reset(&self, name: &str) -> Result<(), String> {
-        let def = self.definitions.get(name)
+        let def = self
+            .definitions
+            .get(name)
             .ok_or_else(|| format!("Unknown variable: {}", name))?;
 
         let mut values = self.values.write().await;

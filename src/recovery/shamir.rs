@@ -3,9 +3,9 @@
 //! Implements social recovery where a secret is split into N shares
 //! and can be reconstructed from any T shares.
 
-use std::collections::HashMap;
-use serde::{Serialize, Deserialize};
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::crypto::Crypto;
@@ -116,7 +116,7 @@ impl ShamirRecovery {
     ) -> Result<Vec<RecoveryShare>, ShamirError> {
         if threshold == 0 || threshold > total_shares {
             return Err(ShamirError::ConfigError(
-                "Invalid threshold/total configuration".to_string()
+                "Invalid threshold/total configuration".to_string(),
             ));
         }
 
@@ -148,16 +148,19 @@ impl ShamirRecovery {
     /// Reconstruct secret from shares using Lagrange interpolation
     pub fn reconstruct(&self, shares: &[RecoveryShare]) -> Result<[u8; 32], ShamirError> {
         if shares.is_empty() {
-            return Err(ShamirError::InsufficientShares("No shares provided".to_string()));
+            return Err(ShamirError::InsufficientShares(
+                "No shares provided".to_string(),
+            ));
         }
 
         // Check for duplicate indices
         let mut seen_indices = std::collections::HashSet::new();
         for share in shares {
             if !seen_indices.insert(share.index) {
-                return Err(ShamirError::InvalidShare(
-                    format!("Duplicate share index: {}", share.index)
-                ));
+                return Err(ShamirError::InvalidShare(format!(
+                    "Duplicate share index: {}",
+                    share.index
+                )));
             }
         }
 
@@ -173,9 +176,8 @@ impl ShamirRecovery {
                 if i != j {
                     // L_i(0) = Π(0 - x_j) / Π(x_i - x_j) for j ≠ i
                     numerator = numerator.wrapping_mul(-(share_j.index as i128));
-                    denominator = denominator.wrapping_mul(
-                        (share_i.index as i128) - (share_j.index as i128)
-                    );
+                    denominator =
+                        denominator.wrapping_mul((share_i.index as i128) - (share_j.index as i128));
                 }
             }
 
@@ -214,11 +216,13 @@ impl ShamirRecovery {
         share: &RecoveryShare,
         guardian: &Guardian,
     ) -> Result<EncryptedShare, ShamirError> {
-        use aes_gcm::{Aes256Gcm, Key, Nonce};
         use aes_gcm::aead::{Aead, KeyInit};
+        use aes_gcm::{Aes256Gcm, Key, Nonce};
 
         // Encapsulate with guardian's Kyber public key
-        let encap = self.pqc.kyber_encapsulate(&guardian.kyber_public_key)
+        let encap = self
+            .pqc
+            .kyber_encapsulate(&guardian.kyber_public_key)
             .map_err(|e| ShamirError::CryptoError(format!("{:?}", e)))?;
 
         // Serialize share data
@@ -231,7 +235,8 @@ impl ShamirRecovery {
         let nonce_bytes = Crypto::random_bytes(12);
         let nonce = Nonce::from_slice(&nonce_bytes);
 
-        let ciphertext = cipher.encrypt(nonce, share_data.as_slice())
+        let ciphertext = cipher
+            .encrypt(nonce, share_data.as_slice())
             .map_err(|e| ShamirError::CryptoError(format!("Encryption failed: {:?}", e)))?;
 
         // Combine nonce + ciphertext
@@ -256,16 +261,20 @@ impl ShamirRecovery {
         encrypted: &EncryptedShare,
         kyber_secret_key: &[u8],
     ) -> Result<RecoveryShare, ShamirError> {
-        use aes_gcm::{Aes256Gcm, Key, Nonce};
         use aes_gcm::aead::{Aead, KeyInit};
+        use aes_gcm::{Aes256Gcm, Key, Nonce};
 
         // Decapsulate Kyber
-        let shared_secret = self.pqc.kyber_decapsulate(&encrypted.kyber_ciphertext, kyber_secret_key)
+        let shared_secret = self
+            .pqc
+            .kyber_decapsulate(&encrypted.kyber_ciphertext, kyber_secret_key)
             .map_err(|e| ShamirError::CryptoError(format!("{:?}", e)))?;
 
         // Decrypt share data
         if encrypted.encrypted_data.len() < 12 {
-            return Err(ShamirError::InvalidShare("Encrypted data too short".to_string()));
+            return Err(ShamirError::InvalidShare(
+                "Encrypted data too short".to_string(),
+            ));
         }
 
         let (nonce_bytes, ciphertext) = encrypted.encrypted_data.split_at(12);
@@ -273,7 +282,8 @@ impl ShamirRecovery {
         let cipher = Aes256Gcm::new(key);
         let nonce = Nonce::from_slice(nonce_bytes);
 
-        let share_data = cipher.decrypt(nonce, ciphertext)
+        let share_data = cipher
+            .decrypt(nonce, ciphertext)
             .map_err(|e| ShamirError::CryptoError(format!("Decryption failed: {:?}", e)))?;
 
         // Deserialize share
@@ -283,7 +293,9 @@ impl ShamirRecovery {
         // Verify hash
         let computed_hash: [u8; 32] = blake3::hash(&share.value).into();
         if computed_hash != encrypted.verification_hash {
-            return Err(ShamirError::InvalidShare("Verification hash mismatch".to_string()));
+            return Err(ShamirError::InvalidShare(
+                "Verification hash mismatch".to_string(),
+            ));
         }
 
         Ok(share)
@@ -300,9 +312,10 @@ impl ShamirRecovery {
         let total_shares = guardians.len() as u8;
 
         if threshold > total_shares {
-            return Err(ShamirError::ConfigError(
-                format!("Threshold {} > guardian count {}", threshold, total_shares)
-            ));
+            return Err(ShamirError::ConfigError(format!(
+                "Threshold {} > guardian count {}",
+                threshold, total_shares
+            )));
         }
 
         // Split the secret
@@ -366,13 +379,19 @@ impl KeyRecoverySession {
     }
 
     /// Add a recovered share
-    pub fn add_share(&mut self, share: RecoveryShare, guardian_id: &str) -> Result<(), ShamirError> {
+    pub fn add_share(
+        &mut self,
+        share: RecoveryShare,
+        guardian_id: &str,
+    ) -> Result<(), ShamirError> {
         if self.is_expired() {
             return Err(ShamirError::ConfigError("Session expired".to_string()));
         }
 
         if self.responded_guardians.contains(&guardian_id.to_string()) {
-            return Err(ShamirError::InvalidShare("Guardian already responded".to_string()));
+            return Err(ShamirError::InvalidShare(
+                "Guardian already responded".to_string(),
+            ));
         }
 
         self.shares.push(share);

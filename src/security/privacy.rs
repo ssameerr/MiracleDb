@@ -2,10 +2,10 @@
 //!
 //! Provides privacy-preserving query responses using Laplacian noise
 
+use super::SecurityError;
+use rand::Rng;
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use rand::Rng;
-use super::SecurityError;
 
 /// Differential Privacy engine
 pub struct DifferentialPrivacyEngine {
@@ -44,11 +44,11 @@ impl DifferentialPrivacyEngine {
     pub async fn consume_budget(&self, user_id: &str, cost: f64) -> Result<(), SecurityError> {
         let mut budgets = self.user_budgets.write().await;
         let remaining = budgets.entry(user_id.to_string()).or_insert(self.epsilon);
-        
+
         if *remaining < cost {
             return Err(SecurityError::PrivacyBudgetExceeded);
         }
-        
+
         *remaining -= cost;
         Ok(())
     }
@@ -78,12 +78,16 @@ impl DifferentialPrivacyEngine {
 
     /// Add noise to an average query
     pub fn noisy_avg(&self, sum: f64, count: i64, sensitivity: f64) -> f64 {
-        if count == 0 { return 0.0; }
+        if count == 0 {
+            return 0.0;
+        }
         let noisy_sum = self.add_laplace_noise(sum, sensitivity);
         noisy_sum / count as f64
     }
 }
 
 impl Default for DifferentialPrivacyEngine {
-    fn default() -> Self { Self::new(1.0) }
+    fn default() -> Self {
+        Self::new(1.0)
+    }
 }

@@ -1,8 +1,8 @@
 //! Checkpoint Module - Database checkpointing
 
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Checkpoint info
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -1,10 +1,10 @@
 //! Metrics Module - System metrics collection and export
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicI64, Ordering};
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Metric type
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -145,7 +145,8 @@ impl MetricsRegistry {
     pub async fn counter(&self, name: &str) -> Arc<Counter> {
         let full_name = format!("{}_{}", self.prefix, name);
         let mut counters = self.counters.write().await;
-        counters.entry(full_name.clone())
+        counters
+            .entry(full_name.clone())
             .or_insert_with(|| Arc::new(Counter::new(&full_name)))
             .clone()
     }
@@ -154,7 +155,8 @@ impl MetricsRegistry {
     pub async fn gauge(&self, name: &str) -> Arc<Gauge> {
         let full_name = format!("{}_{}", self.prefix, name);
         let mut gauges = self.gauges.write().await;
-        gauges.entry(full_name.clone())
+        gauges
+            .entry(full_name.clone())
             .or_insert_with(|| Arc::new(Gauge::new(&full_name)))
             .clone()
     }
@@ -163,7 +165,8 @@ impl MetricsRegistry {
     pub async fn histogram(&self, name: &str, buckets: Vec<f64>) -> Arc<Histogram> {
         let full_name = format!("{}_{}", self.prefix, name);
         let mut histograms = self.histograms.write().await;
-        histograms.entry(full_name.clone())
+        histograms
+            .entry(full_name.clone())
             .or_insert_with(|| Arc::new(Histogram::new(&full_name, buckets)))
             .clone()
     }
@@ -227,7 +230,9 @@ pub struct DatabaseMetrics {
 
 impl DatabaseMetrics {
     pub async fn new(registry: &MetricsRegistry) -> Self {
-        let buckets = vec![0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0];
+        let buckets = vec![
+            0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+        ];
         Self {
             queries_total: registry.counter("queries_total").await,
             queries_errors: registry.counter("queries_errors_total").await,
@@ -252,10 +257,16 @@ pub struct MLMetrics {
 #[cfg(feature = "nlp")]
 impl MLMetrics {
     pub async fn new(registry: &MetricsRegistry) -> Self {
-        let buckets = vec![0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0];
+        let buckets = vec![
+            0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+        ];
         Self {
-            model_load_duration: registry.histogram("ml_model_load_seconds", buckets.clone()).await,
-            embedding_generation_duration: registry.histogram("ml_embedding_generation_seconds", buckets).await,
+            model_load_duration: registry
+                .histogram("ml_model_load_seconds", buckets.clone())
+                .await,
+            embedding_generation_duration: registry
+                .histogram("ml_embedding_generation_seconds", buckets)
+                .await,
             embeddings_generated_total: registry.counter("ml_embeddings_generated_total").await,
             embedding_cache_hits_total: registry.counter("ml_embedding_cache_hits_total").await,
             embedding_cache_misses_total: registry.counter("ml_embedding_cache_misses_total").await,

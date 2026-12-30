@@ -1,8 +1,8 @@
 //! Slot Module - Replication slots
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Replication slot type
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,7 +127,8 @@ impl SlotManager {
         let mut slots = self.slots.write().await;
         let mut stats = self.stats.write().await;
 
-        let slot = slots.get(name)
+        let slot = slots
+            .get(name)
             .ok_or_else(|| format!("Slot {} not found", name))?;
 
         if slot.active {
@@ -148,7 +149,8 @@ impl SlotManager {
     /// List slots
     pub async fn list(&self, slot_type: Option<SlotType>) -> Vec<ReplicationSlot> {
         let slots = self.slots.read().await;
-        slots.values()
+        slots
+            .values()
             .filter(|s| slot_type.map(|t| s.slot_type == t).unwrap_or(true))
             .cloned()
             .collect()
@@ -158,7 +160,8 @@ impl SlotManager {
     pub async fn activate(&self, name: &str) -> Result<(), String> {
         let mut slots = self.slots.write().await;
 
-        let slot = slots.get_mut(name)
+        let slot = slots
+            .get_mut(name)
             .ok_or_else(|| format!("Slot {} not found", name))?;
 
         if slot.active {
@@ -181,7 +184,8 @@ impl SlotManager {
     pub async fn advance(&self, name: &str, lsn: &str) -> Result<(), String> {
         let mut slots = self.slots.write().await;
 
-        let slot = slots.get_mut(name)
+        let slot = slots
+            .get_mut(name)
             .ok_or_else(|| format!("Slot {} not found", name))?;
 
         slot.confirmed_flush_lsn = Some(lsn.to_string());
@@ -197,7 +201,9 @@ impl SlotManager {
     /// Update statistics
     pub async fn update_stats(&self, name: &str, delta: SlotStats) {
         let mut stats = self.stats.write().await;
-        let entry = stats.entry(name.to_string()).or_insert_with(SlotStats::default);
+        let entry = stats
+            .entry(name.to_string())
+            .or_insert_with(SlotStats::default);
         entry.spill_txns += delta.spill_txns;
         entry.spill_bytes += delta.spill_bytes;
         entry.total_txns += delta.total_txns;

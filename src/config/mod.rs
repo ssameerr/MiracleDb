@@ -1,9 +1,9 @@
 //! Config Module - Configuration management
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Main configuration
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -160,9 +160,10 @@ impl ConfigManager {
 
     /// Load from file
     pub async fn load(&mut self, path: &str) -> Result<(), String> {
-        let content = tokio::fs::read_to_string(path).await
+        let content = tokio::fs::read_to_string(path)
+            .await
             .map_err(|e| format!("Failed to read config: {}", e))?;
-        
+
         let config: Config = if path.ends_with(".toml") {
             toml::from_str(&content).map_err(|e| format!("Invalid TOML: {}", e))?
         } else if path.ends_with(".json") {
@@ -209,9 +210,10 @@ impl ConfigManager {
     /// Reload config from file
     pub async fn reload(&self) -> Result<(), String> {
         if let Some(path) = &self.config_path {
-            let content = tokio::fs::read_to_string(path).await
+            let content = tokio::fs::read_to_string(path)
+                .await
                 .map_err(|e| format!("Failed to read config: {}", e))?;
-            
+
             let config: Config = if path.ends_with(".toml") {
                 toml::from_str(&content).map_err(|e| format!("Invalid TOML: {}", e))?
             } else {
@@ -251,8 +253,7 @@ impl ConfigManager {
     /// Export config as TOML
     pub async fn export_toml(&self) -> Result<String, String> {
         let config = self.config.read().await;
-        toml::to_string_pretty(&*config)
-            .map_err(|e| format!("Failed to serialize: {}", e))
+        toml::to_string_pretty(&*config).map_err(|e| format!("Failed to serialize: {}", e))
     }
 }
 

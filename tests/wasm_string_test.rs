@@ -2,21 +2,21 @@
 //!
 //! Tests string parameter and return value support in WASM UDFs
 
-use std::sync::Arc;
+use datafusion::arrow::array::Array;
 use datafusion::prelude::*;
 use miracledb::udf::wasm::WasmUdfManager;
 
 /// Helper to load the strings WASM module
-fn load_strings_module(manager: &Arc<WasmUdfManager>) {
+fn load_strings_module(manager: &mut WasmUdfManager) {
     let wasm_bytes = include_bytes!("../test_data/strings.wasm");
-    manager.load_module("strings", wasm_bytes.to_vec())
+    manager.load_module("strings", wasm_bytes)
         .expect("Failed to load strings module");
 }
 
 #[tokio::test]
 async fn test_uppercase_string() {
-    let manager = Arc::new(WasmUdfManager::new());
-    load_strings_module(&manager);
+    let mut manager = WasmUdfManager::new();
+    load_strings_module(&mut manager);
 
     let ctx = SessionContext::new();
     manager.register_function(&ctx, "strings", "uppercase", "upper")
@@ -41,8 +41,8 @@ async fn test_uppercase_string() {
 
 #[tokio::test]
 async fn test_lowercase_string() {
-    let manager = Arc::new(WasmUdfManager::new());
-    load_strings_module(&manager);
+    let mut manager = WasmUdfManager::new();
+    load_strings_module(&mut manager);
 
     let ctx = SessionContext::new();
     manager.register_function(&ctx, "strings", "lowercase", "lower")
@@ -62,8 +62,8 @@ async fn test_lowercase_string() {
 
 #[tokio::test]
 async fn test_concat_two_strings() {
-    let manager = Arc::new(WasmUdfManager::new());
-    load_strings_module(&manager);
+    let mut manager = WasmUdfManager::new();
+    load_strings_module(&mut manager);
 
     let ctx = SessionContext::new();
     manager.register_function(&ctx, "strings", "concat", "str_concat")
@@ -83,8 +83,8 @@ async fn test_concat_two_strings() {
 
 #[tokio::test]
 async fn test_substring_mixed_types() {
-    let manager = Arc::new(WasmUdfManager::new());
-    load_strings_module(&manager);
+    let mut manager = WasmUdfManager::new();
+    load_strings_module(&mut manager);
 
     let ctx = SessionContext::new();
     manager.register_function(&ctx, "strings", "substring", "substr")
@@ -105,8 +105,8 @@ async fn test_substring_mixed_types() {
 
 #[tokio::test]
 async fn test_str_length_mixed_types() {
-    let manager = Arc::new(WasmUdfManager::new());
-    load_strings_module(&manager);
+    let mut manager = WasmUdfManager::new();
+    load_strings_module(&mut manager);
 
     let ctx = SessionContext::new();
     manager.register_function(&ctx, "strings", "str_length", "strlen")
@@ -127,8 +127,8 @@ async fn test_str_length_mixed_types() {
 
 #[tokio::test]
 async fn test_repeat_string_mixed_types() {
-    let manager = Arc::new(WasmUdfManager::new());
-    load_strings_module(&manager);
+    let mut manager = WasmUdfManager::new();
+    load_strings_module(&mut manager);
 
     let ctx = SessionContext::new();
     manager.register_function(&ctx, "strings", "repeat_string", "str_repeat")
@@ -148,8 +148,8 @@ async fn test_repeat_string_mixed_types() {
 
 #[tokio::test]
 async fn test_empty_string() {
-    let manager = Arc::new(WasmUdfManager::new());
-    load_strings_module(&manager);
+    let mut manager = WasmUdfManager::new();
+    load_strings_module(&mut manager);
 
     let ctx = SessionContext::new();
     manager.register_function(&ctx, "strings", "uppercase", "upper")
@@ -169,8 +169,8 @@ async fn test_empty_string() {
 
 #[tokio::test]
 async fn test_unicode_strings() {
-    let manager = Arc::new(WasmUdfManager::new());
-    load_strings_module(&manager);
+    let mut manager = WasmUdfManager::new();
+    load_strings_module(&mut manager);
 
     let ctx = SessionContext::new();
     manager.register_function(&ctx, "strings", "uppercase", "upper")
@@ -192,8 +192,8 @@ async fn test_unicode_strings() {
 
 #[tokio::test]
 async fn test_null_handling_single_arg() {
-    let manager = Arc::new(WasmUdfManager::new());
-    load_strings_module(&manager);
+    let mut manager = WasmUdfManager::new();
+    load_strings_module(&mut manager);
 
     let ctx = SessionContext::new();
     manager.register_function(&ctx, "strings", "uppercase", "upper")
@@ -222,8 +222,8 @@ async fn test_null_handling_single_arg() {
 
 #[tokio::test]
 async fn test_null_handling_multi_arg() {
-    let manager = Arc::new(WasmUdfManager::new());
-    load_strings_module(&manager);
+    let mut manager = WasmUdfManager::new();
+    load_strings_module(&mut manager);
 
     let ctx = SessionContext::new();
     manager.register_function(&ctx, "strings", "concat", "str_concat")
@@ -250,8 +250,8 @@ async fn test_null_handling_multi_arg() {
 
 #[tokio::test]
 async fn test_multiple_rows() {
-    let manager = Arc::new(WasmUdfManager::new());
-    load_strings_module(&manager);
+    let mut manager = WasmUdfManager::new();
+    load_strings_module(&mut manager);
 
     let ctx = SessionContext::new();
     manager.register_function(&ctx, "strings", "uppercase", "upper")
@@ -281,8 +281,8 @@ async fn test_multiple_rows() {
 
 #[tokio::test]
 async fn test_large_string() {
-    let manager = Arc::new(WasmUdfManager::new());
-    load_strings_module(&manager);
+    let mut manager = WasmUdfManager::new();
+    load_strings_module(&mut manager);
 
     let ctx = SessionContext::new();
     manager.register_function(&ctx, "strings", "str_length", "strlen")
@@ -306,8 +306,8 @@ async fn test_large_string() {
 
 #[tokio::test]
 async fn test_substring_edge_cases() {
-    let manager = Arc::new(WasmUdfManager::new());
-    load_strings_module(&manager);
+    let mut manager = WasmUdfManager::new();
+    load_strings_module(&mut manager);
 
     let ctx = SessionContext::new();
     manager.register_function(&ctx, "strings", "substring", "substr")
@@ -337,8 +337,8 @@ async fn test_substring_edge_cases() {
 
 #[tokio::test]
 async fn test_repeat_edge_cases() {
-    let manager = Arc::new(WasmUdfManager::new());
-    load_strings_module(&manager);
+    let mut manager = WasmUdfManager::new();
+    load_strings_module(&mut manager);
 
     let ctx = SessionContext::new();
     manager.register_function(&ctx, "strings", "repeat_string", "str_repeat")
@@ -359,8 +359,8 @@ async fn test_repeat_edge_cases() {
 
 #[tokio::test]
 async fn test_concat_with_table_data() {
-    let manager = Arc::new(WasmUdfManager::new());
-    load_strings_module(&manager);
+    let mut manager = WasmUdfManager::new();
+    load_strings_module(&mut manager);
 
     let ctx = SessionContext::new();
     manager.register_function(&ctx, "strings", "concat", "str_concat")

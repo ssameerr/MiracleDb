@@ -1,9 +1,14 @@
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
-use serde::{Serialize, Deserialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum FeatureType { Numerical, Categorical, Text, Embedding(usize) }
+pub enum FeatureType {
+    Numerical,
+    Categorical,
+    Text,
+    Embedding(usize),
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FeatureDefinition {
@@ -27,10 +32,15 @@ pub struct FeatureStore {
 
 impl FeatureStore {
     pub fn new() -> Self {
-        Self { groups: Arc::new(RwLock::new(HashMap::new())) }
+        Self {
+            groups: Arc::new(RwLock::new(HashMap::new())),
+        }
     }
     pub fn register_group(&self, group: FeatureGroup) {
-        self.groups.write().unwrap().insert(group.name.clone(), group);
+        self.groups
+            .write()
+            .unwrap()
+            .insert(group.name.clone(), group);
     }
     pub fn get_group(&self, name: &str) -> Option<FeatureGroup> {
         self.groups.read().unwrap().get(name).cloned()

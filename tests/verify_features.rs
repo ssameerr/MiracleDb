@@ -2,9 +2,9 @@
 mod tests {
     use miracledb::nlp::TextToSql;
     use miracledb::quality::{QualityEngine, ValidationRule, RuleType};
-    use miracledb::governance::{PIIDetector, DataClassification};
+    use miracledb::governance::PIIDetector;
+    use miracledb::financial::decimal::Decimal;
     use miracledb::financial::{Ledger, Transaction, Entry};
-    use miracledb::healthcare::FhirStore;
 
     #[test]
     fn test_nlp_translation() {
@@ -48,12 +48,12 @@ mod tests {
             date: 100,
             description: "Test".to_string(),
             entries: vec![
-                Entry { account: "Cash".to_string(), debit: Some(100.0), credit: None },
-                Entry { account: "Sales".to_string(), debit: None, credit: Some(100.0) },
+                Entry { account: "Cash".to_string(), debit: Some(Decimal::from_f64(100.0)), credit: None },
+                Entry { account: "Sales".to_string(), debit: None, credit: Some(Decimal::from_f64(100.0)) },
             ],
         };
         
         assert!(ledger.record(tx).is_ok());
-        assert_eq!(ledger.balance("Cash"), 100.0);
+        assert_eq!(ledger.balance("Cash"), Decimal::from_f64(100.0));
     }
 }

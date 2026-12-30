@@ -1,10 +1,10 @@
 //! Health Module - System health monitoring and diagnostics
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Overall system health status
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -83,15 +83,17 @@ impl HealthMonitor {
 
         for (name, check_fn) in checks.iter() {
             let result = check_fn();
-            
+
             if result.status == HealthStatus::Unhealthy {
                 overall_status = HealthStatus::Unhealthy;
-            } else if result.status == HealthStatus::Degraded && overall_status != HealthStatus::Unhealthy {
+            } else if result.status == HealthStatus::Degraded
+                && overall_status != HealthStatus::Unhealthy
+            {
                 overall_status = HealthStatus::Degraded;
             }
 
             components.insert(name.clone(), result.clone());
-            
+
             let mut last_results = self.last_results.write().await;
             last_results.insert(name.clone(), result);
         }
@@ -147,29 +149,39 @@ impl Default for HealthMonitor {
 }
 
 /// Create standard health checks
-pub fn create_standard_checks() -> Vec<(&'static str, Box<dyn Fn() -> ComponentHealth + Send + Sync>)> {
+pub fn create_standard_checks(
+) -> Vec<(&'static str, Box<dyn Fn() -> ComponentHealth + Send + Sync>)> {
     vec![
-        ("storage", Box::new(|| ComponentHealth {
-            name: "storage".to_string(),
-            status: HealthStatus::Healthy,
-            latency_ms: Some(1),
-            message: None,
-            last_check: chrono::Utc::now().timestamp(),
-        })),
-        ("query_engine", Box::new(|| ComponentHealth {
-            name: "query_engine".to_string(),
-            status: HealthStatus::Healthy,
-            latency_ms: Some(1),
-            message: None,
-            last_check: chrono::Utc::now().timestamp(),
-        })),
-        ("cache", Box::new(|| ComponentHealth {
-            name: "cache".to_string(),
-            status: HealthStatus::Healthy,
-            latency_ms: Some(0),
-            message: None,
-            last_check: chrono::Utc::now().timestamp(),
-        })),
+        (
+            "storage",
+            Box::new(|| ComponentHealth {
+                name: "storage".to_string(),
+                status: HealthStatus::Healthy,
+                latency_ms: Some(1),
+                message: None,
+                last_check: chrono::Utc::now().timestamp(),
+            }),
+        ),
+        (
+            "query_engine",
+            Box::new(|| ComponentHealth {
+                name: "query_engine".to_string(),
+                status: HealthStatus::Healthy,
+                latency_ms: Some(1),
+                message: None,
+                last_check: chrono::Utc::now().timestamp(),
+            }),
+        ),
+        (
+            "cache",
+            Box::new(|| ComponentHealth {
+                name: "cache".to_string(),
+                status: HealthStatus::Healthy,
+                latency_ms: Some(0),
+                message: None,
+                last_check: chrono::Utc::now().timestamp(),
+            }),
+        ),
     ]
 }
 
@@ -180,14 +192,16 @@ mod tests {
     #[tokio::test]
     async fn test_health_monitor() {
         let monitor = HealthMonitor::new();
-        
-        monitor.register_check("test", || ComponentHealth {
-            name: "test".to_string(),
-            status: HealthStatus::Healthy,
-            latency_ms: Some(5),
-            message: None,
-            last_check: chrono::Utc::now().timestamp(),
-        }).await;
+
+        monitor
+            .register_check("test", || ComponentHealth {
+                name: "test".to_string(),
+                status: HealthStatus::Healthy,
+                latency_ms: Some(5),
+                message: None,
+                last_check: chrono::Utc::now().timestamp(),
+            })
+            .await;
 
         let health = monitor.check_all().await;
         assert_eq!(health.status, HealthStatus::Healthy);

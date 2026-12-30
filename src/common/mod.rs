@@ -1,5 +1,5 @@
-use serde::{Serialize, Deserialize};
-// use datafusion::common::ScalarValue; // Avoiding direct dependency on datafusion here if possible to keep executor light? 
+use serde::{Deserialize, Serialize};
+// use datafusion::common::ScalarValue; // Avoiding direct dependency on datafusion here if possible to keep executor light?
 // No, executor will need it if we want full compat. But `executor` is my custom one.
 // Let's keep `SimpleValue` pure Rust for now, and have `table_provider` convert to `ScalarValue`.
 

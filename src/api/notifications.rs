@@ -1,15 +1,14 @@
 //! Notification API - REST endpoints for system and user notifications
 
-use std::sync::Arc;
+use crate::notification::{AlertRule, Notification, NotificationManager, Priority};
 use axum::{
-    Router,
-    routing::{get, post},
     extract::{Extension, Path, Query},
     http::StatusCode,
-    Json,
+    routing::{get, post},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use crate::notification::{NotificationManager, Notification, Priority, AlertRule};
+use std::sync::Arc;
 
 /// Notification API state
 #[derive(Clone)]
@@ -176,12 +175,13 @@ async fn list_notifications(
 ) -> Json<ApiResponse<NotificationListResponse>> {
     let limit = filter.limit.unwrap_or(50);
     let offset = filter.offset.unwrap_or(0);
-    
+
     // Get history from manager
     let history = state.manager.get_history(1000).await;
-    
+
     // Apply filters
-    let filtered: Vec<&Notification> = history.iter()
+    let filtered: Vec<&Notification> = history
+        .iter()
         .filter(|n| {
             // Priority filter
             if let Some(ref p) = filter.priority {
@@ -199,16 +199,17 @@ async fn list_notifications(
             true
         })
         .collect();
-    
+
     let total = filtered.len();
-    
+
     // Apply pagination
-    let paginated: Vec<NotificationResponse> = filtered.into_iter()
+    let paginated: Vec<NotificationResponse> = filtered
+        .into_iter()
         .skip(offset)
         .take(limit)
         .map(|n| n.into())
         .collect();
-    
+
     Json(ApiResponse::success(NotificationListResponse {
         notifications: paginated,
         total,
@@ -223,7 +224,7 @@ async fn get_notification(
     Path(id): Path<String>,
 ) -> Result<Json<ApiResponse<NotificationResponse>>, (StatusCode, Json<ApiResponse<()>>)> {
     let history = state.manager.get_history(1000).await;
-    
+
     match history.iter().find(|n| n.id == id) {
         Some(notification) => Ok(Json(ApiResponse::success(notification.into()))),
         None => Err((
@@ -240,19 +241,20 @@ async fn get_system_notifications(
 ) -> Json<ApiResponse<NotificationListResponse>> {
     let limit = filter.limit.unwrap_or(50);
     let offset = filter.offset.unwrap_or(0);
-    
+
     let history = state.manager.get_history(1000).await;
-    
+
     // Filter for system notifications
-    let system_notifs: Vec<NotificationResponse> = history.iter()
+    let system_notifs: Vec<NotificationResponse> = history
+        .iter()
         .filter(|n| n.source == "system" || n.source == "alert_manager")
         .skip(offset)
         .take(limit)
         .map(|n| n.into())
         .collect();
-    
+
     let total = system_notifs.len();
-    
+
     Json(ApiResponse::success(NotificationListResponse {
         notifications: system_notifs,
         total,
@@ -269,21 +271,25 @@ async fn get_user_notifications(
 ) -> Json<ApiResponse<NotificationListResponse>> {
     let limit = filter.limit.unwrap_or(50);
     let offset = filter.offset.unwrap_or(0);
-    
+
     let history = state.manager.get_history(1000).await;
-    
+
     // Filter for user-specific notifications (check metadata for user_id)
-    let user_notifs: Vec<NotificationResponse> = history.iter()
+    let user_notifs: Vec<NotificationResponse> = history
+        .iter()
         .filter(|n| {
-            n.metadata.get("user_id").map(|u| u == &user_id).unwrap_or(false)
+            n.metadata
+                .get("user_id")
+                .map(|u| u == &user_id)
+                .unwrap_or(false)
         })
         .skip(offset)
         .take(limit)
         .map(|n| n.into())
         .collect();
-    
+
     let total = user_notifs.len();
-    
+
     Json(ApiResponse::success(NotificationListResponse {
         notifications: user_notifs,
         total,
@@ -304,12 +310,12 @@ async fn create_notification(
         "critical" => Priority::Critical,
         _ => Priority::Normal,
     };
-    
+
     let mut metadata = req.metadata;
     if let Some(user_id) = req.user_id {
         metadata.insert("user_id".to_string(), user_id);
     }
-    
+
     let notification = Notification {
         id: uuid::Uuid::new_v4().to_string(),
         title: req.title,
@@ -319,9 +325,9 @@ async fn create_notification(
         timestamp: chrono::Utc::now().timestamp(),
         metadata,
     };
-    
+
     let response: NotificationResponse = (&notification).into();
-    
+
     match state.manager.send(notification).await {
         Ok(_) => Ok(Json(ApiResponse::success(response))),
         Err(e) => Err((
@@ -332,9 +338,7 @@ async fn create_notification(
 }
 
 /// Mark a notification as read (placeholder - would need persistence layer)
-async fn mark_as_read(
-    Path(id): Path<String>,
-) -> Json<ApiResponse<serde_json::Value>> {
+async fn mark_as_read(Path(id): Path<String>) -> Json<ApiResponse<serde_json::Value>> {
     // In a full implementation, this would update a read status in a persistence layer
     Json(ApiResponse::success(serde_json::json!({
         "notification_id": id,
@@ -367,9 +371,9 @@ mod tests {
             timestamp: 1234567890,
             metadata: std::collections::HashMap::new(),
         };
-        
+
         let response: NotificationResponse = (&notification).into();
-        
+
         assert_eq!(response.id, "test-123");
         assert_eq!(response.title, "Test Title");
         assert_eq!(response.priority, "High");

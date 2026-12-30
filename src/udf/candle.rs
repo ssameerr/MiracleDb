@@ -39,7 +39,8 @@ pub fn create_candle_embed_udf(engine: Arc<CandleEngine>) -> ScalarUDF {
     let candle_embed = make_scalar_function(move |args: &[ArrayRef]| {
         if args.is_empty() || args.len() > 2 {
             return Err(DataFusionError::Execution(
-                "candle_embed() requires 1 or 2 arguments: (text) or (model_name, text)".to_string(),
+                "candle_embed() requires 1 or 2 arguments: (text) or (model_name, text)"
+                    .to_string(),
             ));
         }
 
@@ -55,7 +56,9 @@ pub fn create_candle_embed_udf(engine: Arc<CandleEngine>) -> ScalarUDF {
                 .as_any()
                 .downcast_ref::<StringArray>()
                 .ok_or_else(|| {
-                    DataFusionError::Execution("First argument (model_name) must be VARCHAR".to_string())
+                    DataFusionError::Execution(
+                        "First argument (model_name) must be VARCHAR".to_string(),
+                    )
                 })?;
 
             let model = if !model_array.is_null(0) {
@@ -75,7 +78,10 @@ pub fn create_candle_embed_udf(engine: Arc<CandleEngine>) -> ScalarUDF {
                 DataFusionError::Execution("Text argument must be VARCHAR".to_string())
             })?;
 
-        debug!("Candle embed: generating embeddings for {} texts using model '{}'", num_rows, model_name);
+        debug!(
+            "Candle embed: generating embeddings for {} texts using model '{}'",
+            num_rows, model_name
+        );
 
         // Generate embeddings for each text
         let embeddings: Vec<Vec<f32>> = texts
@@ -156,13 +162,17 @@ pub fn create_candle_predict_udf(engine: Arc<CandleEngine>) -> ScalarUDF {
             .as_any()
             .downcast_ref::<StringArray>()
             .ok_or_else(|| {
-                DataFusionError::Execution("First argument (model_name) must be VARCHAR".to_string())
+                DataFusionError::Execution(
+                    "First argument (model_name) must be VARCHAR".to_string(),
+                )
             })?;
 
         let model_name = if !model_array.is_null(0) {
             model_array.value(0).to_string()
         } else {
-            return Err(DataFusionError::Execution("Model name cannot be NULL".to_string()));
+            return Err(DataFusionError::Execution(
+                "Model name cannot be NULL".to_string(),
+            ));
         };
 
         // Parse features (for now, expect Float32Array)
@@ -170,12 +180,17 @@ pub fn create_candle_predict_udf(engine: Arc<CandleEngine>) -> ScalarUDF {
             .as_any()
             .downcast_ref::<Float32Array>()
             .ok_or_else(|| {
-                DataFusionError::Execution("Second argument (features) must be ARRAY<FLOAT>".to_string())
+                DataFusionError::Execution(
+                    "Second argument (features) must be ARRAY<FLOAT>".to_string(),
+                )
             })?;
 
         // Note: Candle inference for prediction is not yet implemented
         // This would require a different model type (classifier, not just embeddings)
-        warn!("candle_predict() called for model '{}' but prediction models not yet supported", model_name);
+        warn!(
+            "candle_predict() called for model '{}' but prediction models not yet supported",
+            model_name
+        );
 
         let num_rows = features.len();
         let predictions: Vec<f32> = vec![0.0; num_rows];
@@ -189,9 +204,8 @@ pub fn create_candle_predict_udf(engine: Arc<CandleEngine>) -> ScalarUDF {
             vec![DataType::Utf8, DataType::Float32],
             Volatility::Volatile,
         ),
-        &(Arc::new(|_args: &[DataType]| {
-            Ok(Arc::new(DataType::Float32))
-        }) as Arc<dyn Fn(&[DataType]) -> Result<Arc<DataType>> + Send + Sync>),
+        &(Arc::new(|_args: &[DataType]| Ok(Arc::new(DataType::Float32)))
+            as Arc<dyn Fn(&[DataType]) -> Result<Arc<DataType>> + Send + Sync>),
         &candle_predict,
     )
 }
@@ -244,19 +258,14 @@ pub fn create_candle_load_model_udf(engine: Arc<CandleEngine>) -> ScalarUDF {
             .as_any()
             .downcast_ref::<StringArray>()
             .ok_or_else(|| {
-                DataFusionError::Execution(
-                    "Third argument (cache_dir) must be VARCHAR".to_string(),
-                )
+                DataFusionError::Execution("Third argument (cache_dir) must be VARCHAR".to_string())
             })?;
 
         let num_rows = hf_model_id_arr.len();
         let mut results: Vec<Option<String>> = Vec::with_capacity(num_rows);
 
         for i in 0..num_rows {
-            if hf_model_id_arr.is_null(i)
-                || model_name_arr.is_null(i)
-                || cache_dir_arr.is_null(i)
-            {
+            if hf_model_id_arr.is_null(i) || model_name_arr.is_null(i) || cache_dir_arr.is_null(i) {
                 results.push(Some("error: NULL argument".to_string()));
                 continue;
             }
@@ -271,9 +280,8 @@ pub fn create_candle_load_model_udf(engine: Arc<CandleEngine>) -> ScalarUDF {
             );
 
             // Use the async-to-sync bridge to drive the async download.
-            let result = block_on_candle(
-                engine_clone.download_model_from_hf(hf_id, model_name, cache_dir),
-            );
+            let result =
+                block_on_candle(engine_clone.download_model_from_hf(hf_id, model_name, cache_dir));
 
             match result {
                 Ok(()) => {
@@ -306,7 +314,10 @@ pub fn create_candle_load_model_udf(engine: Arc<CandleEngine>) -> ScalarUDF {
 ///
 /// This function registers all Candle-based ML UDFs with the DataFusion context.
 /// Requires the 'nlp' feature to be enabled.
-pub fn register_candle_functions(ctx: &datafusion::prelude::SessionContext, engine: Arc<CandleEngine>) {
+pub fn register_candle_functions(
+    ctx: &datafusion::prelude::SessionContext,
+    engine: Arc<CandleEngine>,
+) {
     // Register embedding function
     ctx.register_udf(create_candle_embed_udf(engine.clone()));
 

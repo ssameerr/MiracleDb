@@ -1,9 +1,9 @@
 //! Planner Module - Query planner
 //! Transforms AST into a Logical Plan
 
-use std::sync::Arc;
-use sqlparser::ast::{Statement, Query, SetExpr, TableFactor, Expr, SelectItem, Ident};
 use crate::catalog::Catalog;
+use sqlparser::ast::{Expr, Ident, Query, SelectItem, SetExpr, Statement, TableFactor};
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub enum LogicalPlan {
@@ -37,16 +37,25 @@ impl Planner {
         match stmt {
             Statement::CreateTable { name, columns, .. } => {
                 let table_name = name.to_string();
-                let cols = columns.iter()
+                let cols = columns
+                    .iter()
                     .map(|c| (c.name.to_string(), c.data_type.to_string()))
                     .collect();
-                Ok(LogicalPlan::CreateTable { name: table_name, columns: cols })
+                Ok(LogicalPlan::CreateTable {
+                    name: table_name,
+                    columns: cols,
+                })
             }
-            Statement::Insert { table_name, source, .. } => {
+            Statement::Insert {
+                table_name, source, ..
+            } => {
                 let name = table_name.to_string();
-                let oid = self.catalog.get_table_oid(&name).await
+                let oid = self
+                    .catalog
+                    .get_table_oid(&name)
+                    .await
                     .ok_or(format!("Table {} not found", name))?;
-                
+
                 // Extract values from source (Box<Query>)
                 let values = if let Some(query) = source {
                     self.extract_values(*query)?
@@ -54,15 +63,13 @@ impl Planner {
                     return Err("INSERT without values".to_string());
                 };
 
-                Ok(LogicalPlan::Insert { 
-                    table_name: name, 
-                    table_oid: oid, 
-                    values 
+                Ok(LogicalPlan::Insert {
+                    table_name: name,
+                    table_oid: oid,
+                    values,
                 })
             }
-            Statement::Query(query) => {
-                self.plan_query(*query).await
-            }
+            Statement::Query(query) => self.plan_query(*query).await,
             _ => Err("Unsupported statement".to_string()),
         }
     }
@@ -80,14 +87,19 @@ impl Planner {
                     _ => return Err("Only simple table scan supported".to_string()),
                 };
 
-                let oid = self.catalog.get_table_oid(&table_name).await
+                let oid = self
+                    .catalog
+                    .get_table_oid(&table_name)
+                    .await
                     .ok_or(format!("Table {} not found", table_name))?;
 
                 // PROJECTION
                 let mut columns = Vec::new();
                 for item in select.projection {
                     match item {
-                        SelectItem::UnnamedExpr(Expr::Identifier(ident)) => columns.push(ident.value),
+                        SelectItem::UnnamedExpr(Expr::Identifier(ident)) => {
+                            columns.push(ident.value)
+                        }
                         SelectItem::Wildcard(_) => {
                             // Expand wildcards (fetch schema from catalog)
                             if let Some(schema) = self.catalog.get_table_schema(&table_name).await {

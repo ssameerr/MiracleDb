@@ -5,15 +5,15 @@
 //! - Distributed key generation (DKG)
 //! - Lagrange interpolation for signature combination
 
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
-use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::security::pqc::PqcProvider;
 use crate::crypto::Crypto;
+use crate::security::pqc::PqcProvider;
 
 /// Threshold configuration
 #[derive(Clone, Debug)]
@@ -28,7 +28,10 @@ pub struct ThresholdConfig {
 
 impl ThresholdConfig {
     pub fn new(threshold: u8, total_shards: u8) -> Self {
-        assert!(threshold <= total_shards, "Threshold must be <= total shards");
+        assert!(
+            threshold <= total_shards,
+            "Threshold must be <= total shards"
+        );
         assert!(threshold >= 1, "Threshold must be at least 1");
         Self {
             threshold,
@@ -185,7 +188,9 @@ impl ThresholdSigner {
     pub fn partial_sign(&self, message: &[u8]) -> Result<PartialSignature, MpcError> {
         // In a real implementation, this would use threshold Dilithium
         // For now, we'll simulate by signing with the shard value as a key
-        let signature = self.pqc.dilithium_sign(message, &self.shard.value)
+        let signature = self
+            .pqc
+            .dilithium_sign(message, &self.shard.value)
             .map_err(|e| MpcError::SigningFailed(format!("{:?}", e)))?;
 
         Ok(PartialSignature {
@@ -219,7 +224,9 @@ pub struct ThresholdCoordinator {
 impl ThresholdCoordinator {
     /// Create coordinator from DKG result
     pub fn from_dkg(dkg: &DkgResult) -> Self {
-        let public_shares = dkg.shards.iter()
+        let public_shares = dkg
+            .shards
+            .iter()
             .map(|s| (s.index, s.public_share.clone()))
             .collect();
 
@@ -320,10 +327,7 @@ impl Dkg {
             .map_err(|_| MpcError::KeyGenerationFailed("RNG failed".to_string()))?;
 
         // Create polynomial with master secret as constant term
-        let polynomial = Polynomial::random(
-            &master_secret,
-            (self.config.threshold - 1) as usize,
-        );
+        let polynomial = Polynomial::random(&master_secret, (self.config.threshold - 1) as usize);
 
         // Generate shards by evaluating polynomial at points 1, 2, ..., N
         let mut shards = Vec::new();
@@ -342,7 +346,9 @@ impl Dkg {
         }
 
         // Generate combined public key from master secret
-        let keypair = self.pqc.generate_dilithium_keypair()
+        let keypair = self
+            .pqc
+            .generate_dilithium_keypair()
             .map_err(|e| MpcError::KeyGenerationFailed(format!("{:?}", e)))?;
 
         Ok(DkgResult {
@@ -383,7 +389,10 @@ impl SigningSession {
         let mut partials = self.partials.write().await;
 
         // Check for duplicate
-        if partials.iter().any(|p| p.shard_index == partial.shard_index) {
+        if partials
+            .iter()
+            .any(|p| p.shard_index == partial.shard_index)
+        {
             return Err(MpcError::InvalidShard("Duplicate shard".to_string()));
         }
 
@@ -400,7 +409,8 @@ impl SigningSession {
     /// Finalize and combine signatures
     pub async fn finalize(&self) -> Result<ThresholdSignature, MpcError> {
         let partials = self.partials.read().await;
-        self.coordinator.combine_signatures(&self.message, &partials)
+        self.coordinator
+            .combine_signatures(&self.message, &partials)
     }
 }
 

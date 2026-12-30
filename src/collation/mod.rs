@@ -1,8 +1,8 @@
 //! Collation Module - String collation support
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Collation definition
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -113,14 +113,10 @@ impl CollationManager {
     fn register_builtins(&mut self) {
         let builtins = vec![
             Collation::new("pg_catalog", "default", CollationProvider::Default),
-            Collation::new("pg_catalog", "C", CollationProvider::Libc)
-                .with_locale("C"),
-            Collation::new("pg_catalog", "POSIX", CollationProvider::Libc)
-                .with_locale("POSIX"),
-            Collation::new("pg_catalog", "ucs_basic", CollationProvider::Libc)
-                .with_locale("C"),
-            Collation::new("public", "en_US", CollationProvider::Icu)
-                .with_locale("en-US"),
+            Collation::new("pg_catalog", "C", CollationProvider::Libc).with_locale("C"),
+            Collation::new("pg_catalog", "POSIX", CollationProvider::Libc).with_locale("POSIX"),
+            Collation::new("pg_catalog", "ucs_basic", CollationProvider::Libc).with_locale("C"),
+            Collation::new("public", "en_US", CollationProvider::Icu).with_locale("en-US"),
             Collation::new("public", "en_US_ci", CollationProvider::Icu)
                 .with_locale("en-US_ci")
                 .non_deterministic(),
@@ -147,7 +143,8 @@ impl CollationManager {
         let mut collations = self.collations.write().await;
         let key = format!("{}.{}", schema, name);
 
-        collations.remove(&key)
+        collations
+            .remove(&key)
             .ok_or_else(|| format!("Collation {} not found", key))?;
         Ok(())
     }
@@ -182,7 +179,8 @@ impl CollationManager {
     /// List all collations
     pub async fn list(&self, schema: Option<&str>) -> Vec<Collation> {
         let collations = self.collations.read().await;
-        collations.values()
+        collations
+            .values()
             .filter(|c| schema.map(|s| c.schema == s).unwrap_or(true))
             .cloned()
             .collect()

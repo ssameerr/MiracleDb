@@ -1,9 +1,9 @@
 //! Snapshot Module - Point-in-time database snapshots
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Snapshot metadata
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -52,13 +52,18 @@ impl SnapshotManager {
     }
 
     /// Create a new snapshot
-    pub async fn create(&self, name: &str, tables: Vec<String>) -> Result<SnapshotMetadata, String> {
+    pub async fn create(
+        &self,
+        name: &str,
+        tables: Vec<String>,
+    ) -> Result<SnapshotMetadata, String> {
         let id = uuid::Uuid::new_v4().to_string();
         let now = chrono::Utc::now().timestamp();
         let snapshot_path = format!("{}/{}", self.base_path, id);
 
         // Create snapshot directory
-        tokio::fs::create_dir_all(&snapshot_path).await
+        tokio::fs::create_dir_all(&snapshot_path)
+            .await
             .map_err(|e| format!("Failed to create snapshot directory: {}", e))?;
 
         // Record initial metadata
@@ -104,8 +109,7 @@ impl SnapshotManager {
     /// Restore from a snapshot
     pub async fn restore(&self, snapshot_id: &str) -> Result<(), String> {
         let mut snapshots = self.snapshots.write().await;
-        let snapshot = snapshots.get_mut(snapshot_id)
-            .ok_or("Snapshot not found")?;
+        let snapshot = snapshots.get_mut(snapshot_id).ok_or("Snapshot not found")?;
 
         if !matches!(snapshot.status, SnapshotStatus::Ready) {
             return Err("Snapshot is not ready".to_string());
@@ -131,11 +135,11 @@ impl SnapshotManager {
     /// Delete a snapshot
     pub async fn delete(&self, snapshot_id: &str) -> Result<(), String> {
         let mut snapshots = self.snapshots.write().await;
-        let snapshot = snapshots.remove(snapshot_id)
-            .ok_or("Snapshot not found")?;
+        let snapshot = snapshots.remove(snapshot_id).ok_or("Snapshot not found")?;
 
         // Delete snapshot files
-        tokio::fs::remove_dir_all(&snapshot.path).await
+        tokio::fs::remove_dir_all(&snapshot.path)
+            .await
             .map_err(|e| format!("Failed to delete snapshot: {}", e))?;
 
         Ok(())
@@ -144,7 +148,8 @@ impl SnapshotManager {
     /// List all snapshots
     pub async fn list(&self) -> Vec<SnapshotMetadata> {
         let snapshots = self.snapshots.read().await;
-        snapshots.values()
+        snapshots
+            .values()
             .filter(|s| matches!(s.status, SnapshotStatus::Ready))
             .map(|s| s.metadata.clone())
             .collect()
@@ -159,8 +164,7 @@ impl SnapshotManager {
     /// Verify snapshot integrity
     pub async fn verify(&self, snapshot_id: &str) -> Result<bool, String> {
         let snapshots = self.snapshots.read().await;
-        let snapshot = snapshots.get(snapshot_id)
-            .ok_or("Snapshot not found")?;
+        let snapshot = snapshots.get(snapshot_id).ok_or("Snapshot not found")?;
 
         let current_checksum = self.calculate_checksum(&snapshot.path).await;
         Ok(current_checksum == snapshot.metadata.checksum)
@@ -168,20 +172,21 @@ impl SnapshotManager {
 
     async fn calculate_checksum(&self, _path: &str) -> String {
         // In production: would calculate hash of all files
-        use sha2::{Sha256, Digest};
+        use sha2::{Digest, Sha256};
         let hash = Sha256::digest(b"snapshot_data");
         format!("{:x}", hash)
     }
 
     async fn cleanup_old_snapshots(&self) {
         let mut snapshots = self.snapshots.write().await;
-        
+
         if snapshots.len() <= self.max_snapshots {
             return;
         }
 
         // Find oldest snapshots to delete
-        let mut by_time: Vec<_> = snapshots.iter()
+        let mut by_time: Vec<_> = snapshots
+            .iter()
             .map(|(id, s)| (id.clone(), s.metadata.created_at))
             .collect();
         by_time.sort_by_key(|(_, t)| *t);

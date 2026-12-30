@@ -1,10 +1,10 @@
 //! Connection Pool - Database connection pooling and management
 
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{Semaphore, RwLock, OwnedSemaphorePermit};
-use serde::{Serialize, Deserialize};
+use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore};
 
 /// Pool configuration
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -61,7 +61,7 @@ impl<C: Send + Sync + 'static> Drop for PooledConnection<C> {
 
 impl<C: Send + Sync + 'static> std::ops::Deref for PooledConnection<C> {
     type Target = C;
-    
+
     fn deref(&self) -> &Self::Target {
         self.conn.as_ref().unwrap()
     }
@@ -105,7 +105,7 @@ impl<C: Send + Sync + 'static> ConnectionPool<C> {
         F: Fn() -> C + Send + Sync + 'static,
     {
         let semaphore = Arc::new(Semaphore::new(config.max_connections));
-        
+
         let inner = Arc::new(ConnectionPoolInner {
             idle: RwLock::new(VecDeque::new()),
             semaphore,
@@ -116,14 +116,14 @@ impl<C: Send + Sync + 'static> ConnectionPool<C> {
 
         // Pre-create minimum connections
         let pool = Self { inner };
-        
+
         let inner_clone = Arc::clone(&pool.inner);
         tokio::spawn(async move {
             for _ in 0..config.min_connections {
                 let conn = (inner_clone.factory)();
                 let mut idle = inner_clone.idle.write().await;
                 idle.push_back((conn, Instant::now()));
-                
+
                 let mut stats = inner_clone.stats.write().await;
                 stats.total_connections += 1;
                 stats.idle_connections += 1;
@@ -136,7 +136,7 @@ impl<C: Send + Sync + 'static> ConnectionPool<C> {
     /// Get a connection from the pool
     pub async fn get(&self) -> Result<PooledConnection<C>, String> {
         let timeout = Duration::from_millis(self.inner.config.connection_timeout_ms);
-        
+
         // Acquire permit with timeout
         let permit = tokio::time::timeout(timeout, self.inner.semaphore.clone().acquire_owned())
             .await
@@ -151,7 +151,7 @@ impl<C: Send + Sync + 'static> ConnectionPool<C> {
         // Try to get idle connection
         let mut idle = self.inner.idle.write().await;
         let now = Instant::now();
-        
+
         // Remove expired connections
         while let Some((_, created)) = idle.front() {
             if now.duration_since(*created).as_secs() > self.inner.config.idle_timeout_seconds {

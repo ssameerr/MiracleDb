@@ -1,10 +1,10 @@
 //! Scheduler Module - Job scheduling and background tasks
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use tokio::time::{Duration, interval};
-use serde::{Serialize, Deserialize};
+use tokio::time::{interval, Duration};
 
 /// Scheduled job
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -77,8 +77,7 @@ impl Scheduler {
     /// Enable/disable a job
     pub async fn set_job_enabled(&self, job_id: &str, enabled: bool) -> Result<(), String> {
         let mut jobs = self.jobs.write().await;
-        let job = jobs.get_mut(job_id)
-            .ok_or("Job not found")?;
+        let job = jobs.get_mut(job_id).ok_or("Job not found")?;
         job.enabled = enabled;
         Ok(())
     }
@@ -125,13 +124,13 @@ impl Scheduler {
 
                     if should_run {
                         let start_time = now;
-                        
+
                         // Execute task (simplified)
                         let success = true;
                         let message = Some("Task completed".to_string());
 
                         let end_time = chrono::Utc::now().timestamp();
-                        
+
                         job.last_run = Some(end_time);
                         job.run_count += 1;
 
@@ -149,7 +148,7 @@ impl Scheduler {
 
                         let mut results_guard = results.write().await;
                         results_guard.push(result);
-                        
+
                         // Keep only last 1000 results
                         if results_guard.len() > 1000 {
                             results_guard.remove(0);
@@ -187,13 +186,11 @@ impl Scheduler {
     /// Run a job immediately
     pub async fn run_now(&self, job_id: &str) -> Result<JobResult, String> {
         let jobs = self.jobs.read().await;
-        let job = jobs.get(job_id)
-            .ok_or("Job not found")?
-            .clone();
+        let job = jobs.get(job_id).ok_or("Job not found")?.clone();
         drop(jobs);
 
         let start_time = chrono::Utc::now().timestamp();
-        
+
         // Execute task
         let success = true;
         let message = Some("Task completed (manual run)".to_string());

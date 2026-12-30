@@ -8,16 +8,11 @@
 pub mod merkle;
 
 pub use merkle::{
-    MerkleAuditTree,
-    MerkleAuditEntry,
-    MerkleProof,
+    AuditAction, AuditActor, MerkleAuditEntry, MerkleAuditError, MerkleAuditTree, MerkleProof,
     SignedRoot,
-    AuditActor,
-    AuditAction,
-    MerkleAuditError,
 };
 
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -29,7 +24,7 @@ pub struct AuditEntry {
     pub resource: String,
     pub result: String,
     pub signature: Option<String>, // Hex signature
-    pub prev_hash: String, // Blockchain-like linking
+    pub prev_hash: String,         // Blockchain-like linking
 }
 
 pub struct AuditLogger {
@@ -46,19 +41,25 @@ impl AuditLogger {
     }
 
     pub fn log_event(&self, actor: &str, action: &str, resource: &str, result: &str) {
-        let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
-        
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+
         let prev_hash = self.last_hash.read().unwrap().clone();
-        
+
         // Payload to sign
-        let payload = format!("{}{}{}{}{}{}", ts, actor, action, resource, result, prev_hash);
-        
+        let payload = format!(
+            "{}{}{}{}{}{}",
+            ts, actor, action, resource, result, prev_hash
+        );
+
         // Sign (stub)
         let signature = Some("simulated_signature".to_string());
-        
+
         // Calculate new hash (stub)
         let new_hash = format!("{:x}", md5::compute(payload.as_bytes()));
-        
+
         let entry = AuditEntry {
             id: uuid::Uuid::new_v4().to_string(),
             timestamp: ts,
@@ -69,15 +70,15 @@ impl AuditLogger {
             signature,
             prev_hash,
         };
-        
+
         let mut log = self.log.write().unwrap();
         log.push(entry);
-        
+
         // Update hash
         let mut lh = self.last_hash.write().unwrap();
         *lh = new_hash;
     }
-    
+
     pub fn verify_integrity(&self) -> bool {
         // Walk chain and verify hashes match
         true

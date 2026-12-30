@@ -1,12 +1,12 @@
 //! Smgr Module - Storage Manager Interface
 //! Handles physical file I/O (read/write 8KB blocks)
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 #[cfg(unix)]
 use std::os::unix::fs::FileExt;
@@ -31,11 +31,14 @@ impl FileExtCross for File {
     fn read_exact_at_cross(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
         let mut bytes_read = 0;
         while bytes_read < buf.len() {
-             let n = self.seek_read(&mut buf[bytes_read..], offset + bytes_read as u64)?;
-             if n == 0 {
-                 return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "failed to fill whole buffer"));
-             }
-             bytes_read += n;
+            let n = self.seek_read(&mut buf[bytes_read..], offset + bytes_read as u64)?;
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "failed to fill whole buffer",
+                ));
+            }
+            bytes_read += n;
         }
         Ok(())
     }
@@ -51,7 +54,10 @@ impl FileExtCross for File {
         while bytes_written < buf.len() {
             let n = self.seek_write(&buf[bytes_written..], offset + bytes_written as u64)?;
             if n == 0 {
-                return Err(io::Error::new(io::ErrorKind::WriteZero, "failed to write whole buffer"));
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write whole buffer",
+                ));
             }
             bytes_written += n;
         }
@@ -66,7 +72,7 @@ pub struct SmgrRelation {
     pub relpersistence: RelPersistence,
     // File handles for forks. Using Option to lazily open or handle missing files.
     // Index matches ForkNum enum
-    pub files: [Option<File>; 4], 
+    pub files: [Option<File>; 4],
 }
 
 /// Relation file node
@@ -129,7 +135,7 @@ impl StorageManagerInterface {
         }
 
         let path = self.get_path(&rel.rel_file_node, fork);
-        
+
         // Ensure parent directory exists
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -146,10 +152,17 @@ impl StorageManagerInterface {
     }
 
     /// Read a block from storage
-    pub async fn read(&self, rel_node: &RelFileNode, fork: ForkNum, block: u64, buffer: &mut [u8]) -> Result<(), String> {
+    pub async fn read(
+        &self,
+        rel_node: &RelFileNode,
+        fork: ForkNum,
+        block: u64,
+        buffer: &mut [u8],
+    ) -> Result<(), String> {
         let mut relations = self.relations.write().await;
         // Get or create relation entry
-        let rel = relations.entry(rel_node.clone())
+        let rel = relations
+            .entry(rel_node.clone())
             .or_insert_with(|| SmgrRelation::new(rel_node.clone(), RelPersistence::Permanent));
 
         // Open file if needed
@@ -158,16 +171,23 @@ impl StorageManagerInterface {
 
         let file = rel.files[fork as usize].as_ref().unwrap();
         let offset = block * BLOCK_Size as u64;
-        
+
         file.read_exact_at_cross(buffer, offset)
             .map_err(|e| format!("Failed to read block {}: {}", block, e))
     }
 
     /// Write a block to storage
-    pub async fn write(&self, rel_node: &RelFileNode, fork: ForkNum, block: u64, buffer: &[u8]) -> Result<(), String> {
+    pub async fn write(
+        &self,
+        rel_node: &RelFileNode,
+        fork: ForkNum,
+        block: u64,
+        buffer: &[u8],
+    ) -> Result<(), String> {
         let mut relations = self.relations.write().await;
         // println!("SMGR WRITE: {:?} fork={:?} block={} path={:?}", rel_node, fork, block, self.get_path(rel_node, fork));
-        let rel = relations.entry(rel_node.clone())
+        let rel = relations
+            .entry(rel_node.clone())
             .or_insert_with(|| SmgrRelation::new(rel_node.clone(), RelPersistence::Permanent));
 
         self.ensure_open(rel, fork)
@@ -181,30 +201,37 @@ impl StorageManagerInterface {
     }
 
     /// Extend relation by one block (append)
-    pub async fn extend(&self, rel_node: &RelFileNode, fork: ForkNum, buffer: &[u8]) -> Result<u64, String> {
+    pub async fn extend(
+        &self,
+        rel_node: &RelFileNode,
+        fork: ForkNum,
+        buffer: &[u8],
+    ) -> Result<u64, String> {
         let mut relations = self.relations.write().await;
-        let rel = relations.entry(rel_node.clone())
+        let rel = relations
+            .entry(rel_node.clone())
             .or_insert_with(|| SmgrRelation::new(rel_node.clone(), RelPersistence::Permanent));
 
         self.ensure_open(rel, fork)
             .map_err(|e| format!("Failed to open relation file: {}", e))?;
 
         let file = rel.files[fork as usize].as_mut().unwrap();
-        
+
         // Seek to end to get current size (block count)
-        let current_len = file.metadata()
+        let current_len = file
+            .metadata()
             .map_err(|e| format!("Failed to get metadata: {}", e))?
             .len();
-        
+
         let block_num = current_len / BLOCK_Size as u64;
-        
+
         // Write at end
         file.write_all_at_cross(buffer, current_len)
             .map_err(|e| format!("Failed to extend relation: {}", e))?;
 
         // Sync to ensure durability of extension
         file.sync_data()
-             .map_err(|e| format!("Failed to sync file: {}", e))?;
+            .map_err(|e| format!("Failed to sync file: {}", e))?;
 
         Ok(block_num)
     }
@@ -212,19 +239,21 @@ impl StorageManagerInterface {
     /// Get number of blocks
     pub async fn nblocks(&self, rel_node: &RelFileNode, fork: ForkNum) -> Result<u64, String> {
         let mut relations = self.relations.write().await;
-        let rel = relations.entry(rel_node.clone())
+        let rel = relations
+            .entry(rel_node.clone())
             .or_insert_with(|| SmgrRelation::new(rel_node.clone(), RelPersistence::Permanent));
 
-        // Start by checking if file exists on disk without opening if we can, 
+        // Start by checking if file exists on disk without opening if we can,
         // but for now, let's just open it to be safe and consistent.
         self.ensure_open(rel, fork)
-             .map_err(|e| format!("Failed to open/stat relation file: {}", e))?;
-             
+            .map_err(|e| format!("Failed to open/stat relation file: {}", e))?;
+
         let file = rel.files[fork as usize].as_ref().unwrap();
-        let len = file.metadata()
+        let len = file
+            .metadata()
             .map_err(|e| format!("Failed to get metadata: {}", e))?
             .len();
-            
+
         Ok(len / BLOCK_Size as u64)
     }
 
@@ -232,21 +261,21 @@ impl StorageManagerInterface {
     pub fn get_path(&self, rel_node: &RelFileNode, fork: ForkNum) -> PathBuf {
         let mut base = self.data_dir.clone();
         base.push(format!("{}", rel_node.db_oid));
-        
+
         // 0 means shared/global, usually we might have a global dir
         // For simplicity: data/db_oid/rel_oid
-        
+
         let filename = match fork {
             ForkNum::Main => format!("{}", rel_node.rel_oid),
             ForkNum::Fsm => format!("{}_fsm", rel_node.rel_oid),
             ForkNum::Vm => format!("{}_vm", rel_node.rel_oid),
             ForkNum::Init => format!("{}_init", rel_node.rel_oid),
         };
-        
+
         base.push(filename);
         base
     }
-    
+
     /// Create directory for database if needed
     pub fn create_database_dir(&self, db_oid: u64) -> Result<(), std::io::Error> {
         let path = self.data_dir.join(format!("{}", db_oid));
@@ -259,4 +288,3 @@ impl Default for StorageManagerInterface {
         Self::new(PathBuf::from("./data"))
     }
 }
-

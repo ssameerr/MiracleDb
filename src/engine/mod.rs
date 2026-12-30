@@ -6,27 +6,27 @@
 //! - Vector search via Lance
 //! - MVCC transactions with time-travel
 
-mod transactions;
-mod table_provider;
-mod triggers;
 mod compliance;
 pub mod htap;
+mod table_provider;
+mod transactions;
+mod triggers;
 
 #[cfg(test)]
 mod heap_test;
 
-pub use transactions::*;
-pub use table_provider::*;
-pub use triggers::*;
 pub use compliance::*;
+pub use table_provider::*;
+pub use transactions::*;
+pub use triggers::*;
 
-use std::sync::Arc;
-use std::collections::HashMap;
-use datafusion::prelude::*;
-use datafusion::error::Result;
-use datafusion::common::DataFusionError;
 use datafusion::catalog::CatalogProvider;
+use datafusion::common::DataFusionError;
 use datafusion::datasource::TableProvider;
+use datafusion::error::Result;
+use datafusion::prelude::*;
+use std::collections::HashMap;
+use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
@@ -79,11 +79,13 @@ impl EngineStats {
     }
 
     pub fn increment_queries(&self) {
-        self.total_queries.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.total_queries
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn increment_transactions(&self) {
-        self.total_transactions.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.total_transactions
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn uptime_seconds(&self) -> u64 {
@@ -91,11 +93,13 @@ impl EngineStats {
     }
 
     pub fn get_total_queries(&self) -> u64 {
-        self.total_queries.load(std::sync::atomic::Ordering::Relaxed)
+        self.total_queries
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn get_total_transactions(&self) -> u64 {
-        self.total_transactions.load(std::sync::atomic::Ordering::Relaxed)
+        self.total_transactions
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn get_cache_hit_ratio(&self) -> f64 {
@@ -109,12 +113,14 @@ impl EngineStats {
     }
 
     pub fn record_cache_hit(&self, cache_type: &str) {
-        self.cache_hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.cache_hits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         crate::observability::metrics::MetricsCollector::record_cache_hit(cache_type);
     }
 
     pub fn record_cache_miss(&self, cache_type: &str) {
-        self.cache_misses.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.cache_misses
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         crate::observability::metrics::MetricsCollector::record_cache_miss(cache_type);
     }
 }
@@ -153,7 +159,9 @@ impl SessionManager {
     }
 
     pub async fn create_session(&self, username: &str, database: &str, client_addr: &str) -> u32 {
-        let pid = self.next_pid.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let pid = self
+            .next_pid
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let entry = SessionEntry {
             pid,
             username: username.to_string(),
@@ -233,6 +241,10 @@ pub struct MiracleEngine {
     pub kafka_sinks: Arc<RwLock<HashMap<String, Arc<crate::integration::kafka::KafkaSink>>>>,
     /// Spatial index manager for geospatial queries
     pub spatial_index_manager: Arc<crate::geospatial::SpatialIndexManager>,
+    /// Optional attached Nucleus system for causal Why signals
+    pub nucleus: Arc<RwLock<Option<Arc<crate::nucleus::NucleusSystem>>>>,
+    /// Broadcast channel notifying subscribers of SQL table mutations (DML/DDL)
+    mutation_tx: tokio::sync::broadcast::Sender<String>,
 }
 
 /// Metadata about a registered table
@@ -264,8 +276,6 @@ pub enum TableType {
     Memory,
 }
 
-
-
 impl MiracleEngine {
     /// Create a new MiracleDb engine with default config
     pub async fn new() -> Result<Self> {
@@ -280,7 +290,7 @@ impl MiracleEngine {
             .with_batch_size(8192)
             // Memory management settings
             .with_information_schema(true);
-        
+
         // Create runtime config with memory limits (1GB pool, 512MB per query)
         // Create runtime config with memory limits and disk spilling
         // Target: 6GB RAM limit for 8GB machine (leave 2GB for OS)
@@ -288,30 +298,33 @@ impl MiracleEngine {
         let runtime_config = datafusion::execution::runtime_env::RuntimeConfig::new()
             .with_memory_limit(6 * 1024 * 1024 * 1024, 0.8) // 6GB total, 80% threshold for spilling
             .with_disk_manager(datafusion::execution::disk_manager::DiskManagerConfig::NewOs);
-        
+
         let runtime_env = Arc::new(
             datafusion::execution::runtime_env::RuntimeEnv::new(runtime_config)
-                .map_err(|e| datafusion::error::DataFusionError::Execution(e.to_string()))?
+                .map_err(|e| datafusion::error::DataFusionError::Execution(e.to_string()))?,
         );
-        
+
         let state = datafusion::execution::context::SessionState::new_with_config_rt(
             session_config,
             runtime_env,
         );
-        
+
         let ctx = SessionContext::new_with_state(state);
-        
+
+        // Register pg_catalog virtual tables for PostgreSQL client compatibility
+        crate::protocol::pg_catalog::register_pg_catalog(&ctx);
+
         // Register UDFs
         crate::udf::register_all_udfs(&ctx);
 
         // Initialize ONNX model registry
         #[cfg(feature = "ml")]
-        let model_registry = Arc::new(
-            crate::udf::onnx::ModelRegistry::new()
-                .map_err(|e| datafusion::error::DataFusionError::Execution(
-                    format!("Failed to initialize ONNX model registry: {}", e)
-                ))?
-        );
+        let model_registry = Arc::new(crate::udf::onnx::ModelRegistry::new().map_err(|e| {
+            datafusion::error::DataFusionError::Execution(format!(
+                "Failed to initialize ONNX model registry: {}",
+                e
+            ))
+        })?);
 
         // Register ONNX predict() UDF
         #[cfg(feature = "ml")]
@@ -319,7 +332,8 @@ impl MiracleEngine {
             let predict_udf = crate::udf::onnx::create_predict_udf(model_registry.clone());
             ctx.register_udf(predict_udf);
 
-            let onnx_predict_udf = crate::udf::onnx::create_onnx_predict_udf(model_registry.clone());
+            let onnx_predict_udf =
+                crate::udf::onnx::create_onnx_predict_udf(model_registry.clone());
             ctx.register_udf(onnx_predict_udf);
 
             info!("ONNX model registry initialized with predict() and onnx_predict() UDFs");
@@ -341,9 +355,10 @@ impl MiracleEngine {
                 warn!("Failed to initialize Candle ML engine: {}", e);
                 info!("Candle ML UDFs not available - creating stub engine");
                 // Create a fallback engine (will have empty models)
-                Arc::new(crate::ml::CandleEngine::new().unwrap_or_else(|_| {
-                    panic!("Could not create Candle engine")
-                }))
+                Arc::new(
+                    crate::ml::CandleEngine::new()
+                        .unwrap_or_else(|_| panic!("Could not create Candle engine")),
+                )
             }
         };
 
@@ -370,11 +385,17 @@ impl MiracleEngine {
 
         // Initialize Execution Engine Components
         // Re-use data_dir from config
-        let smgr = Arc::new(crate::smgr::StorageManagerInterface::new(std::path::PathBuf::from(&config.data_dir)));
+        let smgr = Arc::new(crate::smgr::StorageManagerInterface::new(
+            std::path::PathBuf::from(&config.data_dir),
+        ));
         // BufferPool size is in PAGES (8KB each). 128MB = 16384 pages.
         let buffer_pool = Arc::new(crate::buffer::BufferPool::new(16384, smgr.clone()));
         let catalog = Arc::new(crate::catalog::Catalog::new());
-        let execution_engine = Arc::new(crate::executor::ExecutionEngine::new(catalog.clone(), buffer_pool.clone(), smgr.clone()));
+        let execution_engine = Arc::new(crate::executor::ExecutionEngine::new(
+            catalog.clone(),
+            buffer_pool.clone(),
+            smgr.clone(),
+        ));
 
         // Initialize Kafka registries
         let kafka_sources = Arc::new(RwLock::new(HashMap::new()));
@@ -382,11 +403,11 @@ impl MiracleEngine {
 
         // Initialize Spatial Index Manager
         let spatial_index_path = std::path::PathBuf::from(&config.data_dir).join("spatial_indexes");
-        let spatial_index_manager = Arc::new(
-            crate::geospatial::SpatialIndexManager::new(
-                spatial_index_path.to_str().unwrap_or("./data/spatial_indexes")
-            )
-        );
+        let spatial_index_manager = Arc::new(crate::geospatial::SpatialIndexManager::new(
+            spatial_index_path
+                .to_str()
+                .unwrap_or("./data/spatial_indexes"),
+        ));
         // Load existing indexes from disk
         if let Err(e) = spatial_index_manager.load_all_indexes() {
             warn!("Failed to load spatial indexes: {}", e);
@@ -397,12 +418,19 @@ impl MiracleEngine {
         // ========== Initialize Observability ==========
 
         // Register Prometheus metrics
-        if let Err(e) = crate::observability::metrics::MetricsCollector::register_default_metrics() {
-            warn!("Failed to register metrics (may already be registered): {}", e);
+        if let Err(e) = crate::observability::metrics::MetricsCollector::register_default_metrics()
+        {
+            warn!(
+                "Failed to register metrics (may already be registered): {}",
+                e
+            );
         }
 
         // Start periodic resource metric collection (every 15 seconds)
         crate::observability::metrics::ResourceMetrics::start_periodic_collection(15);
+
+        let nucleus = Arc::new(RwLock::new(None));
+        let (mutation_tx, _) = tokio::sync::broadcast::channel(256);
 
         info!("MiracleDb engine initialized with config: {:?}", config);
         info!("Observability enabled: metrics and health checks active");
@@ -424,7 +452,303 @@ impl MiracleEngine {
             kafka_sources,
             kafka_sinks,
             spatial_index_manager,
+            nucleus,
+            mutation_tx,
         })
+    }
+
+    /// Attach a NucleusSystem so SQL compliance denials and trigger aborts emit causal signals
+    pub async fn attach_nucleus(&self, nucleus: Arc<crate::nucleus::NucleusSystem>) {
+        let mut guard = self.nucleus.write().await;
+        *guard = Some(nucleus);
+    }
+
+    /// Subscribe to SQL table mutation notifications (DML/DDL)
+    pub fn subscribe_mutations(&self) -> tokio::sync::broadcast::Receiver<String> {
+        self.mutation_tx.subscribe()
+    }
+
+    /// Emit a causal signal atom into Nucleus if attached
+    async fn emit_nucleus_signal(
+        &self,
+        id: &str,
+        payload: serde_json::Value,
+        spin: f64,
+        source_id: Option<String>,
+        reason: String,
+    ) {
+        let nucleus_opt = self.nucleus.read().await.clone();
+        if let Some(nucleus) = nucleus_opt {
+            let mut cause = crate::nucleus::Cause::new(crate::nucleus::CauseSource::Sql, reason);
+            if let Some(src_id) = source_id {
+                cause = cause.with_source_id(src_id);
+            }
+            nucleus.upsert_signal(id, payload, spin, cause).await;
+        }
+    }
+
+    /// Run compliance before_query hook and emit a high-spin Nucleus signal on denial.
+    async fn run_compliance_before(&self, sql: &str) -> Result<String> {
+        if !self.config.enable_compliance {
+            return Ok(sql.to_string());
+        }
+        match self.compliance_manager.before_query(sql).await {
+            Ok(rewritten) => Ok(rewritten),
+            Err(err) => {
+                let tables = compliance::extract_tables(sql);
+                let table = tables
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "unknown".to_string());
+                let atom_id = format!("signal:compliance:{}", table);
+                let reason = err.to_string();
+                self.emit_nucleus_signal(
+                    &atom_id,
+                    serde_json::json!({
+                        "kind": "compliance_denied",
+                        "table": table,
+                        "error": reason,
+                    }),
+                    0.9,
+                    Some(format!("sql:{}", table)),
+                    reason,
+                )
+                .await;
+                Err(err)
+            }
+        }
+    }
+
+    /// Fire BEFORE DML triggers if enabled; abort and emit a Nucleus signal on TriggerResult::Abort.
+    async fn run_before_dml_triggers(
+        &self,
+        dml_target: &Option<(String, TriggerEvent, TriggerEvent)>,
+        tx_id: Option<u64>,
+    ) -> Result<()> {
+        if !self.config.enable_triggers {
+            return Ok(());
+        }
+        if let Some((ref table, before_event, _)) = dml_target {
+            let before_event = *before_event;
+            let trigger_ctx = TriggerContext {
+                table: table.clone(),
+                event: before_event,
+                old_row: None,
+                new_row: None,
+                transaction_id: tx_id,
+            };
+            let trigger_result = {
+                let registry = self.trigger_registry.read().await;
+                registry.fire(table, before_event, trigger_ctx).await?
+            };
+            if let TriggerResult::Abort(reason) = trigger_result {
+                let atom_id = format!("signal:trigger_abort:{}", table);
+                self.emit_nucleus_signal(
+                    &atom_id,
+                    serde_json::json!({
+                        "kind": "trigger_abort",
+                        "table": table,
+                        "event": format!("{:?}", before_event),
+                        "reason": reason,
+                    }),
+                    0.85,
+                    Some(format!("sql:{}", table)),
+                    reason.clone(),
+                )
+                .await;
+                return Err(DataFusionError::Execution(format!(
+                    "Trigger aborted operation on {}: {}",
+                    table, reason
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Fire AFTER DML triggers if enabled, logging errors without failing the executed query.
+    async fn run_after_dml_triggers(
+        &self,
+        dml_target: &Option<(String, TriggerEvent, TriggerEvent)>,
+        tx_id: Option<u64>,
+    ) {
+        if !self.config.enable_triggers {
+            return;
+        }
+        if let Some((ref table, _, after_event)) = dml_target {
+            let after_event = *after_event;
+            let trigger_ctx = TriggerContext {
+                table: table.clone(),
+                event: after_event,
+                old_row: None,
+                new_row: None,
+                transaction_id: tx_id,
+            };
+            let registry = self.trigger_registry.read().await;
+            if let Err(e) = registry.fire(table, after_event, trigger_ctx).await {
+                warn!(
+                    "After-trigger {:?} on table '{}' failed: {}",
+                    after_event, table, e
+                );
+            }
+        }
+    }
+
+    /// Broadcast a SQL table mutation notification if `sql` is a DML/DDL mutation statement.
+    fn notify_if_mutation(&self, sql: &str) {
+        if let Some(target) = Self::detect_mutation_target(sql) {
+            let _ = self.mutation_tx.send(target);
+        }
+    }
+
+    fn clean_sql_ident(token: &str) -> String {
+        let head = token.split('(').next().unwrap_or(token);
+        head.trim_matches(|c| c == '"' || c == '`' || c == '\'' || c == ';' || c == ',')
+            .to_string()
+    }
+
+    /// Detect DML statements (`INSERT`, `UPDATE`, `DELETE`) and return
+    /// `(table_name, before_event, after_event)`.
+    fn detect_dml_target(sql: &str) -> Option<(String, TriggerEvent, TriggerEvent)> {
+        let tokens: Vec<&str> = sql.split_whitespace().collect();
+        let first = tokens.first()?.to_ascii_uppercase();
+        match first.as_str() {
+            "INSERT" => {
+                let into_idx = tokens
+                    .iter()
+                    .position(|t| t.eq_ignore_ascii_case("INTO"))?;
+                let table = Self::clean_sql_ident(tokens.get(into_idx + 1)?);
+                if table.is_empty() {
+                    None
+                } else {
+                    Some((table, TriggerEvent::BeforeInsert, TriggerEvent::AfterInsert))
+                }
+            }
+            "UPDATE" => {
+                let mut idx = 1;
+                if tokens
+                    .get(idx)
+                    .map(|t| t.eq_ignore_ascii_case("ONLY"))
+                    .unwrap_or(false)
+                {
+                    idx += 1;
+                }
+                let table = Self::clean_sql_ident(tokens.get(idx)?);
+                if table.is_empty() {
+                    None
+                } else {
+                    Some((table, TriggerEvent::BeforeUpdate, TriggerEvent::AfterUpdate))
+                }
+            }
+            "DELETE" => {
+                let from_idx = tokens
+                    .iter()
+                    .position(|t| t.eq_ignore_ascii_case("FROM"))?;
+                let mut idx = from_idx + 1;
+                if tokens
+                    .get(idx)
+                    .map(|t| t.eq_ignore_ascii_case("ONLY"))
+                    .unwrap_or(false)
+                {
+                    idx += 1;
+                }
+                let table = Self::clean_sql_ident(tokens.get(idx)?);
+                if table.is_empty() {
+                    None
+                } else {
+                    Some((table, TriggerEvent::BeforeDelete, TriggerEvent::AfterDelete))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Detect mutating SQL statements (`INSERT`, `UPDATE`, `DELETE`, `CREATE TABLE`, `DROP TABLE`, `ALTER TABLE`)
+    /// and return the target table name (or mutation kind fallback).
+    fn detect_mutation_target(sql: &str) -> Option<String> {
+        if let Some((table, _, _)) = Self::detect_dml_target(sql) {
+            return Some(table);
+        }
+        let tokens: Vec<&str> = sql.split_whitespace().collect();
+        if tokens.len() < 2 {
+            return None;
+        }
+        let first = tokens[0].to_ascii_uppercase();
+        match first.as_str() {
+            "CREATE" => {
+                let table_idx = tokens
+                    .iter()
+                    .position(|t| t.eq_ignore_ascii_case("TABLE"))?;
+                let mut idx = table_idx + 1;
+                if tokens
+                    .get(idx)
+                    .map(|t| t.eq_ignore_ascii_case("IF"))
+                    .unwrap_or(false)
+                    && tokens
+                        .get(idx + 1)
+                        .map(|t| t.eq_ignore_ascii_case("NOT"))
+                        .unwrap_or(false)
+                    && tokens
+                        .get(idx + 2)
+                        .map(|t| t.eq_ignore_ascii_case("EXISTS"))
+                        .unwrap_or(false)
+                {
+                    idx += 3;
+                }
+                let table = tokens
+                    .get(idx)
+                    .map(|t| Self::clean_sql_ident(t))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "create_table".to_string());
+                Some(table)
+            }
+            "DROP" => {
+                if !tokens[1].eq_ignore_ascii_case("TABLE") {
+                    return None;
+                }
+                let mut idx = 2;
+                if tokens
+                    .get(idx)
+                    .map(|t| t.eq_ignore_ascii_case("IF"))
+                    .unwrap_or(false)
+                    && tokens
+                        .get(idx + 1)
+                        .map(|t| t.eq_ignore_ascii_case("EXISTS"))
+                        .unwrap_or(false)
+                {
+                    idx += 2;
+                }
+                let table = tokens
+                    .get(idx)
+                    .map(|t| Self::clean_sql_ident(t))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "drop_table".to_string());
+                Some(table)
+            }
+            "ALTER" => {
+                if !tokens[1].eq_ignore_ascii_case("TABLE") {
+                    return None;
+                }
+                let mut idx = 2;
+                if tokens
+                    .get(idx)
+                    .map(|t| t.eq_ignore_ascii_case("IF"))
+                    .unwrap_or(false)
+                    && tokens
+                        .get(idx + 1)
+                        .map(|t| t.eq_ignore_ascii_case("EXISTS"))
+                        .unwrap_or(false)
+                {
+                    idx += 2;
+                }
+                let table = tokens
+                    .get(idx)
+                    .map(|t| Self::clean_sql_ident(t))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "alter_table".to_string());
+                Some(table)
+            }
+            _ => None,
+        }
     }
 
     /// Execute a SQL query with compliance hooks
@@ -442,9 +766,7 @@ impl MiracleEngine {
         let _span = crate::observability::tracing::trace_query(sql, &query_type);
 
         // Before query hook (masking, access control)
-        if self.config.enable_compliance {
-            self.compliance_manager.before_query(sql).await?;
-        }
+        let effective_sql = self.run_compliance_before(sql).await?;
 
         // Intercept custom SQL commands
         let sql_upper = sql.trim().to_uppercase();
@@ -473,12 +795,25 @@ impl MiracleEngine {
             return self.handle_list_sinks().await;
         }
 
-        // Execute query
-        let result = self.ctx.sql(sql).await;
+        // Before DML triggers
+        let dml_target = Self::detect_dml_target(sql);
+        self.run_before_dml_triggers(&dml_target, None).await?;
+
+        // Execute query using compliance-rewritten SQL
+        let result = self.ctx.sql(&effective_sql).await;
+
+        if result.is_ok() {
+            // After DML triggers
+            self.run_after_dml_triggers(&dml_target, None).await;
+            // Notify subscribers of SQL mutations
+            self.notify_if_mutation(sql);
+        }
 
         // After query hook (audit logging)
         if self.config.enable_compliance {
-            self.compliance_manager.after_query(sql, result.is_ok()).await?;
+            self.compliance_manager
+                .after_query(sql, result.is_ok())
+                .await?;
         }
 
         // Record query metrics
@@ -497,14 +832,18 @@ impl MiracleEngine {
         result
     }
 
-
     /// Execute a query within a transaction
     pub async fn query_in_transaction(&self, tx_id: u64, sql: &str) -> Result<DataFrame> {
         // Verify transaction is active
         self.tx_manager.verify_active(tx_id)?;
-        
-        let _version = self.tx_manager.get_snapshot_version(tx_id).await
-            .ok_or(DataFusionError::Execution("Transaction not found".to_string()))?;
+
+        let _version =
+            self.tx_manager
+                .get_snapshot_version(tx_id)
+                .await
+                .ok_or(DataFusionError::Execution(
+                    "Transaction not found".to_string(),
+                ))?;
 
         // Note: We are currently not injecting the TxID into the session state due to DataFusion API limitations.
         // This means scans will use a fresh snapshot and might not see uncommitted writes from this transaction.
@@ -512,20 +851,31 @@ impl MiracleEngine {
 
         // Track query statistics
         self.stats.increment_queries();
-        
+
         // Before query hook (masking, access control)
-        if self.config.enable_compliance {
-            self.compliance_manager.before_query(sql).await?;
+        let effective_sql = self.run_compliance_before(sql).await?;
+
+        // Before DML triggers
+        let dml_target = Self::detect_dml_target(sql);
+        self.run_before_dml_triggers(&dml_target, Some(tx_id)).await?;
+
+        // Execute query using compliance-rewritten SQL
+        let result = self.ctx.sql(&effective_sql).await;
+
+        if result.is_ok() {
+            // After DML triggers
+            self.run_after_dml_triggers(&dml_target, Some(tx_id)).await;
+            // Notify subscribers of SQL mutations
+            self.notify_if_mutation(sql);
         }
-        
-        // Execute query
-        let result = self.ctx.sql(sql).await;
-        
+
         // After query hook (audit logging)
         if self.config.enable_compliance {
-            self.compliance_manager.after_query(sql, result.is_ok()).await?;
+            self.compliance_manager
+                .after_query(sql, result.is_ok())
+                .await?;
         }
-        
+
         result
     }
 
@@ -585,7 +935,9 @@ impl MiracleEngine {
 
     /// Register a Parquet table
     pub async fn register_parquet(&self, name: &str, path: &str) -> Result<()> {
-        self.ctx.register_parquet(name, path, Default::default()).await?;
+        self.ctx
+            .register_parquet(name, path, Default::default())
+            .await?;
         self.cache_table_metadata(name, TableType::Parquet).await;
         info!("Registered Parquet table: {}", name);
         Ok(())
@@ -593,7 +945,9 @@ impl MiracleEngine {
 
     /// Register a JSON table
     pub async fn register_json(&self, name: &str, path: &str) -> Result<()> {
-        self.ctx.register_json(name, path, Default::default()).await?;
+        self.ctx
+            .register_json(name, path, Default::default())
+            .await?;
         self.cache_table_metadata(name, TableType::Json).await;
         info!("Registered JSON table: {}", name);
         Ok(())
@@ -601,20 +955,21 @@ impl MiracleEngine {
 
     /// Register a Lance vector table
     pub async fn register_lance(&self, name: &str, path: &str) -> Result<()> {
-        self.register_lance_with_params(name, path, None, None).await
+        self.register_lance_with_params(name, path, None, None)
+            .await
     }
-    
+
     /// Register a Lance vector table with explicit vector parameters
     pub async fn register_lance_with_params(
-        &self, 
-        name: &str, 
-        path: &str, 
+        &self,
+        name: &str,
+        path: &str,
         dimension: Option<usize>,
         metric: Option<&str>,
     ) -> Result<()> {
         // Create Lance table provider
         let provider = LanceTableProvider::new(path).await?;
-        
+
         // Infer dimension from schema if not provided
         let vector_dim = dimension.or_else(|| {
             // Try to detect from schema
@@ -626,23 +981,28 @@ impl MiracleEngine {
             }
             None
         });
-        
+
         self.ctx.register_table(name, Arc::new(provider))?;
-        
+
         // Cache with vector metadata
         let mut cache = self.table_cache.write().await;
-        cache.insert(name.to_string(), TableMetadata {
-            name: name.to_string(),
-            table_type: TableType::Lance,
-            created_at: chrono::Utc::now(),
-            version: 1,
-            row_count: None,
-            vector_dimension: vector_dim,
-            vector_metric: metric.map(|s| s.to_string()).or(Some("cosine".to_string())),
-        });
-        
-        info!("Registered Lance vector table: {} (dim={:?}, metric={:?})", 
-            name, vector_dim, metric);
+        cache.insert(
+            name.to_string(),
+            TableMetadata {
+                name: name.to_string(),
+                table_type: TableType::Lance,
+                created_at: chrono::Utc::now(),
+                version: 1,
+                row_count: None,
+                vector_dimension: vector_dim,
+                vector_metric: metric.map(|s| s.to_string()).or(Some("cosine".to_string())),
+            },
+        );
+
+        info!(
+            "Registered Lance vector table: {} (dim={:?}, metric={:?})",
+            name, vector_dim, metric
+        );
         Ok(())
     }
 
@@ -683,15 +1043,18 @@ impl MiracleEngine {
     /// Cache table metadata
     async fn cache_table_metadata(&self, name: &str, table_type: TableType) {
         let mut cache = self.table_cache.write().await;
-        cache.insert(name.to_string(), TableMetadata {
-            name: name.to_string(),
-            table_type,
-            created_at: chrono::Utc::now(),
-            version: 1,
-            row_count: None,
-            vector_dimension: None,
-            vector_metric: None,
-        });
+        cache.insert(
+            name.to_string(),
+            TableMetadata {
+                name: name.to_string(),
+                table_type,
+                created_at: chrono::Utc::now(),
+                version: 1,
+                row_count: None,
+                vector_dimension: None,
+                vector_metric: None,
+            },
+        );
     }
 
     /// Determine query type from SQL for metrics
@@ -757,46 +1120,65 @@ impl MiracleEngine {
 
     /// Get the DataFusion catalog for advanced operations
     pub fn catalog(&self) -> Arc<dyn CatalogProvider> {
-        self.ctx.catalog("datafusion").expect("Default catalog should exist")
+        self.ctx
+            .catalog("datafusion")
+            .expect("Default catalog should exist")
     }
 
     /// Create a new table (Heap Storage)
-    pub async fn create_table(&self, name: &str, schema: arrow::datatypes::SchemaRef) -> Result<()> {
+    pub async fn create_table(
+        &self,
+        name: &str,
+        schema: arrow::datatypes::SchemaRef,
+    ) -> Result<()> {
         // 1. Register with Internal Catalog (for Executor)
         // Convert Arrow Schema to Catalog Schema (Simplified)
-        let columns = schema.fields().iter().map(|f| crate::catalog::ColumnDefinition {
-            name: f.name().clone(),
-            data_type: crate::catalog::DataType::Text, // MVP: All Text
-            nullable: f.is_nullable(),
-        }).collect();
-        
+        let columns = schema
+            .fields()
+            .iter()
+            .map(|f| crate::catalog::ColumnDefinition {
+                name: f.name().clone(),
+                data_type: crate::catalog::DataType::Text, // MVP: All Text
+                nullable: f.is_nullable(),
+            })
+            .collect();
+
         let table_schema = crate::catalog::TableSchema {
             name: name.to_string(),
             columns,
         };
-        
-        self.execution_engine.catalog.create_table(name, table_schema).await
+
+        self.execution_engine
+            .catalog
+            .create_table(name, table_schema)
+            .await
             .map_err(|e| DataFusionError::Execution(e))?;
-            
+
         // 2. Register Table Provider with DataFusion (for Queries)
         // We need to access the components from ExecutionEngine to build the provider
-        // But ExecutionEngine fields are private/Arc... 
-        // We initialized them in `new`, but didn't keep refs. 
+        // But ExecutionEngine fields are private/Arc...
+        // We initialized them in `new`, but didn't keep refs.
         // We can expose `buffer_pool` and `smgr` from ExecutionEngine if we make them public or access via getters.
         // Let's assume we make them public in executor.
-        
-        
+
         // Retrieve the assigned RelFileNode from Catalog
-        let rel_node = self.execution_engine.catalog.get_rel_node_by_name(name).await
-            .ok_or(DataFusionError::Execution("Failed to retrieve created table node".to_string()))?;
+        let rel_node = self
+            .execution_engine
+            .catalog
+            .get_rel_node_by_name(name)
+            .await
+            .ok_or(DataFusionError::Execution(
+                "Failed to retrieve created table node".to_string(),
+            ))?;
 
         let buffer_pool = self.execution_engine.buffer_pool.clone();
-        let _smgr = self.execution_engine.smgr.clone(); 
+        let _smgr = self.execution_engine.smgr.clone();
         let tx_manager = Some(self.tx_manager.clone());
-        
-        let provider = HeapTableProvider::with_node(name, schema, buffer_pool, tx_manager, rel_node);
+
+        let provider =
+            HeapTableProvider::with_node(name, schema, buffer_pool, tx_manager, rel_node);
         self.ctx.register_table(name, Arc::new(provider))?;
-        
+
         self.cache_table_metadata(name, TableType::Parquet).await; // Using Parquet type as placeholder for "Standard/Heap"
         info!("Registered Heap table: {}", name);
         Ok(())
@@ -827,7 +1209,8 @@ impl MiracleEngine {
             if parts.len() < 5 || parts[3].to_uppercase() != "FROM" {
                 return Err(DataFusionError::SQL(
                     datafusion::sql::sqlparser::parser::ParserError::ParserError(
-                        "Invalid CREATE MODEL syntax. Expected: CREATE MODEL name FROM 'path'".to_string()
+                        "Invalid CREATE MODEL syntax. Expected: CREATE MODEL name FROM 'path'"
+                            .to_string(),
                     ),
                     None,
                 ));
@@ -840,7 +1223,9 @@ impl MiracleEngine {
             let path_part = sql[path_start..].trim();
 
             // Remove quotes
-            let path = path_part.trim_matches(|c| c == '\'' || c == '"' || c == ';').trim();
+            let path = path_part
+                .trim_matches(|c| c == '\'' || c == '"' || c == ';')
+                .trim();
 
             info!("CREATE MODEL: name='{}', source='{}'", model_name, path);
 
@@ -853,7 +1238,9 @@ impl MiracleEngine {
             #[cfg(feature = "ml")]
             {
                 if is_url {
-                    self.model_registry.load_model_from_url(model_name, path).await?;
+                    self.model_registry
+                        .load_model_from_url(model_name, path)
+                        .await?;
                 } else {
                     self.model_registry.load_model(model_name, path)?;
                 }
@@ -862,7 +1249,8 @@ impl MiracleEngine {
             #[cfg(not(feature = "ml"))]
             {
                 return Err(datafusion::error::DataFusionError::NotImplemented(
-                    "ONNX model loading requires 'ml' feature - recompile with --features ml".to_string()
+                    "ONNX model loading requires 'ml' feature - recompile with --features ml"
+                        .to_string(),
                 ));
             }
 
@@ -907,7 +1295,7 @@ impl MiracleEngine {
             if parts.len() < 3 {
                 return Err(DataFusionError::SQL(
                     datafusion::sql::sqlparser::parser::ParserError::ParserError(
-                        "Invalid DROP MODEL syntax. Expected: DROP MODEL name".to_string()
+                        "Invalid DROP MODEL syntax. Expected: DROP MODEL name".to_string(),
                     ),
                     None,
                 ));
@@ -998,7 +1386,7 @@ impl MiracleEngine {
             if parts.len() < 3 {
                 return Err(DataFusionError::SQL(
                     datafusion::sql::sqlparser::parser::ParserError::ParserError(
-                        "Invalid CREATE SOURCE syntax".to_string()
+                        "Invalid CREATE SOURCE syntax".to_string(),
                     ),
                     None,
                 ));
@@ -1039,7 +1427,11 @@ impl MiracleEngine {
             // Return success result
             let result_schema = Arc::new(arrow::datatypes::Schema::new(vec![
                 arrow::datatypes::Field::new("status", arrow::datatypes::DataType::Utf8, false),
-                arrow::datatypes::Field::new("source_name", arrow::datatypes::DataType::Utf8, false),
+                arrow::datatypes::Field::new(
+                    "source_name",
+                    arrow::datatypes::DataType::Utf8,
+                    false,
+                ),
             ]));
 
             let status_array = arrow::array::StringArray::from(vec!["created"]);
@@ -1075,7 +1467,7 @@ impl MiracleEngine {
             if parts.len() < 3 {
                 return Err(DataFusionError::SQL(
                     datafusion::sql::sqlparser::parser::ParserError::ParserError(
-                        "Invalid CREATE SINK syntax".to_string()
+                        "Invalid CREATE SINK syntax".to_string(),
                     ),
                     None,
                 ));
@@ -1148,7 +1540,7 @@ impl MiracleEngine {
             if parts.len() < 3 {
                 return Err(DataFusionError::SQL(
                     datafusion::sql::sqlparser::parser::ParserError::ParserError(
-                        "Invalid DROP SOURCE syntax".to_string()
+                        "Invalid DROP SOURCE syntax".to_string(),
                     ),
                     None,
                 ));
@@ -1204,7 +1596,7 @@ impl MiracleEngine {
             if parts.len() < 3 {
                 return Err(DataFusionError::SQL(
                     datafusion::sql::sqlparser::parser::ParserError::ParserError(
-                        "Invalid DROP SINK syntax".to_string()
+                        "Invalid DROP SINK syntax".to_string(),
                     ),
                     None,
                 ));
@@ -1261,7 +1653,11 @@ impl MiracleEngine {
             info!("LIST SOURCES: found {} sources", source_names.len());
 
             let schema = Arc::new(arrow::datatypes::Schema::new(vec![
-                arrow::datatypes::Field::new("source_name", arrow::datatypes::DataType::Utf8, false),
+                arrow::datatypes::Field::new(
+                    "source_name",
+                    arrow::datatypes::DataType::Utf8,
+                    false,
+                ),
             ]));
 
             let name_array = arrow::array::StringArray::from(source_names);
@@ -1334,5 +1730,176 @@ mod tests {
         let df = engine.query("SELECT 1 + 1 as result").await.unwrap();
         let batches = df.collect().await.unwrap();
         assert_eq!(batches.len(), 1);
+    }
+
+    fn register_users_mem_table(engine: &MiracleEngine) {
+        let schema = Arc::new(arrow::datatypes::Schema::new(vec![
+            arrow::datatypes::Field::new("email", arrow::datatypes::DataType::Utf8, false),
+        ]));
+        let batch = arrow::record_batch::RecordBatch::try_new(
+            schema.clone(),
+            vec![Arc::new(arrow::array::StringArray::from(vec![
+                "alice@example.com",
+            ]))],
+        )
+        .unwrap();
+        let table = datafusion::datasource::MemTable::try_new(schema, vec![vec![batch]]).unwrap();
+        engine.ctx.register_table("users", Arc::new(table)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_compliance_masking_rewrite_executes_masked_sql() {
+        let engine = MiracleEngine::new().await.unwrap();
+        register_users_mem_table(&engine);
+
+        engine
+            .compliance_manager
+            .add_masking_policy(MaskingPolicy {
+                name: "mask_user_email".to_string(),
+                column: "email".to_string(),
+                table: "users".to_string(),
+                mask_type: MaskType::Full,
+                exempt_roles: vec!["admin".to_string()],
+            })
+            .await;
+
+        engine
+            .compliance_manager
+            .set_user_context(UserContext {
+                user_id: "analyst-1".to_string(),
+                roles: vec!["analyst".to_string()],
+                session_id: "sess-1".to_string(),
+            })
+            .await;
+
+        let df = engine.query("SELECT email FROM users").await.unwrap();
+        let batches = df.collect().await.unwrap();
+        assert_eq!(batches.len(), 1);
+        let col = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow::array::StringArray>()
+            .unwrap();
+        assert_eq!(col.value(0), "***");
+    }
+
+    #[tokio::test]
+    async fn test_compliance_denial_emits_nucleus_signal() {
+        let engine = MiracleEngine::new().await.unwrap();
+        let nucleus = Arc::new(crate::nucleus::NucleusSystem::new());
+        engine.attach_nucleus(nucleus.clone()).await;
+        register_users_mem_table(&engine);
+
+        engine
+            .compliance_manager
+            .add_masking_policy(MaskingPolicy {
+                name: "mask_user_email".to_string(),
+                column: "email".to_string(),
+                table: "users".to_string(),
+                mask_type: MaskType::Full,
+                exempt_roles: vec!["admin".to_string()],
+            })
+            .await;
+
+        let res = engine.query("SELECT email FROM users").await;
+        assert!(res.is_err(), "anonymous access to masked table must fail");
+
+        let atom = nucleus
+            .get_atom("signal:compliance:users")
+            .await
+            .expect("compliance denial signal should be recorded in Nucleus");
+        assert!(
+            atom.spin >= 0.85,
+            "expected compliance denial spin >= 0.85, got {}",
+            atom.spin
+        );
+        let cause = atom
+            .last_cause
+            .expect("compliance signal atom should carry last_cause");
+        assert_eq!(cause.source, crate::nucleus::CauseSource::Sql);
+    }
+
+    #[tokio::test]
+    async fn test_dml_trigger_abort_blocks_query_and_emits_nucleus_signal() {
+        let engine = MiracleEngine::new().await.unwrap();
+        let nucleus = Arc::new(crate::nucleus::NucleusSystem::new());
+        engine.attach_nucleus(nucleus.clone()).await;
+
+        engine
+            .query("CREATE TABLE orders (id INT, amount INT)")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+
+        let mut bytecode = vec![0x01u8];
+        bytecode.extend_from_slice(b"inserts blocked");
+        engine
+            .register_trigger("orders", TriggerEvent::BeforeInsert, bytecode)
+            .await
+            .unwrap();
+
+        let err = match engine.query("INSERT INTO orders VALUES (1, 100)").await {
+            Err(err) => err,
+            Ok(_) => panic!("BeforeInsert abort trigger should block INSERT"),
+        };
+        assert!(
+            err.to_string().contains("inserts blocked"),
+            "unexpected error message: {}",
+            err
+        );
+
+        let atom = nucleus
+            .get_atom("signal:trigger_abort:orders")
+            .await
+            .expect("trigger abort signal should be recorded in Nucleus");
+        assert!(
+            atom.spin >= 0.85,
+            "expected trigger abort spin >= 0.85, got {}",
+            atom.spin
+        );
+        let cause = atom
+            .last_cause
+            .expect("trigger abort signal atom should carry last_cause");
+        assert_eq!(cause.source, crate::nucleus::CauseSource::Sql);
+        assert_eq!(cause.source_id.as_deref(), Some("sql:orders"));
+        assert!(cause.reason.contains("inserts blocked"));
+    }
+
+    #[tokio::test]
+    async fn test_sql_mutation_notifies_subscribers() {
+        let engine = MiracleEngine::new().await.unwrap();
+        let mut rx = engine.subscribe_mutations();
+
+        engine
+            .query("CREATE TABLE events (id INT, name VARCHAR)")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        assert_eq!(rx.try_recv().unwrap(), "events");
+
+        engine
+            .query("INSERT INTO events VALUES (1, 'launch')")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        assert_eq!(rx.try_recv().unwrap(), "events");
+
+        engine
+            .query("SELECT * FROM events")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        assert!(
+            rx.try_recv().is_err(),
+            "read-only SELECT should not emit mutation notification"
+        );
     }
 }

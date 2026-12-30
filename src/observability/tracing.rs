@@ -4,12 +4,12 @@
 //! Traces are exported to Jaeger, Zipkin, or any OTLP-compatible backend.
 
 use opentelemetry::{global, KeyValue};
+use opentelemetry_otlp::WithExportConfig;
 use opentelemetry_sdk::{
     runtime,
     trace::{self, RandomIdGenerator, Sampler},
     Resource,
 };
-use opentelemetry_otlp::WithExportConfig;
 use std::time::Duration;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -49,8 +49,8 @@ impl Default for TraceContext {
 /// to the configured OTLP endpoint (defaults to localhost:4317 for Jaeger).
 pub fn init_tracing() -> Result<(), Box<dyn std::error::Error>> {
     // Get OTLP endpoint from environment or use default
-    let otlp_endpoint = std::env::var("OTLP_ENDPOINT")
-        .unwrap_or_else(|_| "http://localhost:4317".to_string());
+    let otlp_endpoint =
+        std::env::var("OTLP_ENDPOINT").unwrap_or_else(|_| "http://localhost:4317".to_string());
 
     // Create OTLP exporter
     let exporter = opentelemetry_otlp::new_exporter()
@@ -88,7 +88,10 @@ pub fn init_tracing() -> Result<(), Box<dyn std::error::Error>> {
         .with(tracing_subscriber::EnvFilter::from_default_env())
         .try_init()?;
 
-    tracing::info!("OpenTelemetry tracing initialized (endpoint: {})", otlp_endpoint);
+    tracing::info!(
+        "OpenTelemetry tracing initialized (endpoint: {})",
+        otlp_endpoint
+    );
 
     Ok(())
 }

@@ -1,8 +1,8 @@
 //! FSM Module - Free Space Map management
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Free space category (0-255 representing available space)
 pub type FsmCategory = u8;
@@ -23,7 +23,10 @@ impl FsmPage {
     }
 
     pub fn get_category(&self, heap_block: u64) -> FsmCategory {
-        self.categories.get(heap_block as usize).copied().unwrap_or(0)
+        self.categories
+            .get(heap_block as usize)
+            .copied()
+            .unwrap_or(0)
     }
 
     pub fn set_category(&mut self, heap_block: u64, category: FsmCategory) {
@@ -81,24 +84,29 @@ impl FreeSpaceMap {
     /// Record free space for a block
     pub async fn record_free_space(&self, rel_id: u64, block: u64, free_bytes: u32) {
         let category = bytes_to_category(free_bytes, self.block_size);
-        
-        let mut relations = self.relations.write().await;
-        let rel_fsm = relations.entry(rel_id).or_insert_with(|| RelationFsm::new(rel_id));
 
-        let fsm_page = rel_fsm.pages.entry(0).or_insert_with(|| FsmPage::new(0, block + 1));
-        
+        let mut relations = self.relations.write().await;
+        let rel_fsm = relations
+            .entry(rel_id)
+            .or_insert_with(|| RelationFsm::new(rel_id));
+
+        let fsm_page = rel_fsm
+            .pages
+            .entry(0)
+            .or_insert_with(|| FsmPage::new(0, block + 1));
+
         // Ensure categories vector is large enough
         while fsm_page.categories.len() <= block as usize {
             fsm_page.categories.push(0);
         }
-        
+
         fsm_page.set_category(block, category);
     }
 
     /// Search for a block with at least min_bytes free
     pub async fn search_free_space(&self, rel_id: u64, min_bytes: u32) -> Option<u64> {
         let min_category = bytes_to_category(min_bytes, self.block_size);
-        
+
         let mut relations = self.relations.write().await;
         let rel_fsm = relations.get_mut(&rel_id)?;
 
@@ -129,16 +137,21 @@ impl FreeSpaceMap {
     /// Vacuum FSM - update all block categories
     pub async fn vacuum(&self, rel_id: u64, block_free_spaces: Vec<(u64, u32)>) {
         let mut relations = self.relations.write().await;
-        let rel_fsm = relations.entry(rel_id).or_insert_with(|| RelationFsm::new(rel_id));
+        let rel_fsm = relations
+            .entry(rel_id)
+            .or_insert_with(|| RelationFsm::new(rel_id));
 
         for (block, free_bytes) in block_free_spaces {
             let category = bytes_to_category(free_bytes, self.block_size);
-            let fsm_page = rel_fsm.pages.entry(0).or_insert_with(|| FsmPage::new(0, block + 1));
-            
+            let fsm_page = rel_fsm
+                .pages
+                .entry(0)
+                .or_insert_with(|| FsmPage::new(0, block + 1));
+
             while fsm_page.categories.len() <= block as usize {
                 fsm_page.categories.push(0);
             }
-            
+
             fsm_page.set_category(block, category);
         }
     }

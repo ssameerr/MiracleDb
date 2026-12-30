@@ -6,8 +6,8 @@
 //! - Google Cloud Storage
 //! - Azure Blob Storage
 
-use std::path::{Path, PathBuf};
 use async_trait::async_trait;
+use std::path::{Path, PathBuf};
 use tokio::fs;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -55,27 +55,32 @@ impl StorageBackend for LocalStorage {
 
         // Create parent directories
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).await
+            fs::create_dir_all(parent)
+                .await
                 .map_err(|e| format!("Failed to create directories: {}", e))?;
         }
 
-        fs::write(&path, data).await
+        fs::write(&path, data)
+            .await
             .map_err(|e| format!("Failed to write file: {}", e))
     }
 
     async fn read(&self, key: &str) -> Result<Vec<u8>, String> {
         let path = self.resolve_path(key);
-        fs::read(&path).await
+        fs::read(&path)
+            .await
             .map_err(|e| format!("Failed to read file: {}", e))
     }
 
     async fn delete(&self, key: &str) -> Result<(), String> {
         let path = self.resolve_path(key);
         if path.is_dir() {
-            fs::remove_dir_all(&path).await
+            fs::remove_dir_all(&path)
+                .await
                 .map_err(|e| format!("Failed to delete directory: {}", e))
         } else {
-            fs::remove_file(&path).await
+            fs::remove_file(&path)
+                .await
                 .map_err(|e| format!("Failed to delete file: {}", e))
         }
     }
@@ -85,13 +90,18 @@ impl StorageBackend for LocalStorage {
         let mut results = Vec::new();
 
         if prefix_path.exists() && prefix_path.is_dir() {
-            let mut entries = fs::read_dir(&prefix_path).await
+            let mut entries = fs::read_dir(&prefix_path)
+                .await
                 .map_err(|e| format!("Failed to read directory: {}", e))?;
 
-            while let Some(entry) = entries.next_entry().await
-                .map_err(|e| format!("Failed to read entry: {}", e))? {
+            while let Some(entry) = entries
+                .next_entry()
+                .await
+                .map_err(|e| format!("Failed to read entry: {}", e))?
+            {
                 let path = entry.path();
-                let file_name = path.file_name()
+                let file_name = path
+                    .file_name()
                     .and_then(|n| n.to_str())
                     .map(|s| s.to_string())
                     .unwrap_or_default();
@@ -184,7 +194,10 @@ impl StorageBackend for S3Storage {
             .await
             .map_err(|e| format!("S3 read failed: {}", e))?;
 
-        let data = response.body.collect().await
+        let data = response
+            .body
+            .collect()
+            .await
             .map_err(|e| format!("S3 read body failed: {}", e))?;
 
         Ok(data.to_vec())
@@ -217,7 +230,8 @@ impl StorageBackend for S3Storage {
             .await
             .map_err(|e| format!("S3 list failed: {}", e))?;
 
-        let keys = response.contents()
+        let keys = response
+            .contents()
             .iter()
             .filter_map(|obj| obj.key())
             .map(|k| k.to_string())

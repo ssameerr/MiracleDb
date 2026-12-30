@@ -19,10 +19,7 @@ pub fn conditional_var(returns: &[f64], confidence: f64) -> f64 {
         return 0.0;
     }
     let var = value_at_risk(returns, confidence);
-    let tail: Vec<f64> = returns.iter()
-        .filter(|&&r| r < -var)
-        .copied()
-        .collect();
+    let tail: Vec<f64> = returns.iter().filter(|&&r| r < -var).copied().collect();
     if tail.is_empty() {
         var
     } else {
@@ -37,9 +34,14 @@ pub fn sharpe_ratio(returns: &[f64], risk_free_rate: f64) -> f64 {
     }
     let mean = returns.iter().sum::<f64>() / returns.len() as f64;
     let excess_mean = mean - risk_free_rate;
-    let variance = returns.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / (returns.len() - 1) as f64;
+    let variance =
+        returns.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / (returns.len() - 1) as f64;
     let std_dev = variance.sqrt();
-    if std_dev == 0.0 { 0.0 } else { excess_mean / std_dev }
+    if std_dev == 0.0 {
+        0.0
+    } else {
+        excess_mean / std_dev
+    }
 }
 
 /// Sortino Ratio - like Sharpe but only penalizes downside volatility
@@ -48,7 +50,8 @@ pub fn sortino_ratio(returns: &[f64], risk_free_rate: f64, target_return: f64) -
         return 0.0;
     }
     let mean = returns.iter().sum::<f64>() / returns.len() as f64;
-    let downside: Vec<f64> = returns.iter()
+    let downside: Vec<f64> = returns
+        .iter()
         .filter(|&&r| r < target_return)
         .map(|&r| (r - target_return).powi(2))
         .collect();
@@ -58,7 +61,11 @@ pub fn sortino_ratio(returns: &[f64], risk_free_rate: f64, target_return: f64) -
     }
 
     let downside_dev = (downside.iter().sum::<f64>() / returns.len() as f64).sqrt();
-    if downside_dev == 0.0 { 0.0 } else { (mean - risk_free_rate) / downside_dev }
+    if downside_dev == 0.0 {
+        0.0
+    } else {
+        (mean - risk_free_rate) / downside_dev
+    }
 }
 
 /// Maximum Drawdown = max peak-to-trough decline
@@ -94,15 +101,24 @@ pub fn beta(asset_returns: &[f64], market_returns: &[f64]) -> f64 {
     let asset_mean = asset.iter().sum::<f64>() / n as f64;
     let market_mean = market.iter().sum::<f64>() / n as f64;
 
-    let covariance = asset.iter().zip(market.iter())
+    let covariance = asset
+        .iter()
+        .zip(market.iter())
         .map(|(a, m)| (a - asset_mean) * (m - market_mean))
-        .sum::<f64>() / (n - 1) as f64;
+        .sum::<f64>()
+        / (n - 1) as f64;
 
-    let market_variance = market.iter()
+    let market_variance = market
+        .iter()
         .map(|m| (m - market_mean).powi(2))
-        .sum::<f64>() / (n - 1) as f64;
+        .sum::<f64>()
+        / (n - 1) as f64;
 
-    if market_variance == 0.0 { 1.0 } else { covariance / market_variance }
+    if market_variance == 0.0 {
+        1.0
+    } else {
+        covariance / market_variance
+    }
 }
 
 /// Portfolio metrics summary
@@ -119,7 +135,12 @@ pub struct PortfolioMetrics {
 }
 
 impl PortfolioMetrics {
-    pub fn compute(returns: &[f64], prices: &[f64], market_returns: &[f64], periods_per_year: f64) -> Self {
+    pub fn compute(
+        returns: &[f64],
+        prices: &[f64],
+        market_returns: &[f64],
+        periods_per_year: f64,
+    ) -> Self {
         let total_return = if !prices.is_empty() {
             prices.last().unwrap() / prices.first().unwrap() - 1.0
         } else if !returns.is_empty() {
@@ -164,12 +185,14 @@ mod tests {
         let prices = vec![100.0, 110.0, 90.0, 120.0, 80.0, 130.0];
         let dd = max_drawdown(&prices);
         // Peak 120, trough 80, DD = (120-80)/120 = 0.333...
-        assert!((dd - 1.0/3.0).abs() < 0.001);
+        assert!((dd - 1.0 / 3.0).abs() < 0.001);
     }
 
     #[test]
     fn test_var() {
-        let returns = vec![-0.05, -0.02, 0.01, 0.03, -0.01, 0.02, -0.03, 0.04, -0.04, 0.02];
+        let returns = vec![
+            -0.05, -0.02, 0.01, 0.03, -0.01, 0.02, -0.03, 0.04, -0.04, 0.02,
+        ];
         let var95 = value_at_risk(&returns, 0.95);
         assert!(var95 > 0.0);
     }

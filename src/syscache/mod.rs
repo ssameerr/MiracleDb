@@ -1,8 +1,8 @@
 //! Syscache Module - System Catalog Cache
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Syscache ID
 #[derive(Clone, Copy, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
@@ -61,9 +61,7 @@ impl SysCache {
     /// Lookup by key
     pub async fn lookup(&self, cache_id: SysCacheId, key: &CacheKey) -> Option<CachedTuple> {
         let caches = self.caches.read().await;
-        caches.get(&cache_id)?
-            .get(key)
-            .cloned()
+        caches.get(&cache_id)?.get(key).cloned()
     }
 
     /// Lookup by OID
@@ -113,7 +111,7 @@ impl SysCache {
         if let Some(cache) = caches.get_mut(&cache_id) {
             let oids: Vec<u64> = cache.values().map(|t| t.oid).collect();
             cache.clear();
-            
+
             for oid in oids {
                 oid_index.remove(&(cache_id, oid));
             }
@@ -131,9 +129,7 @@ impl SysCache {
     /// Get cache size
     pub async fn size(&self, cache_id: SysCacheId) -> usize {
         let caches = self.caches.read().await;
-        caches.get(&cache_id)
-            .map(|c| c.len())
-            .unwrap_or(0)
+        caches.get(&cache_id).map(|c| c.len()).unwrap_or(0)
     }
 
     /// Get total cache size
@@ -146,26 +142,30 @@ impl SysCache {
 
     /// Get type by OID
     pub async fn get_type(&self, oid: u64) -> Option<serde_json::Value> {
-        self.lookup_oid(SysCacheId::TypeOid, oid).await
+        self.lookup_oid(SysCacheId::TypeOid, oid)
+            .await
             .map(|t| t.data)
     }
 
     /// Get type by name
     pub async fn get_type_by_name(&self, namespace: u64, name: &str) -> Option<serde_json::Value> {
         let key = CacheKey::Double(namespace, name.to_string());
-        self.lookup(SysCacheId::TypeName, &key).await
+        self.lookup(SysCacheId::TypeName, &key)
+            .await
             .map(|t| t.data)
     }
 
     /// Get relation by OID
     pub async fn get_class(&self, oid: u64) -> Option<serde_json::Value> {
-        self.lookup_oid(SysCacheId::ClassOid, oid).await
+        self.lookup_oid(SysCacheId::ClassOid, oid)
+            .await
             .map(|t| t.data)
     }
 
     /// Get procedure by OID
     pub async fn get_proc(&self, oid: u64) -> Option<serde_json::Value> {
-        self.lookup_oid(SysCacheId::ProcOid, oid).await
+        self.lookup_oid(SysCacheId::ProcOid, oid)
+            .await
             .map(|t| t.data)
     }
 }

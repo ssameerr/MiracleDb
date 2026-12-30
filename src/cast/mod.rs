@@ -1,8 +1,8 @@
 //! Cast Module - Type casting definitions
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Cast context
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -40,15 +40,30 @@ impl Cast {
     }
 
     pub fn implicit(source: &str, target: &str, function: &str) -> Self {
-        Self::new(source, target, CastMethod::Function(function.to_string()), CastContext::Implicit)
+        Self::new(
+            source,
+            target,
+            CastMethod::Function(function.to_string()),
+            CastContext::Implicit,
+        )
     }
 
     pub fn assignment(source: &str, target: &str, function: &str) -> Self {
-        Self::new(source, target, CastMethod::Function(function.to_string()), CastContext::Assignment)
+        Self::new(
+            source,
+            target,
+            CastMethod::Function(function.to_string()),
+            CastContext::Assignment,
+        )
     }
 
     pub fn explicit(source: &str, target: &str, function: &str) -> Self {
-        Self::new(source, target, CastMethod::Function(function.to_string()), CastContext::Explicit)
+        Self::new(
+            source,
+            target,
+            CastMethod::Function(function.to_string()),
+            CastContext::Explicit,
+        )
     }
 
     pub fn key(&self) -> String {
@@ -92,7 +107,10 @@ impl CastManager {
         let key = cast.key();
 
         if casts.contains_key(&key) {
-            return Err(format!("Cast from {} to {} already exists", cast.source_type, cast.target_type));
+            return Err(format!(
+                "Cast from {} to {} already exists",
+                cast.source_type, cast.target_type
+            ));
         }
 
         casts.insert(key, cast);
@@ -104,7 +122,8 @@ impl CastManager {
         let mut casts = self.casts.write().await;
         let key = format!("{}::{}", source, target);
 
-        casts.remove(&key)
+        casts
+            .remove(&key)
             .ok_or_else(|| format!("Cast from {} to {} not found", source, target))?;
         Ok(())
     }
@@ -165,7 +184,8 @@ impl CastManager {
     /// List casts for a source type
     pub async fn list_from(&self, source: &str) -> Vec<Cast> {
         let casts = self.casts.read().await;
-        casts.values()
+        casts
+            .values()
             .filter(|c| c.source_type == source)
             .cloned()
             .collect()

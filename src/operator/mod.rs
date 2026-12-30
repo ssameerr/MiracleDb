@@ -1,8 +1,8 @@
 //! Operator Module - Custom operators
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Operator definition
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -22,7 +22,14 @@ pub struct Operator {
 }
 
 impl Operator {
-    pub fn binary(schema: &str, name: &str, left: &str, right: &str, result: &str, proc: &str) -> Self {
+    pub fn binary(
+        schema: &str,
+        name: &str,
+        left: &str,
+        right: &str,
+        result: &str,
+        proc: &str,
+    ) -> Self {
         Self {
             name: name.to_string(),
             schema: schema.to_string(),
@@ -173,19 +180,32 @@ impl OperatorManager {
     }
 
     /// Drop an operator
-    pub async fn drop_operator(&self, schema: &str, name: &str, left: Option<&str>, right: Option<&str>) -> Result<(), String> {
+    pub async fn drop_operator(
+        &self,
+        schema: &str,
+        name: &str,
+        left: Option<&str>,
+        right: Option<&str>,
+    ) -> Result<(), String> {
         let mut operators = self.operators.write().await;
         let l = left.unwrap_or("NONE");
         let r = right.unwrap_or("NONE");
         let key = format!("{}.{}({}, {})", schema, name, l, r);
 
-        operators.remove(&key)
+        operators
+            .remove(&key)
             .ok_or_else(|| format!("Operator {} not found", key))?;
         Ok(())
     }
 
     /// Get an operator
-    pub async fn get_operator(&self, schema: &str, name: &str, left: Option<&str>, right: Option<&str>) -> Option<Operator> {
+    pub async fn get_operator(
+        &self,
+        schema: &str,
+        name: &str,
+        left: Option<&str>,
+        right: Option<&str>,
+    ) -> Option<Operator> {
         let operators = self.operators.read().await;
         let l = left.unwrap_or("NONE");
         let r = right.unwrap_or("NONE");
@@ -199,10 +219,14 @@ impl OperatorManager {
 
         for op in operators.values() {
             if op.name == name {
-                let matches_left = op.left_type.as_ref()
+                let matches_left = op
+                    .left_type
+                    .as_ref()
                     .map(|t| t == left || t == "any")
                     .unwrap_or(true);
-                let matches_right = op.right_type.as_ref()
+                let matches_right = op
+                    .right_type
+                    .as_ref()
                     .map(|t| t == right || t == "any")
                     .unwrap_or(true);
 
@@ -231,7 +255,8 @@ impl OperatorManager {
     /// List operators
     pub async fn list_operators(&self, schema: Option<&str>) -> Vec<Operator> {
         let operators = self.operators.read().await;
-        operators.values()
+        operators
+            .values()
             .filter(|o| schema.map(|s| o.schema == s).unwrap_or(true))
             .cloned()
             .collect()

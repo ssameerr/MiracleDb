@@ -10,18 +10,14 @@
 //! - Geospatial queries
 //! - Time series queries
 
-use axum::{
-    extract::State,
-    http::StatusCode,
-    Json,
-};
+use axum::{extract::State, http::StatusCode, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::schema::TableSchema;
 use super::crud::ErrorResponse;
+use super::schema::TableSchema;
 
 /// Multi-type search request
 #[derive(Debug, Clone, Deserialize)]
@@ -50,9 +46,9 @@ fn default_combine() -> CombineStrategy {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CombineStrategy {
-    Union,       // OR - combine all results
+    Union,        // OR - combine all results
     Intersection, // AND - only records matching all searches
-    Rrf,         // Reciprocal Rank Fusion - intelligent hybrid ranking
+    Rrf,          // Reciprocal Rank Fusion - intelligent hybrid ranking
 }
 
 /// Pagination configuration
@@ -70,8 +66,12 @@ impl Default for PaginationConfig {
     }
 }
 
-fn default_page() -> u32 { 1 }
-fn default_limit() -> u32 { 20 }
+fn default_page() -> u32 {
+    1
+}
+fn default_limit() -> u32 {
+    20
+}
 
 /// Sort configuration
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -81,17 +81,16 @@ pub struct SortConfig {
     pub order: String,
 }
 
-fn default_order() -> String { "asc".to_string() }
+fn default_order() -> String {
+    "asc".to_string()
+}
 
 /// Different types of searches
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum SearchType {
     /// Exact match on specific fields
-    Exact {
-        fields: Vec<String>,
-        value: Value,
-    },
+    Exact { fields: Vec<String>, value: Value },
 
     /// Full-text search
     Text {
@@ -122,9 +121,7 @@ pub enum SearchType {
     },
 
     /// SQL WHERE clause
-    Sql {
-        where_clause: String,
-    },
+    Sql { where_clause: String },
 
     /// Range query
     Range {
@@ -152,9 +149,15 @@ pub enum SearchType {
     },
 }
 
-fn default_k() -> usize { 10 }
-fn default_threshold() -> f32 { 0.0 }
-fn default_unit() -> String { "km".to_string() }
+fn default_k() -> usize {
+    10
+}
+fn default_threshold() -> f32 {
+    0.0
+}
+fn default_unit() -> String {
+    "km".to_string()
+}
 
 /// Vector query can be either raw vector or text to embed
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -188,7 +191,9 @@ impl Default for TextSearchOptions {
     }
 }
 
-fn default_operator() -> String { "OR".to_string() }
+fn default_operator() -> String {
+    "OR".to_string()
+}
 
 /// Search response
 #[derive(Debug, Serialize)]
@@ -236,7 +241,8 @@ pub async fn handle_search(
     let mut result_sets: Vec<Vec<String>> = Vec::new();
 
     for search_type in &request.search_types {
-        let ids = execute_search_type(search_type, &schema, engine.clone()).await
+        let ids = execute_search_type(search_type, &schema, engine.clone())
+            .await
             .map_err(|e| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -258,7 +264,8 @@ pub async fn handle_search(
     };
 
     // Fetch actual records
-    let results = fetch_records(&schema.table_name, &final_ids, engine).await
+    let results = fetch_records(&schema.table_name, &final_ids, engine)
+        .await
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -298,12 +305,17 @@ async fn execute_search_type(
         SearchType::Exact { fields, value } => {
             execute_exact_search(&schema.table_name, fields, value, engine).await
         }
-        SearchType::Text { fields, query, options } => {
-            execute_text_search(&schema.table_name, fields, query, options, engine).await
-        }
-        SearchType::Vector { field, query, k, threshold } => {
-            execute_vector_search(&schema.table_name, field, query, *k, *threshold, engine).await
-        }
+        SearchType::Text {
+            fields,
+            query,
+            options,
+        } => execute_text_search(&schema.table_name, fields, query, options, engine).await,
+        SearchType::Vector {
+            field,
+            query,
+            k,
+            threshold,
+        } => execute_vector_search(&schema.table_name, field, query, *k, *threshold, engine).await,
         SearchType::Semantic { text, field, k } => {
             execute_semantic_search(&schema.table_name, field, text, *k, engine).await
         }
@@ -311,13 +323,47 @@ async fn execute_search_type(
             execute_sql_search(&schema.table_name, where_clause, engine).await
         }
         SearchType::Range { field, min, max } => {
-            execute_range_search(&schema.table_name, field, min.as_ref(), max.as_ref(), engine).await
+            execute_range_search(
+                &schema.table_name,
+                field,
+                min.as_ref(),
+                max.as_ref(),
+                engine,
+            )
+            .await
         }
-        SearchType::Geo { field, latitude, longitude, radius, unit } => {
-            execute_geo_search(&schema.table_name, field, *latitude, *longitude, *radius, unit, engine).await
+        SearchType::Geo {
+            field,
+            latitude,
+            longitude,
+            radius,
+            unit,
+        } => {
+            execute_geo_search(
+                &schema.table_name,
+                field,
+                *latitude,
+                *longitude,
+                *radius,
+                unit,
+                engine,
+            )
+            .await
         }
-        SearchType::TimeSeries { field, from, to, interval } => {
-            execute_timeseries_search(&schema.table_name, field, from.as_ref(), to.as_ref(), engine).await
+        SearchType::TimeSeries {
+            field,
+            from,
+            to,
+            interval,
+        } => {
+            execute_timeseries_search(
+                &schema.table_name,
+                field,
+                from.as_ref(),
+                to.as_ref(),
+                engine,
+            )
+            .await
         }
     }
 }
@@ -339,7 +385,8 @@ async fn execute_exact_search(
         _ => format!("'{}'", value.to_string().replace("'", "''")),
     };
 
-    let where_conditions = fields.iter()
+    let where_conditions = fields
+        .iter()
         .map(|field| format!("{} = {}", field, formatted_value))
         .collect::<Vec<_>>()
         .join(" OR ");
@@ -400,18 +447,20 @@ async fn execute_text_search(
     };
 
     // Execute the search
-    let results = ft_mgr.search(
-        table,
-        query,
-        100, // Default limit, can be made configurable
-        &ft_options,
-    ).map_err(|e| {
-        format!(
-            "Full-text search failed on table '{}': {}. \
-            Ensure the full-text index exists and is properly configured.",
-            table, e
+    let results = ft_mgr
+        .search(
+            table,
+            query,
+            100, // Default limit, can be made configurable
+            &ft_options,
         )
-    })?;
+        .map_err(|e| {
+            format!(
+                "Full-text search failed on table '{}': {}. \
+            Ensure the full-text index exists and is properly configured.",
+                table, e
+            )
+        })?;
 
     tracing::info!(
         "Full-text search on '{}' returned {} results for query: '{}'",
@@ -421,9 +470,7 @@ async fn execute_text_search(
     );
 
     // Extract IDs from results
-    let ids = results.into_iter()
-        .map(|r| r.id)
-        .collect();
+    let ids = results.into_iter().map(|r| r.id).collect();
 
     Ok(ids)
 }
@@ -455,13 +502,17 @@ async fn execute_vector_search(
                         embedding
                     }
                     Err(e) => {
-                        tracing::warn!("Failed to generate embedding: {}. Ensure a model is loaded.", e);
+                        tracing::warn!(
+                            "Failed to generate embedding: {}. Ensure a model is loaded.",
+                            e
+                        );
                         return Err(format!(
                             "Failed to generate embedding for text '{}': {}. \
                             Please load a model first using the Candle API. \
                             Example: engine.candle_engine.download_model_from_hf(...)",
                             text, e
-                        ).into());
+                        )
+                        .into());
                     }
                 }
             }
@@ -473,7 +524,8 @@ async fn execute_vector_search(
                     Please compile with --features nlp or provide raw vectors. \
                     Text query was: '{}'",
                     text
-                ).into());
+                )
+                .into());
             }
         }
     };
@@ -488,21 +540,21 @@ async fn execute_vector_search(
             "Vector dataset for table '{}' not found. \
             Please ensure Lance dataset exists at ./data/vectors/{}",
             table, table
-        ).into());
+        )
+        .into());
     }
 
     // Perform vector search
-    let threshold_opt = if threshold > 0.0 { Some(threshold) } else { None };
+    let threshold_opt = if threshold > 0.0 {
+        Some(threshold)
+    } else {
+        None
+    };
 
-    let results = vector_mgr.search(
-        table,
-        field,
-        &search_vector,
-        k,
-        threshold_opt,
-    ).await.map_err(|e| {
-        format!("Vector search failed on {}.{}: {}", table, field, e)
-    })?;
+    let results = vector_mgr
+        .search(table, field, &search_vector, k, threshold_opt)
+        .await
+        .map_err(|e| format!("Vector search failed on {}.{}: {}", table, field, e))?;
 
     tracing::info!(
         "Vector search on {}.{} returned {} results (k={}, threshold={:?})",
@@ -514,9 +566,7 @@ async fn execute_vector_search(
     );
 
     // Extract IDs from results
-    let ids = results.into_iter()
-        .map(|r| r.id)
-        .collect();
+    let ids = results.into_iter().map(|r| r.id).collect();
 
     Ok(ids)
 }
@@ -531,14 +581,18 @@ async fn execute_semantic_search(
     // Semantic search: Convert text to embedding, then do vector search
     tracing::debug!(
         "Semantic search on {}.{} for text: '{}'",
-        table, field, text
+        table,
+        field,
+        text
     );
 
     #[cfg(feature = "nlp")]
     {
         // Generate embedding using Candle
         let model_name = "default";
-        let embedding = engine.candle_engine.generate_embedding(model_name, text)
+        let embedding = engine
+            .candle_engine
+            .generate_embedding(model_name, text)
             .map_err(|e| {
                 format!(
                     "Failed to generate embedding for semantic search: {}. \
@@ -547,7 +601,10 @@ async fn execute_semantic_search(
                 )
             })?;
 
-        tracing::info!("Generated embedding with {} dimensions for semantic search", embedding.len());
+        tracing::info!(
+            "Generated embedding with {} dimensions for semantic search",
+            embedding.len()
+        );
 
         // Perform vector search with the embedding
         let vector_mgr = crate::vector::VectorIndexManager::new("./data/vectors");
@@ -557,22 +614,22 @@ async fn execute_semantic_search(
                 "Vector dataset for table '{}' not found. \
                 Please ensure Lance dataset exists at ./data/vectors/{}",
                 table, table
-            ).into());
+            )
+            .into());
         }
 
-        let results = vector_mgr.search(
-            table,
-            field,
-            &embedding,
-            k,
-            None, // No threshold for semantic search
-        ).await.map_err(|e| {
-            format!("Semantic search failed on {}.{}: {}", table, field, e)
-        })?;
+        let results = vector_mgr
+            .search(
+                table, field, &embedding, k, None, // No threshold for semantic search
+            )
+            .await
+            .map_err(|e| format!("Semantic search failed on {}.{}: {}", table, field, e))?;
 
         tracing::info!(
             "Semantic search on {}.{} returned {} results",
-            table, field, results.len()
+            table,
+            field,
+            results.len()
         );
 
         Ok(results.into_iter().map(|r| r.id).collect())
@@ -585,7 +642,8 @@ async fn execute_semantic_search(
             Please compile with --features nlp. \
             Text query: '{}'",
             text
-        ).into())
+        )
+        .into())
     }
 }
 
@@ -725,15 +783,10 @@ async fn execute_geo_search(
             );
 
             // Use R-tree bounding box search
-            match engine.spatial_index_manager.search_box(
-                table,
-                lon_col,
-                lat_col,
-                min_lon,
-                min_lat,
-                max_lon,
-                max_lat,
-            ) {
+            match engine
+                .spatial_index_manager
+                .search_box(table, lon_col, lat_col, min_lon, min_lat, max_lon, max_lat)
+            {
                 Ok(row_ids) => {
                     // Convert row_ids to string IDs
                     let ids: Vec<String> = row_ids.iter().map(|id| id.to_string()).collect();
@@ -752,7 +805,10 @@ async fn execute_geo_search(
     }
 
     // Fallback: Use SQL with ST_Distance UDF
-    tracing::info!("No spatial index found, using SQL fallback for table '{}'", table);
+    tracing::info!(
+        "No spatial index found, using SQL fallback for table '{}'",
+        table
+    );
 
     // Build SQL query using ST_Distance UDF
     let sql = format!(
@@ -851,8 +907,7 @@ fn combine_intersection(result_sets: Vec<Vec<String>>) -> Vec<String> {
         return vec![];
     }
 
-    let mut result: std::collections::HashSet<String> =
-        result_sets[0].iter().cloned().collect();
+    let mut result: std::collections::HashSet<String> = result_sets[0].iter().cloned().collect();
 
     for ids in &result_sets[1..] {
         let set: std::collections::HashSet<String> = ids.iter().cloned().collect();
@@ -912,7 +967,8 @@ async fn fetch_records(
     }
 
     // Build WHERE id IN (...) clause
-    let id_list = ids.iter()
+    let id_list = ids
+        .iter()
         .map(|id| format!("'{}'", id.replace("'", "''")))
         .collect::<Vec<_>>()
         .join(", ");

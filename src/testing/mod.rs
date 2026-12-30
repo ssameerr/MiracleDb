@@ -2,10 +2,10 @@
 pub mod chaos;
 pub mod feature_coverage;
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Test assertion result
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -200,7 +200,9 @@ impl TestDataGenerator {
         use rand::Rng;
         let chars: Vec<char> = "abcdefghijklmnopqrstuvwxyz".chars().collect();
         let mut rng = rand::thread_rng();
-        (0..len).map(|_| chars[rng.gen_range(0..chars.len())]).collect()
+        (0..len)
+            .map(|_| chars[rng.gen_range(0..chars.len())])
+            .collect()
     }
 
     /// Generate random email

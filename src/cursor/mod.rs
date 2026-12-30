@@ -1,9 +1,9 @@
 //! Cursor Module - Database cursors for result iteration
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Cursor
 #[derive(Clone, Debug)]
@@ -251,7 +251,8 @@ impl CursorManager {
 
         // Remove old cursors if at limit
         if cursors.len() >= self.max_cursors {
-            let oldest = cursors.values()
+            let oldest = cursors
+                .values()
                 .min_by_key(|c| c.last_accessed)
                 .map(|c| c.id.clone());
             if let Some(old_id) = oldest {
@@ -264,7 +265,12 @@ impl CursorManager {
     }
 
     /// Fetch from cursor
-    pub async fn fetch(&self, cursor_id: &str, direction: FetchDirection, count: Option<usize>) -> Option<FetchResult> {
+    pub async fn fetch(
+        &self,
+        cursor_id: &str,
+        direction: FetchDirection,
+        count: Option<usize>,
+    ) -> Option<FetchResult> {
         let mut cursors = self.cursors.write().await;
         let cursor = cursors.get_mut(cursor_id)?;
         Some(cursor.fetch(direction, count))
@@ -297,9 +303,7 @@ impl CursorManager {
         let timeout = self.default_timeout_seconds as i64;
 
         let mut cursors = self.cursors.write().await;
-        cursors.retain(|_, c| {
-            c.holdable || (now - c.last_accessed) < timeout
-        });
+        cursors.retain(|_, c| c.holdable || (now - c.last_accessed) < timeout);
     }
 }
 

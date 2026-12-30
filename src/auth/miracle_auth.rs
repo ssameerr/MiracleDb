@@ -8,19 +8,25 @@
 //! - Key Recovery (Shamir)
 //! - Audit Trail (Merkle + Dilithium)
 
+use chrono::{DateTime, Utc};
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::auth::{TokenManager, TokenBundle, PqTokenClaims, Scope, TokenError};
-use crate::cache::{MiracleCache, CachedVerification};
-use crate::ratchet::{RatchetSession, RatchetMessage, RatchetError, RatchetManager};
-use crate::mpc::{ThresholdConfig, ThresholdSigner, ThresholdCoordinator, Dkg, MpcError};
-use crate::recovery::shamir::{ShamirRecovery, RecoveryShare, Guardian, SocialRecoveryConfig, ShamirError};
-use crate::audit::merkle::{MerkleAuditTree, MerkleAuditEntry, MerkleProof, AuditActor, AuditAction, MerkleAuditError};
-use crate::signing::{RequestSigner, RequestVerifier, SignedRequestHeaders, VerifiedRequest, SigningError};
-use crate::security::pqc::{PqcProvider, KyberKeyPair, DilithiumKeyPair, HybridCiphertext};
+use crate::audit::merkle::{
+    AuditAction, AuditActor, MerkleAuditEntry, MerkleAuditError, MerkleAuditTree, MerkleProof,
+};
+use crate::auth::{PqTokenClaims, Scope, TokenBundle, TokenError, TokenManager};
+use crate::cache::{CachedVerification, MiracleCache};
+use crate::mpc::{Dkg, MpcError, ThresholdConfig, ThresholdCoordinator, ThresholdSigner};
+use crate::ratchet::{RatchetError, RatchetManager, RatchetMessage, RatchetSession};
+use crate::recovery::shamir::{
+    Guardian, RecoveryShare, ShamirError, ShamirRecovery, SocialRecoveryConfig,
+};
+use crate::security::pqc::{DilithiumKeyPair, HybridCiphertext, KyberKeyPair, PqcProvider};
+use crate::signing::{
+    RequestSigner, RequestVerifier, SignedRequestHeaders, SigningError, VerifiedRequest,
+};
 
 /// MiracleAuth error types
 #[derive(Debug)]
@@ -158,7 +164,7 @@ impl MiracleAuth {
         let token_manager = Arc::new(
             TokenManager::new(&config.issuer)
                 .map_err(|e| MiracleAuthError::Token(e))?
-                .with_audience(config.audience.clone())
+                .with_audience(config.audience.clone()),
         );
 
         let cache = Arc::new(MiracleCache::new(
@@ -192,21 +198,23 @@ impl MiracleAuth {
         device_fingerprint: &[u8],
         trust_score: f32,
     ) -> Result<TokenBundle, MiracleAuthError> {
-        let bundle = self.token_manager.issue_tokens(
-            user_id,
-            scopes,
-            device_fingerprint,
-            trust_score,
-        ).await?;
+        let bundle = self
+            .token_manager
+            .issue_tokens(user_id, scopes, device_fingerprint, trust_score)
+            .await?;
 
         // Log to audit
         if self.config.enable_audit {
             self.log_audit(
                 user_id,
-                AuditAction::Login { method: "pqtoken".to_string() },
+                AuditAction::Login {
+                    method: "pqtoken".to_string(),
+                },
                 "auth",
                 true,
-            ).await.ok();
+            )
+            .await
+            .ok();
         }
 
         Ok(bundle)
@@ -235,7 +243,10 @@ impl MiracleAuth {
         token: &str,
         device_fingerprint: &[u8],
     ) -> Result<PqTokenClaims, MiracleAuthError> {
-        let claims = self.token_manager.verify_with_device(token, device_fingerprint).await?;
+        let claims = self
+            .token_manager
+            .verify_with_device(token, device_fingerprint)
+            .await?;
         Ok(claims)
     }
 
@@ -245,7 +256,10 @@ impl MiracleAuth {
         refresh_token: &str,
         device_fingerprint: &[u8],
     ) -> Result<TokenBundle, MiracleAuthError> {
-        let bundle = self.token_manager.refresh(refresh_token, device_fingerprint).await?;
+        let bundle = self
+            .token_manager
+            .refresh(refresh_token, device_fingerprint)
+            .await?;
         Ok(bundle)
     }
 
@@ -260,15 +274,24 @@ impl MiracleAuth {
                 AuditAction::TokenRevoke { token_id },
                 "auth",
                 true,
-            ).await.ok();
+            )
+            .await
+            .ok();
         }
 
         Ok(())
     }
 
     /// Revoke all tokens for a user
-    pub async fn revoke_all_for_user(&self, user_id: &str, reason: &str) -> Result<u32, MiracleAuthError> {
-        let count = self.token_manager.revoke_all_for_user(user_id, reason).await?;
+    pub async fn revoke_all_for_user(
+        &self,
+        user_id: &str,
+        reason: &str,
+    ) -> Result<u32, MiracleAuthError> {
+        let count = self
+            .token_manager
+            .revoke_all_for_user(user_id, reason)
+            .await?;
         Ok(count)
     }
 
@@ -277,8 +300,13 @@ impl MiracleAuth {
     // ══════════════════════════════════════════════════════════════════
 
     /// Generate encryption keypair for a user
-    pub async fn generate_encryption_keypair(&self, user_id: &str) -> Result<Vec<u8>, MiracleAuthError> {
-        let keypair = self.pqc.generate_kyber_keypair()
+    pub async fn generate_encryption_keypair(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<u8>, MiracleAuthError> {
+        let keypair = self
+            .pqc
+            .generate_kyber_keypair()
             .map_err(|e| MiracleAuthError::Crypto(format!("{:?}", e)))?;
 
         let public_key = keypair.public_key.clone();
@@ -290,13 +318,19 @@ impl MiracleAuth {
     }
 
     /// Encrypt data with a user's public key
-    pub fn encrypt(&self, data: &[u8], public_key: &[u8]) -> Result<EncryptedData, MiracleAuthError> {
-        use aes_gcm::{Aes256Gcm, Key, Nonce};
-        use aes_gcm::aead::{Aead, KeyInit};
+    pub fn encrypt(
+        &self,
+        data: &[u8],
+        public_key: &[u8],
+    ) -> Result<EncryptedData, MiracleAuthError> {
         use crate::crypto::Crypto;
+        use aes_gcm::aead::{Aead, KeyInit};
+        use aes_gcm::{Aes256Gcm, Key, Nonce};
 
         // Encapsulate with Kyber
-        let encap = self.pqc.kyber_encapsulate(public_key)
+        let encap = self
+            .pqc
+            .kyber_encapsulate(public_key)
             .map_err(|e| MiracleAuthError::Crypto(format!("{:?}", e)))?;
 
         // Encrypt with AES-256-GCM
@@ -305,7 +339,8 @@ impl MiracleAuth {
         let nonce_bytes = Crypto::random_bytes(12);
         let nonce = Nonce::from_slice(&nonce_bytes);
 
-        let ciphertext = cipher.encrypt(nonce, data)
+        let ciphertext = cipher
+            .encrypt(nonce, data)
             .map_err(|e| MiracleAuthError::Crypto(format!("{:?}", e)))?;
 
         // Combine nonce + ciphertext
@@ -319,21 +354,30 @@ impl MiracleAuth {
     }
 
     /// Decrypt data with a user's secret key
-    pub async fn decrypt(&self, encrypted: &EncryptedData, user_id: &str) -> Result<Vec<u8>, MiracleAuthError> {
-        use aes_gcm::{Aes256Gcm, Key, Nonce};
+    pub async fn decrypt(
+        &self,
+        encrypted: &EncryptedData,
+        user_id: &str,
+    ) -> Result<Vec<u8>, MiracleAuthError> {
         use aes_gcm::aead::{Aead, KeyInit};
+        use aes_gcm::{Aes256Gcm, Key, Nonce};
 
         let keys = self.user_keys.read().await;
-        let keypair = keys.get(user_id)
+        let keypair = keys
+            .get(user_id)
             .ok_or_else(|| MiracleAuthError::NotInitialized("User keys not found".to_string()))?;
 
         // Decapsulate Kyber
-        let shared_secret = self.pqc.kyber_decapsulate(&encrypted.kyber_ciphertext, &keypair.secret_key)
+        let shared_secret = self
+            .pqc
+            .kyber_decapsulate(&encrypted.kyber_ciphertext, &keypair.secret_key)
             .map_err(|e| MiracleAuthError::Crypto(format!("{:?}", e)))?;
 
         // Decrypt with AES-256-GCM
         if encrypted.encrypted_data.len() < 12 {
-            return Err(MiracleAuthError::Crypto("Encrypted data too short".to_string()));
+            return Err(MiracleAuthError::Crypto(
+                "Encrypted data too short".to_string(),
+            ));
         }
 
         let (nonce_bytes, ciphertext) = encrypted.encrypted_data.split_at(12);
@@ -341,7 +385,8 @@ impl MiracleAuth {
         let cipher = Aes256Gcm::new(key);
         let nonce = Nonce::from_slice(nonce_bytes);
 
-        let plaintext = cipher.decrypt(nonce, ciphertext)
+        let plaintext = cipher
+            .decrypt(nonce, ciphertext)
             .map_err(|e| MiracleAuthError::Crypto(format!("{:?}", e)))?;
 
         Ok(plaintext)
@@ -352,19 +397,32 @@ impl MiracleAuth {
     // ══════════════════════════════════════════════════════════════════
 
     /// Create E2E messaging session
-    pub fn create_session(&self, session_id: &str, recipient_public_key: &[u8]) -> Result<(), MiracleAuthError> {
-        self.ratchet_manager.create_session(session_id, recipient_public_key)?;
+    pub fn create_session(
+        &self,
+        session_id: &str,
+        recipient_public_key: &[u8],
+    ) -> Result<(), MiracleAuthError> {
+        self.ratchet_manager
+            .create_session(session_id, recipient_public_key)?;
         Ok(())
     }
 
     /// Encrypt message in session
-    pub fn session_encrypt(&self, session_id: &str, plaintext: &[u8]) -> Result<RatchetMessage, MiracleAuthError> {
+    pub fn session_encrypt(
+        &self,
+        session_id: &str,
+        plaintext: &[u8],
+    ) -> Result<RatchetMessage, MiracleAuthError> {
         let message = self.ratchet_manager.encrypt(session_id, plaintext)?;
         Ok(message)
     }
 
     /// Decrypt message in session
-    pub fn session_decrypt(&self, session_id: &str, message: &RatchetMessage) -> Result<Vec<u8>, MiracleAuthError> {
+    pub fn session_decrypt(
+        &self,
+        session_id: &str,
+        message: &RatchetMessage,
+    ) -> Result<Vec<u8>, MiracleAuthError> {
         let plaintext = self.ratchet_manager.decrypt(session_id, message)?;
         Ok(plaintext)
     }
@@ -379,8 +437,13 @@ impl MiracleAuth {
     // ══════════════════════════════════════════════════════════════════
 
     /// Generate signing keypair for a user
-    pub async fn generate_signing_keypair(&self, user_id: &str) -> Result<Vec<u8>, MiracleAuthError> {
-        let keypair = self.pqc.generate_dilithium_keypair()
+    pub async fn generate_signing_keypair(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<u8>, MiracleAuthError> {
+        let keypair = self
+            .pqc
+            .generate_dilithium_keypair()
             .map_err(|e| MiracleAuthError::Crypto(format!("{:?}", e)))?;
 
         let public_key = keypair.public_key.clone();
@@ -395,10 +458,14 @@ impl MiracleAuth {
     }
 
     /// Create request signer for a user
-    pub async fn get_request_signer(&self, user_id: &str) -> Result<RequestSigner, MiracleAuthError> {
+    pub async fn get_request_signer(
+        &self,
+        user_id: &str,
+    ) -> Result<RequestSigner, MiracleAuthError> {
         let keys = self.user_signing_keys.read().await;
-        let keypair = keys.get(user_id)
-            .ok_or_else(|| MiracleAuthError::NotInitialized("Signing keys not found".to_string()))?;
+        let keypair = keys.get(user_id).ok_or_else(|| {
+            MiracleAuthError::NotInitialized("Signing keys not found".to_string())
+        })?;
 
         Ok(RequestSigner::new(
             keypair.secret_key.clone(),
@@ -434,7 +501,10 @@ impl MiracleAuth {
     }
 
     /// Recover secret from shares
-    pub fn recover_from_shares(&self, shares: &[RecoveryShare]) -> Result<[u8; 32], MiracleAuthError> {
+    pub fn recover_from_shares(
+        &self,
+        shares: &[RecoveryShare],
+    ) -> Result<[u8; 32], MiracleAuthError> {
         let secret = self.shamir.reconstruct(shares)?;
         Ok(secret)
     }
@@ -447,7 +517,9 @@ impl MiracleAuth {
         threshold: u8,
         guardians: Vec<Guardian>,
     ) -> Result<SocialRecoveryConfig, MiracleAuthError> {
-        let config = self.shamir.setup_social_recovery(user_id, secret, threshold, guardians)?;
+        let config = self
+            .shamir
+            .setup_social_recovery(user_id, secret, threshold, guardians)?;
         Ok(config)
     }
 
@@ -502,8 +574,8 @@ impl MiracleAuth {
 
     /// Compute token fingerprint for caching
     fn compute_token_fingerprint(&self, token: &str) -> u64 {
-        use std::hash::{Hash, Hasher};
         use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
 
         let mut hasher = DefaultHasher::new();
         // Use first 50 chars for fingerprint
@@ -517,7 +589,11 @@ impl MiracleAuth {
         let hits = stats.hits.load(std::sync::atomic::Ordering::Relaxed);
         let misses = stats.misses.load(std::sync::atomic::Ordering::Relaxed);
         let total = hits + misses;
-        let rate = if total == 0 { 0.0 } else { hits as f64 / total as f64 };
+        let rate = if total == 0 {
+            0.0
+        } else {
+            hits as f64 / total as f64
+        };
         (total, rate)
     }
 
@@ -542,12 +618,15 @@ mod tests {
         let config = MiracleAuthConfig::default();
         let auth = MiracleAuth::new(config).unwrap();
 
-        let bundle = auth.login(
-            "user123",
-            vec![Scope::new("users", "read")],
-            b"device-123",
-            1.0,
-        ).await.unwrap();
+        let bundle = auth
+            .login(
+                "user123",
+                vec![Scope::new("users", "read")],
+                b"device-123",
+                1.0,
+            )
+            .await
+            .unwrap();
 
         assert!(!bundle.access_token.is_empty());
     }
@@ -557,12 +636,10 @@ mod tests {
         let config = MiracleAuthConfig::default();
         let auth = MiracleAuth::new(config).unwrap();
 
-        let bundle = auth.login(
-            "user123",
-            vec![],
-            b"device-123",
-            1.0,
-        ).await.unwrap();
+        let bundle = auth
+            .login("user123", vec![], b"device-123", 1.0)
+            .await
+            .unwrap();
 
         let claims = auth.verify(&bundle.access_token).await.unwrap();
         assert_eq!(claims.sub, "user123");
@@ -594,12 +671,17 @@ mod tests {
         };
         let auth = MiracleAuth::new(config).unwrap();
 
-        let proof = auth.log_audit(
-            "user123",
-            AuditAction::Login { method: "password".to_string() },
-            "auth",
-            true,
-        ).await.unwrap();
+        let proof = auth
+            .log_audit(
+                "user123",
+                AuditAction::Login {
+                    method: "password".to_string(),
+                },
+                "auth",
+                true,
+            )
+            .await
+            .unwrap();
 
         assert_eq!(proof.tree_size, 1);
     }

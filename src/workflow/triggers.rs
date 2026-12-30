@@ -1,6 +1,6 @@
 //! Workflow triggers — cron, event-driven, manual, and chained.
 
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum TriggerType {

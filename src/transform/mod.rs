@@ -1,52 +1,134 @@
 //! Transform Module - Data transformation utilities
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use serde::{Serialize, Deserialize};
 
 /// Transform operation
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Transform {
     // Field operations
-    Rename { from: String, to: String },
-    Drop { field: String },
-    Add { field: String, value: serde_json::Value },
-    Set { field: String, expression: String },
-    
+    Rename {
+        from: String,
+        to: String,
+    },
+    Drop {
+        field: String,
+    },
+    Add {
+        field: String,
+        value: serde_json::Value,
+    },
+    Set {
+        field: String,
+        expression: String,
+    },
+
     // Type conversions
-    ToString { field: String },
-    ToInt { field: String },
-    ToFloat { field: String },
-    ToBool { field: String },
-    ToDate { field: String, format: String },
-    
+    ToString {
+        field: String,
+    },
+    ToInt {
+        field: String,
+    },
+    ToFloat {
+        field: String,
+    },
+    ToBool {
+        field: String,
+    },
+    ToDate {
+        field: String,
+        format: String,
+    },
+
     // String operations
-    Uppercase { field: String },
-    Lowercase { field: String },
-    Trim { field: String },
-    Replace { field: String, from: String, to: String },
-    Substring { field: String, start: usize, length: Option<usize> },
-    Split { field: String, delimiter: String, into: Vec<String> },
-    Concat { fields: Vec<String>, into: String, separator: String },
-    
+    Uppercase {
+        field: String,
+    },
+    Lowercase {
+        field: String,
+    },
+    Trim {
+        field: String,
+    },
+    Replace {
+        field: String,
+        from: String,
+        to: String,
+    },
+    Substring {
+        field: String,
+        start: usize,
+        length: Option<usize>,
+    },
+    Split {
+        field: String,
+        delimiter: String,
+        into: Vec<String>,
+    },
+    Concat {
+        fields: Vec<String>,
+        into: String,
+        separator: String,
+    },
+
     // Numeric operations
-    Round { field: String, decimals: u32 },
-    Abs { field: String },
-    Multiply { field: String, factor: f64 },
-    AddNum { field: String, amount: f64 },
-    
+    Round {
+        field: String,
+        decimals: u32,
+    },
+    Abs {
+        field: String,
+    },
+    Multiply {
+        field: String,
+        factor: f64,
+    },
+    AddNum {
+        field: String,
+        amount: f64,
+    },
+
     // JSON operations
-    Flatten { field: String, prefix: Option<String> },
-    Nest { fields: Vec<String>, into: String },
-    Extract { field: String, path: String, into: String },
-    
+    Flatten {
+        field: String,
+        prefix: Option<String>,
+    },
+    Nest {
+        fields: Vec<String>,
+        into: String,
+    },
+    Extract {
+        field: String,
+        path: String,
+        into: String,
+    },
+
     // Conditional
-    IfElse { condition: String, then_transform: Box<Transform>, else_transform: Option<Box<Transform>> },
-    Coalesce { fields: Vec<String>, into: String },
-    
+    IfElse {
+        condition: String,
+        then_transform: Box<Transform>,
+        else_transform: Option<Box<Transform>>,
+    },
+    Coalesce {
+        fields: Vec<String>,
+        into: String,
+    },
+
     // Masking
-    Mask { field: String, mask_char: char, visible_start: usize, visible_end: usize },
-    Hash { field: String },
-    Redact { field: String, replacement: String },
+    Mask {
+        field: String,
+        mask_char: char,
+        visible_start: usize,
+        visible_end: usize,
+    },
+    Hash {
+        field: String,
+    },
+    Redact {
+        field: String,
+        replacement: String,
+    },
 }
 
 /// Transformer
@@ -56,11 +138,11 @@ impl Transformer {
     /// Apply transforms to a row
     pub fn apply(row: serde_json::Value, transforms: &[Transform]) -> serde_json::Value {
         let mut result = row;
-        
+
         for transform in transforms {
             result = Self::apply_one(result, transform);
         }
-        
+
         result
     }
 
@@ -134,9 +216,14 @@ impl Transformer {
                     }
                 }
             }
-            Transform::Concat { fields, into, separator } => {
+            Transform::Concat {
+                fields,
+                into,
+                separator,
+            } => {
                 if let Some(obj) = row.as_object_mut() {
-                    let parts: Vec<String> = fields.iter()
+                    let parts: Vec<String> = fields
+                        .iter()
                         .filter_map(|f| obj.get(f))
                         .map(|v| match v {
                             serde_json::Value::String(s) => s.clone(),
@@ -157,11 +244,18 @@ impl Transformer {
                     }
                 }
             }
-            Transform::Mask { field, mask_char, visible_start, visible_end } => {
+            Transform::Mask {
+                field,
+                mask_char,
+                visible_start,
+                visible_end,
+            } => {
                 if let Some(obj) = row.as_object_mut() {
                     if let Some(serde_json::Value::String(s)) = obj.get(field).cloned() {
                         let chars: Vec<char> = s.chars().collect();
-                        let masked: String = chars.iter().enumerate()
+                        let masked: String = chars
+                            .iter()
+                            .enumerate()
                             .map(|(i, c)| {
                                 if i < *visible_start || i >= chars.len() - *visible_end {
                                     *c
@@ -218,12 +312,15 @@ impl Transformer {
             }
             _ => {}
         }
-        
+
         row
     }
 
     /// Apply transforms to multiple rows
-    pub fn apply_batch(rows: Vec<serde_json::Value>, transforms: &[Transform]) -> Vec<serde_json::Value> {
+    pub fn apply_batch(
+        rows: Vec<serde_json::Value>,
+        transforms: &[Transform],
+    ) -> Vec<serde_json::Value> {
         rows.into_iter()
             .map(|row| Self::apply(row, transforms))
             .collect()
@@ -237,7 +334,10 @@ mod tests {
     #[test]
     fn test_rename() {
         let row = serde_json::json!({"old_name": "value"});
-        let transforms = vec![Transform::Rename { from: "old_name".to_string(), to: "new_name".to_string() }];
+        let transforms = vec![Transform::Rename {
+            from: "old_name".to_string(),
+            to: "new_name".to_string(),
+        }];
         let result = Transformer::apply(row, &transforms);
         assert!(result.get("new_name").is_some());
         assert!(result.get("old_name").is_none());
@@ -246,7 +346,12 @@ mod tests {
     #[test]
     fn test_mask() {
         let row = serde_json::json!({"ssn": "123-45-6789"});
-        let transforms = vec![Transform::Mask { field: "ssn".to_string(), mask_char: '*', visible_start: 0, visible_end: 4 }];
+        let transforms = vec![Transform::Mask {
+            field: "ssn".to_string(),
+            mask_char: '*',
+            visible_start: 0,
+            visible_end: 4,
+        }];
         let result = Transformer::apply(row, &transforms);
         assert!(result.get("ssn").unwrap().as_str().unwrap().contains("*"));
     }

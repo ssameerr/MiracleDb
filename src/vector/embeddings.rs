@@ -19,18 +19,11 @@ pub struct EmbeddingConfig {
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum EmbeddingProvider {
     /// ONNX model (local inference)
-    Onnx {
-        model_path: String,
-    },
+    Onnx { model_path: String },
     /// External API (OpenAI, Cohere, etc.)
-    Api {
-        api_url: String,
-        api_key: String,
-    },
+    Api { api_url: String, api_key: String },
     /// Candle-based local model
-    Candle {
-        model_path: String,
-    },
+    Candle { model_path: String },
     /// Pre-computed embeddings (no generation)
     Precomputed,
 }
@@ -42,7 +35,10 @@ pub trait EmbeddingGenerator: Send + Sync {
     async fn generate(&self, text: &str) -> Result<Vec<f32>, Box<dyn std::error::Error>>;
 
     /// Generate embeddings for multiple texts (batch)
-    async fn generate_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, Box<dyn std::error::Error>>;
+    async fn generate_batch(
+        &self,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>, Box<dyn std::error::Error>>;
 
     /// Get embedding dimension
     fn dimension(&self) -> usize;
@@ -77,10 +73,14 @@ impl EmbeddingGenerator for OnnxEmbeddingGenerator {
             "ONNX embedding generation not yet implemented. \
             Model path: {}, Text: '{}'",
             self.model_path, text
-        ).into())
+        )
+        .into())
     }
 
-    async fn generate_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, Box<dyn std::error::Error>> {
+    async fn generate_batch(
+        &self,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>, Box<dyn std::error::Error>> {
         // TODO: Implement batch inference for efficiency
         let mut embeddings = Vec::new();
         for text in texts {
@@ -127,10 +127,14 @@ impl EmbeddingGenerator for ApiEmbeddingGenerator {
             "API embedding generation not yet implemented. \
             API URL: {}, Text: '{}'",
             self.api_url, text
-        ).into())
+        )
+        .into())
     }
 
-    async fn generate_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, Box<dyn std::error::Error>> {
+    async fn generate_batch(
+        &self,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>, Box<dyn std::error::Error>> {
         // Most APIs support batch requests
         // TODO: Implement batch API call
         let mut embeddings = Vec::new();
@@ -146,7 +150,9 @@ impl EmbeddingGenerator for ApiEmbeddingGenerator {
 }
 
 /// Create an embedding generator from configuration
-pub fn create_generator(config: &EmbeddingConfig) -> Result<Arc<dyn EmbeddingGenerator>, Box<dyn std::error::Error>> {
+pub fn create_generator(
+    config: &EmbeddingConfig,
+) -> Result<Arc<dyn EmbeddingGenerator>, Box<dyn std::error::Error>> {
     match &config.provider {
         EmbeddingProvider::Onnx { model_path } => {
             let generator = OnnxEmbeddingGenerator::new(model_path, config.dimension)?;
@@ -161,7 +167,8 @@ pub fn create_generator(config: &EmbeddingConfig) -> Result<Arc<dyn EmbeddingGen
             Err(format!(
                 "Candle embedding generator not yet implemented. Model path: {}",
                 model_path
-            ).into())
+            )
+            .into())
         }
         EmbeddingProvider::Precomputed => {
             Err("Precomputed embeddings selected, no generator available".into())

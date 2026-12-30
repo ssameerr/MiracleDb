@@ -1,8 +1,8 @@
 //! Policy Module - Policy engine for access control
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Policy
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -51,10 +51,18 @@ impl Resource {
     pub fn matches(&self, resource_type: &str, resource_name: &str) -> bool {
         match self {
             Resource::Any => true,
-            Resource::Database(name) => resource_type == "database" && Self::pattern_match(name, resource_name),
-            Resource::Schema(name) => resource_type == "schema" && Self::pattern_match(name, resource_name),
-            Resource::Table(name) => resource_type == "table" && Self::pattern_match(name, resource_name),
-            Resource::Function(name) => resource_type == "function" && Self::pattern_match(name, resource_name),
+            Resource::Database(name) => {
+                resource_type == "database" && Self::pattern_match(name, resource_name)
+            }
+            Resource::Schema(name) => {
+                resource_type == "schema" && Self::pattern_match(name, resource_name)
+            }
+            Resource::Table(name) => {
+                resource_type == "table" && Self::pattern_match(name, resource_name)
+            }
+            Resource::Function(name) => {
+                resource_type == "function" && Self::pattern_match(name, resource_name)
+            }
             Resource::Pattern(pattern) => Self::pattern_match(pattern, resource_name),
             _ => false,
         }
@@ -65,7 +73,7 @@ impl Resource {
             return true;
         }
         if pattern.ends_with('*') {
-            return value.starts_with(&pattern[..pattern.len()-1]);
+            return value.starts_with(&pattern[..pattern.len() - 1]);
         }
         pattern == value
     }
@@ -113,14 +121,16 @@ impl Condition {
                 }
             }
             ConditionOperator::Contains => {
-                if let (Some(actual_str), Some(value_str)) = (actual.as_str(), self.value.as_str()) {
+                if let (Some(actual_str), Some(value_str)) = (actual.as_str(), self.value.as_str())
+                {
                     actual_str.contains(value_str)
                 } else {
                     false
                 }
             }
             ConditionOperator::StartsWith => {
-                if let (Some(actual_str), Some(value_str)) = (actual.as_str(), self.value.as_str()) {
+                if let (Some(actual_str), Some(value_str)) = (actual.as_str(), self.value.as_str())
+                {
                     actual_str.starts_with(value_str)
                 } else {
                     false
@@ -179,8 +189,18 @@ impl PolicyEngine {
         let policies = self.policies.read().await;
 
         // First check deny policies
-        for policy in policies.iter().filter(|p| p.enabled && p.effect == PolicyEffect::Deny) {
-            if self.matches_policy(policy, principal, action, resource_type, resource_name, context) {
+        for policy in policies
+            .iter()
+            .filter(|p| p.enabled && p.effect == PolicyEffect::Deny)
+        {
+            if self.matches_policy(
+                policy,
+                principal,
+                action,
+                resource_type,
+                resource_name,
+                context,
+            ) {
                 return PolicyResult {
                     allowed: false,
                     matched_policy: Some(policy.id.clone()),
@@ -190,8 +210,18 @@ impl PolicyEngine {
         }
 
         // Then check allow policies
-        for policy in policies.iter().filter(|p| p.enabled && p.effect == PolicyEffect::Allow) {
-            if self.matches_policy(policy, principal, action, resource_type, resource_name, context) {
+        for policy in policies
+            .iter()
+            .filter(|p| p.enabled && p.effect == PolicyEffect::Allow)
+        {
+            if self.matches_policy(
+                policy,
+                principal,
+                action,
+                resource_type,
+                resource_name,
+                context,
+            ) {
                 return PolicyResult {
                     allowed: true,
                     matched_policy: Some(policy.id.clone()),
@@ -236,7 +266,10 @@ impl PolicyEngine {
         }
 
         // Check resource
-        let resource_match = policy.resources.iter().any(|r| r.matches(resource_type, resource_name));
+        let resource_match = policy
+            .resources
+            .iter()
+            .any(|r| r.matches(resource_type, resource_name));
         if !resource_match {
             return false;
         }

@@ -1,8 +1,8 @@
 //! Comment Module - Database object comments and documentation
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Object type for comments
 #[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
@@ -105,13 +105,16 @@ impl CommentManager {
             existing.text = text.to_string();
             existing.updated_at = now;
         } else {
-            comments.insert(object_id.clone(), Comment {
-                object_id,
-                text: text.to_string(),
-                created_at: now,
-                updated_at: now,
-                created_by: user.map(|s| s.to_string()),
-            });
+            comments.insert(
+                object_id.clone(),
+                Comment {
+                    object_id,
+                    text: text.to_string(),
+                    created_at: now,
+                    updated_at: now,
+                    created_by: user.map(|s| s.to_string()),
+                },
+            );
         }
     }
 
@@ -158,7 +161,8 @@ impl CommentManager {
     pub async fn search(&self, query: &str) -> Vec<Comment> {
         let query_lower = query.to_lowercase();
         let comments = self.comments.read().await;
-        comments.values()
+        comments
+            .values()
             .filter(|c| c.text.to_lowercase().contains(&query_lower))
             .cloned()
             .collect()

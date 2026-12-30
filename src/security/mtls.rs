@@ -2,11 +2,11 @@
 //!
 //! Provides mTLS support for secure cluster communication
 
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{info, warn};
-use serde::{Serialize, Deserialize};
 
 /// mTLS configuration
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -80,17 +80,20 @@ impl MtlsManager {
         if !config.enabled {
             return Ok(());
         }
-        
+
         if !Path::new(&config.ca_cert_path).exists() {
             return Err(format!("CA cert not found: {}", config.ca_cert_path));
         }
         if !Path::new(&config.server_cert_path).exists() {
-            return Err(format!("Server cert not found: {}", config.server_cert_path));
+            return Err(format!(
+                "Server cert not found: {}",
+                config.server_cert_path
+            ));
         }
         if !Path::new(&config.server_key_path).exists() {
             return Err(format!("Server key not found: {}", config.server_key_path));
         }
-        
+
         info!("mTLS configuration validated");
         Ok(())
     }
@@ -146,19 +149,23 @@ impl MtlsManager {
     pub async fn check_expiration(&self) -> Result<i64, String> {
         let cert = self.server_cert.read().await;
         let cert = cert.as_ref().ok_or("No certificate loaded")?;
-        
+
         let now = chrono::Utc::now().timestamp();
         let days_remaining = (cert.not_after - now) / (24 * 3600);
-        
+
         if days_remaining < 30 {
             warn!("Certificate expires in {} days", days_remaining);
         }
-        
+
         Ok(days_remaining)
     }
 
     /// Rotate certificates
-    pub async fn rotate_certificates(&self, new_cert_path: &str, new_key_path: &str) -> Result<(), String> {
+    pub async fn rotate_certificates(
+        &self,
+        new_cert_path: &str,
+        new_key_path: &str,
+    ) -> Result<(), String> {
         let mut config = self.config.write().await;
         config.server_cert_path = new_cert_path.to_string();
         config.server_key_path = new_key_path.to_string();

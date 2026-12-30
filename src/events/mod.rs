@@ -1,9 +1,9 @@
 //! Event Bus Module - Asynchronous event-driven architecture
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
-use serde::{Serialize, Deserialize};
 
 /// Event payload
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -65,7 +65,8 @@ impl EventBus {
 
     /// Publish an event
     pub async fn publish(&self, event: Event) -> Result<usize, String> {
-        self.event_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.event_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         // Notify registered handlers
         let handlers = self.handlers.read().await;
@@ -83,7 +84,8 @@ impl EventBus {
         }
 
         // Broadcast to subscribers
-        self.sender.send(event)
+        self.sender
+            .send(event)
             .map_err(|e| format!("Failed to publish event: {}", e))
     }
 
@@ -93,7 +95,10 @@ impl EventBus {
     }
 
     /// Subscribe with filter
-    pub async fn subscribe_filtered(&self, filter: EventFilter) -> (String, broadcast::Receiver<Event>) {
+    pub async fn subscribe_filtered(
+        &self,
+        filter: EventFilter,
+    ) -> (String, broadcast::Receiver<Event>) {
         let id = uuid::Uuid::new_v4().to_string();
         let rx = self.sender.subscribe();
 
@@ -104,9 +109,15 @@ impl EventBus {
     }
 
     /// Register a handler
-    pub async fn register_handler(&self, id: &str, handler: Arc<dyn EventHandler>, filter: Option<EventFilter>) {
+    pub async fn register_handler(
+        &self,
+        id: &str,
+        handler: Arc<dyn EventHandler>,
+        filter: Option<EventFilter>,
+    ) {
         let mut handlers = self.handlers.write().await;
-        handlers.entry(id.to_string())
+        handlers
+            .entry(id.to_string())
             .or_insert_with(Vec::new)
             .push(handler);
 

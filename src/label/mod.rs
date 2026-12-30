@@ -1,8 +1,8 @@
 //! Label Module - Resource labeling and tagging
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Label key-value pair
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -58,7 +58,9 @@ pub enum SelectorOperator {
 
 impl LabelSelector {
     pub fn new() -> Self {
-        Self { requirements: vec![] }
+        Self {
+            requirements: vec![],
+        }
     }
 
     pub fn equals(mut self, key: &str, value: &str) -> Self {
@@ -98,31 +100,19 @@ impl LabelSelector {
     }
 
     pub fn matches(&self, labels: &HashMap<String, String>) -> bool {
-        self.requirements.iter().all(|req| {
-            match req.operator {
-                SelectorOperator::Equals => {
-                    labels.get(&req.key) == req.values.first()
-                }
-                SelectorOperator::NotEquals => {
-                    labels.get(&req.key) != req.values.first()
-                }
-                SelectorOperator::In => {
-                    labels.get(&req.key)
-                        .map(|v| req.values.contains(v))
-                        .unwrap_or(false)
-                }
-                SelectorOperator::NotIn => {
-                    labels.get(&req.key)
-                        .map(|v| !req.values.contains(v))
-                        .unwrap_or(true)
-                }
-                SelectorOperator::Exists => {
-                    labels.contains_key(&req.key)
-                }
-                SelectorOperator::DoesNotExist => {
-                    !labels.contains_key(&req.key)
-                }
-            }
+        self.requirements.iter().all(|req| match req.operator {
+            SelectorOperator::Equals => labels.get(&req.key) == req.values.first(),
+            SelectorOperator::NotEquals => labels.get(&req.key) != req.values.first(),
+            SelectorOperator::In => labels
+                .get(&req.key)
+                .map(|v| req.values.contains(v))
+                .unwrap_or(false),
+            SelectorOperator::NotIn => labels
+                .get(&req.key)
+                .map(|v| !req.values.contains(v))
+                .unwrap_or(true),
+            SelectorOperator::Exists => labels.contains_key(&req.key),
+            SelectorOperator::DoesNotExist => !labels.contains_key(&req.key),
         })
     }
 }
@@ -158,28 +148,36 @@ impl LabelManager {
     }
 
     /// Set labels on resource
-    pub async fn set_labels(&self, resource_type: &str, resource_id: &str, labels: HashMap<String, String>) {
+    pub async fn set_labels(
+        &self,
+        resource_type: &str,
+        resource_id: &str,
+        labels: HashMap<String, String>,
+    ) {
         let key = Self::resource_key(resource_type, resource_id);
         let mut resources = self.resources.write().await;
-        
-        resources.insert(key, LabeledResource {
-            resource_type: resource_type.to_string(),
-            resource_id: resource_id.to_string(),
-            labels,
-        });
+
+        resources.insert(
+            key,
+            LabeledResource {
+                resource_type: resource_type.to_string(),
+                resource_id: resource_id.to_string(),
+                labels,
+            },
+        );
     }
 
     /// Add label to resource
     pub async fn add_label(&self, resource_type: &str, resource_id: &str, label: Label) {
         let key = Self::resource_key(resource_type, resource_id);
         let mut resources = self.resources.write().await;
-        
+
         let resource = resources.entry(key).or_insert_with(|| LabeledResource {
             resource_type: resource_type.to_string(),
             resource_id: resource_id.to_string(),
             labels: HashMap::new(),
         });
-        
+
         resource.labels.insert(label.key, label.value);
     }
 
@@ -187,27 +185,37 @@ impl LabelManager {
     pub async fn remove_label(&self, resource_type: &str, resource_id: &str, key: &str) {
         let res_key = Self::resource_key(resource_type, resource_id);
         let mut resources = self.resources.write().await;
-        
+
         if let Some(resource) = resources.get_mut(&res_key) {
             resource.labels.remove(key);
         }
     }
 
     /// Get labels for resource
-    pub async fn get_labels(&self, resource_type: &str, resource_id: &str) -> HashMap<String, String> {
+    pub async fn get_labels(
+        &self,
+        resource_type: &str,
+        resource_id: &str,
+    ) -> HashMap<String, String> {
         let key = Self::resource_key(resource_type, resource_id);
         let resources = self.resources.read().await;
-        
-        resources.get(&key)
+
+        resources
+            .get(&key)
             .map(|r| r.labels.clone())
             .unwrap_or_default()
     }
 
     /// Select resources by labels
-    pub async fn select(&self, resource_type: &str, selector: &LabelSelector) -> Vec<LabeledResource> {
+    pub async fn select(
+        &self,
+        resource_type: &str,
+        selector: &LabelSelector,
+    ) -> Vec<LabeledResource> {
         let resources = self.resources.read().await;
-        
-        resources.values()
+
+        resources
+            .values()
             .filter(|r| r.resource_type == resource_type && selector.matches(&r.labels))
             .cloned()
             .collect()
@@ -216,8 +224,9 @@ impl LabelManager {
     /// Get all label keys
     pub async fn get_all_keys(&self) -> HashSet<String> {
         let resources = self.resources.read().await;
-        
-        resources.values()
+
+        resources
+            .values()
             .flat_map(|r| r.labels.keys().cloned())
             .collect()
     }
@@ -225,8 +234,9 @@ impl LabelManager {
     /// Get all values for a key
     pub async fn get_values_for_key(&self, key: &str) -> HashSet<String> {
         let resources = self.resources.read().await;
-        
-        resources.values()
+
+        resources
+            .values()
             .filter_map(|r| r.labels.get(key).cloned())
             .collect()
     }
@@ -245,16 +255,15 @@ mod tests {
     #[tokio::test]
     async fn test_label_selector() {
         let manager = LabelManager::new();
-        
+
         let mut labels = HashMap::new();
         labels.insert("env".to_string(), "production".to_string());
         labels.insert("tier".to_string(), "frontend".to_string());
-        
+
         manager.set_labels("table", "users", labels).await;
-        
-        let selector = LabelSelector::new()
-            .equals("env", "production");
-        
+
+        let selector = LabelSelector::new().equals("env", "production");
+
         let results = manager.select("table", &selector).await;
         assert_eq!(results.len(), 1);
     }

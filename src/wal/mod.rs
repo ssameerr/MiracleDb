@@ -1,9 +1,9 @@
 //! WAL Module - Write-Ahead Log management
 
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// WAL segment
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -150,28 +150,28 @@ impl WalManager {
     pub async fn flush(&self) -> Result<u64, String> {
         let mut buffer = self.buffer.write().await;
         if buffer.is_empty() {
-             return Ok(*self.flush_lsn.read().await);
+            return Ok(*self.flush_lsn.read().await);
         }
 
         let mut current_lsn = self.current_lsn.write().await;
-        
+
         // ensure we have a segment to write to
         let segment_name = {
             let mut segments = self.segments.write().await;
             if segments.is_empty() {
-                 let first_seg = WalSegment::new(1, 0, 0);
-                 segments.push_back(first_seg.clone());
-                 first_seg.name
+                let first_seg = WalSegment::new(1, 0, 0);
+                segments.push_back(first_seg.clone());
+                first_seg.name
             } else {
-                 segments.back().unwrap().name.clone()
+                segments.back().unwrap().name.clone()
             }
         };
 
         let file_path = self.wal_dir.join(&segment_name);
-        
+
         use std::fs::OpenOptions;
         use std::io::Write;
-        
+
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -181,23 +181,27 @@ impl WalManager {
         // Serialize and Write records
         // Using bincode for binary packing
         for record in buffer.iter() {
-             let encoded = bincode::serialize(record).map_err(|e| e.to_string())?;
-             file.write_all(&encoded).map_err(|e| e.to_string())?;
+            let encoded = bincode::serialize(record).map_err(|e| e.to_string())?;
+            file.write_all(&encoded).map_err(|e| e.to_string())?;
         }
-        
-        // Sync to disk
-        file.sync_data().map_err(|e| format!("fsync failed: {}", e))?;
 
-        let new_flush_lsn = buffer.last().map(|r| r.lsn).unwrap_or(*self.flush_lsn.read().await);
-        
+        // Sync to disk
+        file.sync_data()
+            .map_err(|e| format!("fsync failed: {}", e))?;
+
+        let new_flush_lsn = buffer
+            .last()
+            .map(|r| r.lsn)
+            .unwrap_or(*self.flush_lsn.read().await);
+
         // Update stats
         let mut flush_lsn_lock = self.flush_lsn.write().await;
         *flush_lsn_lock = new_flush_lsn;
-        
+
         let mut stats = self.stats.write().await;
         stats.flush_lsn = new_flush_lsn;
         stats.wal_sync += 1;
-        
+
         buffer.clear();
 
         Ok(new_flush_lsn)
@@ -234,7 +238,7 @@ impl WalManager {
 
         let segment = WalSegment::new(timeline, log_id, seg_id);
         segments.push_back(segment.clone());
-        
+
         // Create the file immediately
         let file_path = self.wal_dir.join(&segment.name);
         let _ = std::fs::File::create(file_path);
@@ -246,7 +250,8 @@ impl WalManager {
     pub async fn archive(&self, name: &str) -> Result<(), String> {
         let mut segments = self.segments.write().await;
 
-        let segment = segments.iter_mut()
+        let segment = segments
+            .iter_mut()
             .find(|s| s.name == name)
             .ok_or_else(|| format!("Segment {} not found", name))?;
 
@@ -272,7 +277,8 @@ impl WalManager {
     /// Calculate WAL size
     pub async fn wal_size(&self) -> u64 {
         let segments = self.segments.read().await;
-        segments.iter()
+        segments
+            .iter()
             .filter(|s| s.status != SegmentStatus::Archived && s.status != SegmentStatus::Recycled)
             .map(|s| s.size_bytes)
             .sum()
@@ -282,7 +288,7 @@ impl WalManager {
     pub async fn replay(&self) -> Result<Vec<WalRecord>, String> {
         let segments = self.segments.read().await;
         let mut records = Vec::new();
-        
+
         // Scan all segments in order
         // Note: in a real DB we'd start from a checkpoint. Here we read all available segments.
         // If segments list is empty, scan directory
@@ -295,8 +301,9 @@ impl WalManager {
                     if path.is_file() {
                         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                             // Filter valid segment names (hex)
-                            if name.len() == 24 { // 8+8+8 chars
-                                 found.push(path);
+                            if name.len() == 24 {
+                                // 8+8+8 chars
+                                found.push(path);
                             }
                         }
                     }
@@ -305,7 +312,10 @@ impl WalManager {
             found.sort(); // Ensure timeline/order
             found
         } else {
-            segments.iter().map(|s| self.wal_dir.join(&s.name)).collect()
+            segments
+                .iter()
+                .map(|s| self.wal_dir.join(&s.name))
+                .collect()
         };
 
         for path in segments_to_read {
@@ -320,7 +330,7 @@ impl WalManager {
                 }
             }
         }
-        
+
         Ok(records)
     }
 }

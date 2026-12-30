@@ -23,7 +23,9 @@ impl GeminiProvider {
         json.pointer("/candidates/0/content/parts/0/text")
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
-            .ok_or_else(|| AiError::Parse("Missing candidates[0].content.parts[0].text".to_string()))
+            .ok_or_else(|| {
+                AiError::Parse("Missing candidates[0].content.parts[0].text".to_string())
+            })
     }
 }
 
@@ -39,7 +41,8 @@ impl LlmProvider for GeminiProvider {
             "contents": [{"parts": [{"text": prompt}]}]
         });
 
-        let resp = self.client
+        let resp = self
+            .client
             .post(&url)
             .json(&body)
             .send()
@@ -51,7 +54,9 @@ impl LlmProvider for GeminiProvider {
         self.parse_response(&json)
     }
 
-    fn name(&self) -> &str { "gemini" }
+    fn name(&self) -> &str {
+        "gemini"
+    }
 }
 
 #[cfg(test)]

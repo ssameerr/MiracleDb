@@ -14,20 +14,17 @@ pub use result_cache::ResultCache;
 
 // Re-export QAPC components
 pub use qapc::{
-    MiracleCache,
-    CachedVerification,
-    CacheStats as TokenCacheStats,
+    CacheStats as TokenCacheStats, CachedVerification, MiracleCache, PredictionEngine,
     RevocationBloom,
-    PredictionEngine,
 };
 
+use lru::LruCache;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
-use lru::LruCache;
-use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 use std::num::NonZeroUsize;
+use std::sync::Arc;
+use tokio::sync::RwLock;
 
 /// Cache entry with metadata
 #[derive(Clone, Debug)]
@@ -58,11 +55,13 @@ impl CacheStats {
     }
 
     pub fn miss(&self) {
-        self.misses.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.misses
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn eviction(&self) {
-        self.evictions.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.evictions
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn get_stats(&self) -> (u64, u64, u64) {
@@ -77,7 +76,11 @@ impl CacheStats {
         let hits = self.hits.load(std::sync::atomic::Ordering::Relaxed);
         let misses = self.misses.load(std::sync::atomic::Ordering::Relaxed);
         let total = hits + misses;
-        if total == 0 { 0.0 } else { hits as f64 / total as f64 }
+        if total == 0 {
+            0.0
+        } else {
+            hits as f64 / total as f64
+        }
     }
 }
 
@@ -101,7 +104,7 @@ impl QueryCache {
     pub async fn get(&self, query: &str) -> Option<Vec<u8>> {
         let key = Self::hash_query(query);
         let mut cache = self.cache.write().await;
-        
+
         if let Some(entry) = cache.get(&key) {
             // Check expiration
             if let Some(expires_at) = entry.expires_at {
@@ -123,7 +126,7 @@ impl QueryCache {
     pub async fn set(&self, query: &str, value: Vec<u8>, ttl_seconds: Option<i64>) {
         let key = Self::hash_query(query);
         let now = chrono::Utc::now().timestamp();
-        
+
         let entry = CacheEntry {
             value,
             created_at: now,
@@ -202,7 +205,7 @@ impl BloomFilter {
         let bits = (0..byte_size)
             .map(|_| std::sync::atomic::AtomicU8::new(0))
             .collect();
-        
+
         Self {
             bits,
             num_hashes,

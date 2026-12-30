@@ -16,19 +16,19 @@
 //! }
 //! ```
 
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use std::collections::HashMap;
 
 /// Configuration for embedded database
 #[derive(Clone, Debug)]
 pub struct EmbeddedConfig {
-    pub data_dir: Option<String>,      // None = in-memory
-    pub max_memory_mb: usize,          // Memory limit
-    pub cache_size_mb: usize,          // Query cache size
-    pub wal_enabled: bool,             // Write-ahead logging
-    pub auto_vacuum: bool,             // Auto-vacuum on close
+    pub data_dir: Option<String>, // None = in-memory
+    pub max_memory_mb: usize,     // Memory limit
+    pub cache_size_mb: usize,     // Query cache size
+    pub wal_enabled: bool,        // Write-ahead logging
+    pub auto_vacuum: bool,        // Auto-vacuum on close
 }
 
 impl Default for EmbeddedConfig {
@@ -169,7 +169,10 @@ impl EmbeddedDb {
             self.handle_drop_table(sql).await
         } else if sql_lower.starts_with("delete from") {
             // Simple full table delete
-            let table = sql_lower["delete from".len()..].trim().split_whitespace().next()
+            let table = sql_lower["delete from".len()..]
+                .trim()
+                .split_whitespace()
+                .next()
                 .ok_or("Invalid DELETE")?;
             let mut storage = self.storage.write().await;
             let rows = storage.entry(table.to_string()).or_default();
@@ -186,8 +189,12 @@ impl EmbeddedDb {
         // Extract table name
         let lower = sql.to_lowercase();
         let after_create = lower["create table".len()..].trim();
-        let name = after_create.split(|c: char| c == '(' || c.is_whitespace())
-            .next().unwrap_or("").trim().to_string();
+        let name = after_create
+            .split(|c: char| c == '(' || c.is_whitespace())
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
 
         if name.is_empty() {
             return Err("Invalid CREATE TABLE: missing table name".to_string());
@@ -196,12 +203,14 @@ impl EmbeddedDb {
         // Parse columns (simplified)
         let col_start = sql.find('(').ok_or("Missing column definitions")?;
         let col_end = sql.rfind(')').ok_or("Missing closing paren")?;
-        let col_defs = &sql[col_start+1..col_end];
+        let col_defs = &sql[col_start + 1..col_end];
 
         let mut columns = Vec::new();
         for def in col_defs.split(',') {
             let def = def.trim();
-            if def.is_empty() { continue; }
+            if def.is_empty() {
+                continue;
+            }
             let parts: Vec<&str> = def.split_whitespace().collect();
             if parts.len() >= 2 {
                 columns.push(ColumnInfo {
@@ -213,11 +222,14 @@ impl EmbeddedDb {
         }
 
         let mut tables = self.tables.write().await;
-        tables.insert(name.clone(), TableInfo {
-            name: name.clone(),
-            columns,
-            row_count: Some(0),
-        });
+        tables.insert(
+            name.clone(),
+            TableInfo {
+                name: name.clone(),
+                columns,
+                row_count: Some(0),
+            },
+        );
 
         let mut storage = self.storage.write().await;
         storage.entry(name).or_insert_with(Vec::new);
@@ -228,8 +240,12 @@ impl EmbeddedDb {
     async fn handle_insert(&self, sql: &str) -> Result<usize, String> {
         let lower = sql.to_lowercase();
         let after_into = lower["insert into".len()..].trim();
-        let table_name = after_into.split(|c: char| c == '(' || c.is_whitespace())
-            .next().unwrap_or("").trim().to_string();
+        let table_name = after_into
+            .split(|c: char| c == '(' || c.is_whitespace())
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
 
         if table_name.is_empty() {
             return Err("Invalid INSERT: missing table name".to_string());
@@ -237,27 +253,32 @@ impl EmbeddedDb {
 
         // Check table exists
         let tables = self.tables.read().await;
-        let table_info = tables.get(&table_name)
+        let table_info = tables
+            .get(&table_name)
             .ok_or(format!("Table '{}' not found", table_name))?;
 
-        let col_names: Vec<String> = table_info.columns.iter()
-            .map(|c| c.name.clone())
-            .collect();
+        let col_names: Vec<String> = table_info.columns.iter().map(|c| c.name.clone()).collect();
         drop(tables);
 
         // Parse VALUES (very simplified - handles simple literals)
         let values_pos = lower.find("values").ok_or("Missing VALUES clause")?;
         let values_str = sql[values_pos + 6..].trim().to_string();
-        let inner = values_str.trim_start_matches('(').trim_end_matches(')').trim();
+        let inner = values_str
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .trim();
 
         let mut row = serde_json::Map::new();
         for (i, val) in inner.split(',').enumerate() {
             let val = val.trim();
-            let key = col_names.get(i).cloned().unwrap_or_else(|| format!("col{}", i));
+            let key = col_names
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| format!("col{}", i));
 
             // Parse value
             let json_val = if val.starts_with('\'') && val.ends_with('\'') {
-                serde_json::Value::String(val[1..val.len()-1].to_string())
+                serde_json::Value::String(val[1..val.len() - 1].to_string())
             } else if let Ok(n) = val.parse::<i64>() {
                 serde_json::Value::Number(n.into())
             } else if let Ok(f) = val.parse::<f64>() {
@@ -276,15 +297,21 @@ impl EmbeddedDb {
         }
 
         let mut storage = self.storage.write().await;
-        storage.entry(table_name).or_default().push(serde_json::Value::Object(row));
+        storage
+            .entry(table_name)
+            .or_default()
+            .push(serde_json::Value::Object(row));
 
         Ok(1)
     }
 
     async fn handle_drop_table(&self, sql: &str) -> Result<usize, String> {
         let lower = sql.to_lowercase();
-        let name = lower["drop table".len()..].trim()
-            .replace("if exists", "").trim().to_string();
+        let name = lower["drop table".len()..]
+            .trim()
+            .replace("if exists", "")
+            .trim()
+            .to_string();
 
         let mut tables = self.tables.write().await;
         let mut storage = self.storage.write().await;
@@ -313,7 +340,11 @@ impl EmbeddedDb {
         let table_name = if let Some(limit_pos) = after_from.find(" limit ") {
             let limit_str = after_from[limit_pos + 7..].trim();
             limit = limit_str.parse().ok();
-            after_from[..limit_pos].split_whitespace().next().unwrap_or("").to_string()
+            after_from[..limit_pos]
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_string()
         } else if let Some(where_pos) = after_from.find(" where ") {
             let rest = after_from[where_pos + 7..].trim();
             // Parse "col = val"
@@ -322,13 +353,22 @@ impl EmbeddedDb {
                 where_col = Some(parts[0].to_string());
                 where_val = Some(parts[2].trim_matches('\'').to_string());
             }
-            after_from[..where_pos].split_whitespace().next().unwrap_or("").to_string()
+            after_from[..where_pos]
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_string()
         } else {
-            after_from.split_whitespace().next().unwrap_or("").to_string()
+            after_from
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_string()
         };
 
         let tables = self.tables.read().await;
-        let table_info = tables.get(&table_name)
+        let table_info = tables
+            .get(&table_name)
             .ok_or(format!("Table '{}' not found", table_name))?;
 
         let columns: Vec<String> = table_info.columns.iter().map(|c| c.name.clone()).collect();
@@ -337,7 +377,8 @@ impl EmbeddedDb {
         let storage = self.storage.read().await;
         let all_rows = storage.get(&table_name).cloned().unwrap_or_default();
 
-        let mut rows: Vec<Row> = all_rows.iter()
+        let mut rows: Vec<Row> = all_rows
+            .iter()
             .filter(|row| {
                 if let (Some(ref col), Some(ref val)) = (&where_col, &where_val) {
                     if let Some(obj) = row.as_object() {
@@ -354,10 +395,14 @@ impl EmbeddedDb {
                 true
             })
             .map(|row| {
-                let values: Vec<serde_json::Value> = columns.iter()
+                let values: Vec<serde_json::Value> = columns
+                    .iter()
                     .map(|c| row.get(c).cloned().unwrap_or(serde_json::Value::Null))
                     .collect();
-                Row { columns: columns.clone(), values }
+                Row {
+                    columns: columns.clone(),
+                    values,
+                }
             })
             .collect();
 
@@ -449,9 +494,15 @@ mod tests {
     #[tokio::test]
     async fn test_in_memory_db() {
         let db = EmbeddedDb::open_memory().await.unwrap();
-        db.execute("CREATE TABLE users (id INT, name VARCHAR)").await.unwrap();
-        db.execute("INSERT INTO users VALUES (1, 'Alice')").await.unwrap();
-        db.execute("INSERT INTO users VALUES (2, 'Bob')").await.unwrap();
+        db.execute("CREATE TABLE users (id INT, name VARCHAR)")
+            .await
+            .unwrap();
+        db.execute("INSERT INTO users VALUES (1, 'Alice')")
+            .await
+            .unwrap();
+        db.execute("INSERT INTO users VALUES (2, 'Bob')")
+            .await
+            .unwrap();
 
         let result = db.query("SELECT * FROM users").await.unwrap();
         assert_eq!(result.len(), 2);
@@ -460,11 +511,20 @@ mod tests {
     #[tokio::test]
     async fn test_query_where() {
         let db = EmbeddedDb::open_memory().await.unwrap();
-        db.execute("CREATE TABLE items (id INT, name VARCHAR)").await.unwrap();
-        db.execute("INSERT INTO items VALUES (1, 'apple')").await.unwrap();
-        db.execute("INSERT INTO items VALUES (2, 'banana')").await.unwrap();
+        db.execute("CREATE TABLE items (id INT, name VARCHAR)")
+            .await
+            .unwrap();
+        db.execute("INSERT INTO items VALUES (1, 'apple')")
+            .await
+            .unwrap();
+        db.execute("INSERT INTO items VALUES (2, 'banana')")
+            .await
+            .unwrap();
 
-        let result = db.query("SELECT * FROM items WHERE name = 'apple'").await.unwrap();
+        let result = db
+            .query("SELECT * FROM items WHERE name = 'apple'")
+            .await
+            .unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result.first().unwrap().get_str("name"), Some("apple"));
     }

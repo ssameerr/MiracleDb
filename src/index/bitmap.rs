@@ -16,7 +16,10 @@ impl BitmapIndex {
 
     /// Insert a row ID for the given value.
     pub fn insert(&mut self, value: &str, row_id: usize) {
-        self.bitmaps.entry(value.to_string()).or_default().insert(row_id);
+        self.bitmaps
+            .entry(value.to_string())
+            .or_default()
+            .insert(row_id);
     }
 
     /// Remove a row ID for the given value.

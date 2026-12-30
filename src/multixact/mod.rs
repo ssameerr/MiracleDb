@@ -1,9 +1,9 @@
 //! Multixact Module - Multi-transaction ID management
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Multi-transaction member
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -47,9 +47,7 @@ impl MultiXact {
 
     /// Get member status
     pub fn get_status(&self, xid: u64) -> Option<MemberStatus> {
-        self.members.iter()
-            .find(|m| m.xid == xid)
-            .map(|m| m.status)
+        self.members.iter().find(|m| m.xid == xid).map(|m| m.status)
     }
 
     /// Add member
@@ -88,7 +86,8 @@ impl MultiXactManager {
 
         // Index by member XIDs
         for member in &members {
-            xid_to_multi.entry(member.xid)
+            xid_to_multi
+                .entry(member.xid)
                 .or_insert_with(Vec::new)
                 .push(multi_id);
         }
@@ -100,7 +99,8 @@ impl MultiXactManager {
     /// Expand a MultiXact to include another XID
     pub async fn expand(&self, multi_id: u64, new_member: MultiXactMember) -> Result<u64, String> {
         let multixacts = self.multixacts.read().await;
-        let existing = multixacts.get(&multi_id)
+        let existing = multixacts
+            .get(&multi_id)
             .ok_or_else(|| format!("MultiXact {} not found", multi_id))?;
 
         let mut new_members = existing.members.clone();
@@ -123,7 +123,8 @@ impl MultiXactManager {
     /// Get members
     pub async fn get_members(&self, multi_id: u64) -> Vec<MultiXactMember> {
         let multixacts = self.multixacts.read().await;
-        multixacts.get(&multi_id)
+        multixacts
+            .get(&multi_id)
             .map(|m| m.members.clone())
             .unwrap_or_default()
     }
@@ -131,7 +132,8 @@ impl MultiXactManager {
     /// Check if member
     pub async fn is_member(&self, multi_id: u64, xid: u64) -> bool {
         let multixacts = self.multixacts.read().await;
-        multixacts.get(&multi_id)
+        multixacts
+            .get(&multi_id)
             .map(|m| m.is_member(xid))
             .unwrap_or(false)
     }
@@ -148,7 +150,8 @@ impl MultiXactManager {
         let mut xid_to_multi = self.xid_to_multi.write().await;
 
         // Remove old multixacts
-        let to_remove: Vec<u64> = multixacts.keys()
+        let to_remove: Vec<u64> = multixacts
+            .keys()
             .filter(|&&id| id < oldest_multi_id)
             .copied()
             .collect();
@@ -163,7 +166,8 @@ impl MultiXactManager {
             }
         }
 
-        self.oldest_multi_xact_id.store(oldest_multi_id, Ordering::SeqCst);
+        self.oldest_multi_xact_id
+            .store(oldest_multi_id, Ordering::SeqCst);
     }
 
     /// Get next MultiXact ID

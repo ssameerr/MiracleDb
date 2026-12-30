@@ -1,10 +1,10 @@
 //! Distributed Locking Module - Coordination primitives
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{RwLock, Semaphore, OwnedSemaphorePermit};
-use serde::{Serialize, Deserialize};
+use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore};
 
 /// Lock info
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -35,7 +35,7 @@ impl Drop for LockGuard {
         let key = self.key.clone();
         let token = self.fencing_token;
         let manager = Arc::clone(&self.manager);
-        
+
         tokio::spawn(async move {
             manager.release_internal(&key, token).await;
         });
@@ -84,11 +84,17 @@ impl LockManager {
 
     /// Try to acquire a lock
     pub async fn try_lock(self: &Arc<Self>, key: &str, owner: &str) -> LockResult {
-        self.try_lock_with_ttl(key, owner, self.default_ttl_seconds).await
+        self.try_lock_with_ttl(key, owner, self.default_ttl_seconds)
+            .await
     }
 
     /// Try to acquire a lock with custom TTL
-    pub async fn try_lock_with_ttl(self: &Arc<Self>, key: &str, owner: &str, ttl_seconds: u64) -> LockResult {
+    pub async fn try_lock_with_ttl(
+        self: &Arc<Self>,
+        key: &str,
+        owner: &str,
+        ttl_seconds: u64,
+    ) -> LockResult {
         let now = chrono::Utc::now().timestamp();
         let mut locks = self.locks.write().await;
 
@@ -100,7 +106,9 @@ impl LockManager {
         }
 
         // Acquire lock
-        let fencing_token = self.fencing_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let fencing_token = self
+            .fencing_counter
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let info = LockInfo {
             key: key.to_string(),
             owner: owner.to_string(),
@@ -119,7 +127,12 @@ impl LockManager {
     }
 
     /// Try to acquire with timeout
-    pub async fn lock_with_timeout(self: &Arc<Self>, key: &str, owner: &str, timeout: Duration) -> LockResult {
+    pub async fn lock_with_timeout(
+        self: &Arc<Self>,
+        key: &str,
+        owner: &str,
+        timeout: Duration,
+    ) -> LockResult {
         let start = Instant::now();
         let poll_interval = Duration::from_millis(50);
 
@@ -207,7 +220,8 @@ impl RwLockManager {
         drop(writers);
 
         let mut readers = self.readers.write().await;
-        readers.entry(key.to_string())
+        readers
+            .entry(key.to_string())
             .or_insert_with(Vec::new)
             .push(owner.to_string());
 

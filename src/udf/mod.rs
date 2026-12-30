@@ -1,10 +1,10 @@
+#[cfg(feature = "nlp")]
+pub mod candle;
 pub mod geo;
-pub mod wasm;
 #[cfg(feature = "ml")]
 pub mod onnx;
 pub mod search;
-#[cfg(feature = "nlp")]
-pub mod candle;
+pub mod wasm;
 
 use datafusion::execution::context::SessionContext;
 

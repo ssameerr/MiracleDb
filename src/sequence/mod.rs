@@ -1,8 +1,8 @@
 //! Sequence Module - Sequence and auto-increment management
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Sequence
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -92,9 +92,7 @@ impl SequenceCache {
     }
 
     fn fill(&mut self, start: i64, count: usize, increment: i64) {
-        self.values = (0..count)
-            .map(|i| start + (i as i64 * increment))
-            .collect();
+        self.values = (0..count).map(|i| start + (i as i64 * increment)).collect();
         self.current_index = 0;
     }
 }
@@ -116,7 +114,7 @@ impl SequenceManager {
     /// Create a sequence
     pub async fn create(&self, sequence: Sequence) -> Result<(), String> {
         let mut sequences = self.sequences.write().await;
-        
+
         if sequences.contains_key(&sequence.name) {
             return Err(format!("Sequence {} already exists", sequence.name));
         }
@@ -129,11 +127,12 @@ impl SequenceManager {
     pub async fn drop(&self, name: &str) -> Result<(), String> {
         let mut sequences = self.sequences.write().await;
         let mut caches = self.caches.write().await;
-        
-        sequences.remove(name)
+
+        sequences
+            .remove(name)
             .ok_or_else(|| format!("Sequence {} not found", name))?;
         caches.remove(name);
-        
+
         Ok(())
     }
 
@@ -153,7 +152,8 @@ impl SequenceManager {
         let mut sequences = self.sequences.write().await;
         let mut caches = self.caches.write().await;
 
-        let seq = sequences.get_mut(name)
+        let seq = sequences
+            .get_mut(name)
             .ok_or_else(|| format!("Sequence {} not found", name))?;
 
         let next_value = seq.current_value + seq.increment;
@@ -175,19 +175,24 @@ impl SequenceManager {
         }
 
         // Fill cache
-        let cache = caches.entry(name.to_string()).or_insert_with(SequenceCache::new);
+        let cache = caches
+            .entry(name.to_string())
+            .or_insert_with(SequenceCache::new);
         cache.fill(seq.current_value, seq.cache_size, seq.increment);
 
         // Update sequence current value to account for cached values
         seq.current_value += (seq.cache_size as i64 - 1) * seq.increment;
 
-        cache.next().ok_or_else(|| "Failed to get value from cache".to_string())
+        cache
+            .next()
+            .ok_or_else(|| "Failed to get value from cache".to_string())
     }
 
     /// Get current value (without incrementing)
     pub async fn curr_val(&self, name: &str) -> Result<i64, String> {
         let sequences = self.sequences.read().await;
-        let seq = sequences.get(name)
+        let seq = sequences
+            .get(name)
             .ok_or_else(|| format!("Sequence {} not found", name))?;
         Ok(seq.current_value)
     }
@@ -197,7 +202,8 @@ impl SequenceManager {
         let mut sequences = self.sequences.write().await;
         let mut caches = self.caches.write().await;
 
-        let seq = sequences.get_mut(name)
+        let seq = sequences
+            .get_mut(name)
             .ok_or_else(|| format!("Sequence {} not found", name))?;
 
         if value < seq.min_value || value > seq.max_value {
@@ -215,7 +221,8 @@ impl SequenceManager {
         let mut sequences = self.sequences.write().await;
         let mut caches = self.caches.write().await;
 
-        let seq = sequences.get_mut(name)
+        let seq = sequences
+            .get_mut(name)
             .ok_or_else(|| format!("Sequence {} not found", name))?;
 
         seq.current_value = seq.start_value - seq.increment;
@@ -250,9 +257,12 @@ mod tests {
     #[tokio::test]
     async fn test_sequence() {
         let manager = SequenceManager::new();
-        
-        manager.create(Sequence::new("test_seq").with_start(1)).await.unwrap();
-        
+
+        manager
+            .create(Sequence::new("test_seq").with_start(1))
+            .await
+            .unwrap();
+
         assert_eq!(manager.next_val("test_seq").await.unwrap(), 1);
         assert_eq!(manager.next_val("test_seq").await.unwrap(), 2);
         assert_eq!(manager.next_val("test_seq").await.unwrap(), 3);
@@ -261,14 +271,17 @@ mod tests {
     #[tokio::test]
     async fn test_cycle() {
         let manager = SequenceManager::new();
-        
-        manager.create(
-            Sequence::new("cycle_seq")
-                .with_start(1)
-                .with_max(3)
-                .with_cycle(true)
-        ).await.unwrap();
-        
+
+        manager
+            .create(
+                Sequence::new("cycle_seq")
+                    .with_start(1)
+                    .with_max(3)
+                    .with_cycle(true),
+            )
+            .await
+            .unwrap();
+
         assert_eq!(manager.next_val("cycle_seq").await.unwrap(), 1);
         assert_eq!(manager.next_val("cycle_seq").await.unwrap(), 2);
         assert_eq!(manager.next_val("cycle_seq").await.unwrap(), 3);

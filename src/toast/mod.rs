@@ -1,8 +1,8 @@
 //! Toast Module - TOAST (The Oversized-Attribute Storage Technique)
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// TOAST compression method
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -76,9 +76,16 @@ impl ToastManager {
     }
 
     /// Toast a value
-    pub async fn toast(&self, main_relid: u64, data: &[u8], compression: CompressionMethod) -> ToastPointer {
-        let chunk_id = self.next_chunk_id.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        
+    pub async fn toast(
+        &self,
+        main_relid: u64,
+        data: &[u8],
+        compression: CompressionMethod,
+    ) -> ToastPointer {
+        let chunk_id = self
+            .next_chunk_id
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
         // Optionally compress
         let processed_data = if compression != CompressionMethod::None {
             self.compress(data, compression)
@@ -89,7 +96,7 @@ impl ToastManager {
         // Split into chunks
         let mut chunks = self.chunks.write().await;
         let mut seq = 0u32;
-        
+
         for chunk_data in processed_data.chunks(self.target_chunk_size) {
             let key = (main_relid, chunk_id, seq);
             chunks.insert(key, chunk_data.to_vec());

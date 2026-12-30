@@ -5,20 +5,13 @@
 
 pub mod olap;
 pub use olap::{
-    rollup_combinations,
-    cube_combinations,
-    GroupingSets,
-    FrameBound,
-    FrameUnit,
-    WindowFrame,
-    OlapFunction,
-    WindowSpec,
-    OlapAggregation,
+    cube_combinations, rollup_combinations, FrameBound, FrameUnit, GroupingSets, OlapAggregation,
+    OlapFunction, WindowFrame, WindowSpec,
 };
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Materialized view definition
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -161,7 +154,8 @@ impl MaterializedViewManager {
         let mut mviews = self.mviews.write().await;
         let key = format!("{}.{}", schema, name);
 
-        mviews.remove(&key)
+        mviews
+            .remove(&key)
             .ok_or_else(|| format!("Materialized view {} not found", key))?;
         Ok(())
     }
@@ -176,18 +170,25 @@ impl MaterializedViewManager {
     /// List materialized views
     pub async fn list(&self, schema: Option<&str>) -> Vec<MaterializedView> {
         let mviews = self.mviews.read().await;
-        mviews.values()
+        mviews
+            .values()
             .filter(|mv| schema.map(|s| mv.schema == s).unwrap_or(true))
             .cloned()
             .collect()
     }
 
     /// Refresh a materialized view
-    pub async fn refresh(&self, schema: &str, name: &str, options: RefreshOptions) -> Result<RefreshResult, String> {
+    pub async fn refresh(
+        &self,
+        schema: &str,
+        name: &str,
+        options: RefreshOptions,
+    ) -> Result<RefreshResult, String> {
         let mut mviews = self.mviews.write().await;
         let key = format!("{}.{}", schema, name);
 
-        let mview = mviews.get_mut(&key)
+        let mview = mviews
+            .get_mut(&key)
             .ok_or_else(|| format!("Materialized view {} not found", key))?;
 
         let start_time = std::time::Instant::now();
@@ -208,7 +209,8 @@ impl MaterializedViewManager {
     /// Get views that need refresh
     pub async fn get_needing_refresh(&self) -> Vec<MaterializedView> {
         let mviews = self.mviews.read().await;
-        mviews.values()
+        mviews
+            .values()
             .filter(|mv| mv.needs_refresh())
             .cloned()
             .collect()

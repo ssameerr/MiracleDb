@@ -9,7 +9,9 @@
 //! - Merging results from multiple ranking algorithms
 //! - Creating hybrid search systems
 
-use datafusion::arrow::array::{Array, ArrayRef, Float32Array, Float64Array, Int64Array, StringArray};
+use datafusion::arrow::array::{
+    Array, ArrayRef, Float32Array, Float64Array, Int64Array, StringArray,
+};
 use datafusion::arrow::datatypes::DataType;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::logical_expr::{ScalarUDF, Signature, TypeSignature, Volatility};
@@ -58,7 +60,10 @@ pub fn create_rrf_udf() -> ScalarUDF {
         let num_rows = args[0].len();
         let num_ranks = args.len();
 
-        debug!("RRF calculation: {} rows, {} rank inputs", num_rows, num_ranks);
+        debug!(
+            "RRF calculation: {} rows, {} rank inputs",
+            num_rows, num_ranks
+        );
 
         // RRF constant k (default 60)
         let k = DEFAULT_RRF_K;
@@ -68,27 +73,32 @@ pub fn create_rrf_udf() -> ScalarUDF {
         // For each rank input
         for rank_array in args {
             // Support both Int64 and Float64 ranks
-            let ranks: Vec<Option<i64>> = if let Some(int_arr) = rank_array.as_any().downcast_ref::<Int64Array>() {
-                (0..num_rows).map(|i| {
-                    if !int_arr.is_null(i) {
-                        Some(int_arr.value(i))
-                    } else {
-                        None
-                    }
-                }).collect()
-            } else if let Some(float_arr) = rank_array.as_any().downcast_ref::<Float64Array>() {
-                (0..num_rows).map(|i| {
-                    if !float_arr.is_null(i) {
-                        Some(float_arr.value(i) as i64)
-                    } else {
-                        None
-                    }
-                }).collect()
-            } else {
-                return Err(DataFusionError::Execution(
-                    "rrf() rank arguments must be INT or FLOAT".to_string(),
-                ));
-            };
+            let ranks: Vec<Option<i64>> =
+                if let Some(int_arr) = rank_array.as_any().downcast_ref::<Int64Array>() {
+                    (0..num_rows)
+                        .map(|i| {
+                            if !int_arr.is_null(i) {
+                                Some(int_arr.value(i))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                } else if let Some(float_arr) = rank_array.as_any().downcast_ref::<Float64Array>() {
+                    (0..num_rows)
+                        .map(|i| {
+                            if !float_arr.is_null(i) {
+                                Some(float_arr.value(i) as i64)
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                } else {
+                    return Err(DataFusionError::Execution(
+                        "rrf() rank arguments must be INT or FLOAT".to_string(),
+                    ));
+                };
 
             // Add RRF contribution from this rank list
             for (row_idx, rank_opt) in ranks.iter().enumerate() {
@@ -118,7 +128,8 @@ pub fn create_rrf_udf() -> ScalarUDF {
             ],
             Volatility::Immutable,
         ),
-        &(Arc::new(rrf_return_type) as Arc<dyn Fn(&[DataType]) -> Result<Arc<DataType>> + Send + Sync>),
+        &(Arc::new(rrf_return_type)
+            as Arc<dyn Fn(&[DataType]) -> Result<Arc<DataType>> + Send + Sync>),
         &rrf,
     )
 }
@@ -155,33 +166,41 @@ pub fn create_rrf_k_udf() -> ScalarUDF {
             ));
         };
 
-        debug!("RRF_K calculation: k={}, {} rank inputs", k, num_rank_inputs);
+        debug!(
+            "RRF_K calculation: k={}, {} rank inputs",
+            k, num_rank_inputs
+        );
 
         let mut rrf_scores: Vec<f64> = vec![0.0; num_rows];
 
         // Process rank inputs (all except last which is k)
         for rank_array in &args[..num_rank_inputs] {
-            let ranks: Vec<Option<i64>> = if let Some(int_arr) = rank_array.as_any().downcast_ref::<Int64Array>() {
-                (0..int_arr.len()).map(|i| {
-                    if !int_arr.is_null(i) {
-                        Some(int_arr.value(i))
-                    } else {
-                        None
-                    }
-                }).collect()
-            } else if let Some(float_arr) = rank_array.as_any().downcast_ref::<Float64Array>() {
-                (0..float_arr.len()).map(|i| {
-                    if !float_arr.is_null(i) {
-                        Some(float_arr.value(i) as i64)
-                    } else {
-                        None
-                    }
-                }).collect()
-            } else {
-                return Err(DataFusionError::Execution(
-                    "rrf_k() rank arguments must be INT or FLOAT".to_string(),
-                ));
-            };
+            let ranks: Vec<Option<i64>> =
+                if let Some(int_arr) = rank_array.as_any().downcast_ref::<Int64Array>() {
+                    (0..int_arr.len())
+                        .map(|i| {
+                            if !int_arr.is_null(i) {
+                                Some(int_arr.value(i))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                } else if let Some(float_arr) = rank_array.as_any().downcast_ref::<Float64Array>() {
+                    (0..float_arr.len())
+                        .map(|i| {
+                            if !float_arr.is_null(i) {
+                                Some(float_arr.value(i) as i64)
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                } else {
+                    return Err(DataFusionError::Execution(
+                        "rrf_k() rank arguments must be INT or FLOAT".to_string(),
+                    ));
+                };
 
             for (row_idx, rank_opt) in ranks.iter().enumerate() {
                 if let Some(rank) = rank_opt {
@@ -199,7 +218,8 @@ pub fn create_rrf_k_udf() -> ScalarUDF {
     ScalarUDF::new(
         "rrf_k",
         &Signature::variadic_any(Volatility::Immutable),
-        &(Arc::new(rrf_return_type) as Arc<dyn Fn(&[DataType]) -> Result<Arc<DataType>> + Send + Sync>),
+        &(Arc::new(rrf_return_type)
+            as Arc<dyn Fn(&[DataType]) -> Result<Arc<DataType>> + Send + Sync>),
         &rrf_k,
     )
 }
@@ -238,7 +258,9 @@ pub fn create_hybrid_search_udf() -> ScalarUDF {
             .as_any()
             .downcast_ref::<Float64Array>()
             .ok_or_else(|| {
-                DataFusionError::Execution("First argument must be vector_score (FLOAT)".to_string())
+                DataFusionError::Execution(
+                    "First argument must be vector_score (FLOAT)".to_string(),
+                )
             })?;
 
         // Extract text scores
@@ -298,7 +320,8 @@ pub fn create_hybrid_search_udf() -> ScalarUDF {
     ScalarUDF::new(
         "hybrid_search",
         &Signature::variadic_any(Volatility::Immutable),
-        &(Arc::new(rrf_return_type) as Arc<dyn Fn(&[DataType]) -> Result<Arc<DataType>> + Send + Sync>),
+        &(Arc::new(rrf_return_type)
+            as Arc<dyn Fn(&[DataType]) -> Result<Arc<DataType>> + Send + Sync>),
         &hybrid,
     )
 }
@@ -360,8 +383,10 @@ mod tests {
     #[test]
     fn test_rrf_with_nulls() {
         // Test RRF with missing ranks (nulls)
-        let rank1 = wrap_array(Arc::new(Int64Array::from(vec![Some(1i64), Some(2), None])) as ArrayRef);
-        let rank2 = wrap_array(Arc::new(Int64Array::from(vec![Some(2i64), None, Some(1)])) as ArrayRef);
+        let rank1 =
+            wrap_array(Arc::new(Int64Array::from(vec![Some(1i64), Some(2), None])) as ArrayRef);
+        let rank2 =
+            wrap_array(Arc::new(Int64Array::from(vec![Some(2i64), None, Some(1)])) as ArrayRef);
 
         let udf = create_rrf_udf();
         let result = (udf.fun())(&[rank1, rank2]).unwrap();
@@ -379,8 +404,10 @@ mod tests {
 
     #[test]
     fn test_hybrid_search_equal_weights() {
-        let vector_scores = wrap_array(Arc::new(Float64Array::from(vec![0.9f64, 0.7, 0.5])) as ArrayRef);
-        let text_scores = wrap_array(Arc::new(Float64Array::from(vec![0.6f64, 0.8, 0.9])) as ArrayRef);
+        let vector_scores =
+            wrap_array(Arc::new(Float64Array::from(vec![0.9f64, 0.7, 0.5])) as ArrayRef);
+        let text_scores =
+            wrap_array(Arc::new(Float64Array::from(vec![0.6f64, 0.8, 0.9])) as ArrayRef);
 
         let udf = create_hybrid_search_udf();
         let result = (udf.fun())(&[vector_scores, text_scores]).unwrap();

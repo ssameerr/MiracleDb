@@ -1,8 +1,8 @@
 //! Quota Module - Resource quotas and limits
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Resource type
 #[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
@@ -27,7 +27,7 @@ pub struct Quota {
     pub resource: ResourceType,
     pub limit: u64,
     pub period_seconds: Option<u64>, // None = no time window
-    pub hard: bool, // Hard limit blocks, soft limit warns
+    pub hard: bool,                  // Hard limit blocks, soft limit warns
 }
 
 /// Quota usage
@@ -60,8 +60,16 @@ pub enum QuotaTarget {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum QuotaResult {
     Allowed,
-    Warning { resource: ResourceType, usage: f64, limit: u64 },
-    Exceeded { resource: ResourceType, usage: u64, limit: u64 },
+    Warning {
+        resource: ResourceType,
+        usage: f64,
+        limit: u64,
+    },
+    Exceeded {
+        resource: ResourceType,
+        usage: u64,
+        limit: u64,
+    },
 }
 
 /// Quota manager
@@ -106,9 +114,7 @@ impl QuotaManager {
                 }
 
                 let key = (target.to_string(), resource.clone());
-                let current = usage.get(&key)
-                    .map(|u| u.current)
-                    .unwrap_or(0);
+                let current = usage.get(&key).map(|u| u.current).unwrap_or(0);
 
                 let new_usage = current + amount;
 
@@ -177,7 +183,8 @@ impl QuotaManager {
     /// Get all usage for target
     pub async fn get_all_usage(&self, target: &str) -> HashMap<ResourceType, QuotaUsage> {
         let usage = self.usage.read().await;
-        usage.iter()
+        usage
+            .iter()
             .filter(|((t, _), _)| t == target)
             .map(|((_, r), u)| (r.clone(), u.clone()))
             .collect()
@@ -224,7 +231,10 @@ impl QuotaManager {
             }
         }
 
-        QuotaStatus { target: target.to_string(), items }
+        QuotaStatus {
+            target: target.to_string(),
+            items,
+        }
     }
 }
 

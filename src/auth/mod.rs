@@ -29,36 +29,16 @@
 //! let new_bundle = manager.refresh(&bundle.refresh_token, device_fingerprint).await?;
 //! ```
 
+pub mod miracle_auth;
 pub mod pqtoken;
 pub mod token_manager;
-pub mod miracle_auth;
 
 // Re-exports
 pub use pqtoken::{
-    PqToken,
-    PqTokenClaims,
-    PqTokenHeader,
-    PqAlgorithm,
-    TokenType,
-    TokenFlags,
-    TokenError,
-    Scope,
-    GeoBounds,
-    ZkProof,
-    PQTOKEN_MAGIC,
-    PQTOKEN_VERSION,
+    GeoBounds, PqAlgorithm, PqToken, PqTokenClaims, PqTokenHeader, Scope, TokenError, TokenFlags,
+    TokenType, ZkProof, PQTOKEN_MAGIC, PQTOKEN_VERSION,
 };
 
-pub use token_manager::{
-    TokenManager,
-    TokenBundle,
-    ServerKeys,
-    PublicKeyBundle,
-};
+pub use token_manager::{PublicKeyBundle, ServerKeys, TokenBundle, TokenManager};
 
-pub use miracle_auth::{
-    MiracleAuth,
-    MiracleAuthConfig,
-    MiracleAuthError,
-    EncryptedData,
-};
+pub use miracle_auth::{EncryptedData, MiracleAuth, MiracleAuthConfig, MiracleAuthError};

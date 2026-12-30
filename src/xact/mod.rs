@@ -1,9 +1,9 @@
 //! Xact Module - Transaction management internals
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Transaction state
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -111,7 +111,8 @@ impl XactManager {
         let mut transactions = self.transactions.write().await;
         let mut active = self.active_xids.write().await;
 
-        let info = transactions.get_mut(&xid)
+        let info = transactions
+            .get_mut(&xid)
             .ok_or_else(|| format!("Transaction {} not found", xid))?;
 
         if info.state != XactState::InProgress {
@@ -136,7 +137,8 @@ impl XactManager {
         let mut transactions = self.transactions.write().await;
         let mut active = self.active_xids.write().await;
 
-        let info = transactions.get_mut(&xid)
+        let info = transactions
+            .get_mut(&xid)
             .ok_or_else(|| format!("Transaction {} not found", xid))?;
 
         if info.state != XactState::InProgress {
@@ -160,7 +162,8 @@ impl XactManager {
         let sub_xid = self.next_xid.fetch_add(1, Ordering::SeqCst);
 
         let mut transactions = self.transactions.write().await;
-        let info = transactions.get_mut(&xid)
+        let info = transactions
+            .get_mut(&xid)
             .ok_or_else(|| format!("Transaction {} not found", xid))?;
 
         info.savepoints.push(Savepoint {
@@ -175,10 +178,14 @@ impl XactManager {
     /// Rollback to savepoint
     pub async fn rollback_to_savepoint(&self, xid: u64, name: &str) -> Result<(), String> {
         let mut transactions = self.transactions.write().await;
-        let info = transactions.get_mut(&xid)
+        let info = transactions
+            .get_mut(&xid)
             .ok_or_else(|| format!("Transaction {} not found", xid))?;
 
-        let pos = info.savepoints.iter().position(|s| s.name == name)
+        let pos = info
+            .savepoints
+            .iter()
+            .position(|s| s.name == name)
             .ok_or_else(|| format!("Savepoint {} not found", name))?;
 
         info.savepoints.truncate(pos + 1);
@@ -202,7 +209,8 @@ impl XactManager {
         let transactions = self.transactions.read().await;
         let active = self.active_xids.read().await;
 
-        active.iter()
+        active
+            .iter()
             .filter_map(|xid| transactions.get(xid).cloned())
             .collect()
     }

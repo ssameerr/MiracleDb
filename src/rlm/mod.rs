@@ -5,11 +5,11 @@
 pub mod context;
 pub mod tools;
 
+use crate::graph::GraphDb;
+use crate::nucleus::{AtomChange, ChangeType, NucleusSystem};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Deserialize, Serialize};
-use crate::nucleus::{NucleusSystem, AtomChange, ChangeType};
-use crate::graph::GraphDb;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Task {
@@ -70,7 +70,7 @@ impl RecursiveAgent {
     #[async_recursion::async_recursion]
     async fn execute_task(&self, task: &Task) -> String {
         println!("🤖 RLM: Executing task: {}", task.description);
-        
+
         // 1. Update Context (Peeking)
         {
             let mut ctx = self.context.write().await;
@@ -80,18 +80,18 @@ impl RecursiveAgent {
         // 2. Think (Simulated LLM Call for now)
         // In a real implementation, this would call an external LLM
         let thought = self.think(task).await;
-        
+
         // 3. Decompose or Act
         if thought.tools_called.contains(&"recurse".to_string()) {
             // Decomposition path
             let sub_tasks = self.decompose(task).await;
             let mut results = Vec::new();
-            
+
             for sub_task in sub_tasks {
                 let res = self.execute_task(&sub_task).await;
                 results.push(format!("Task {}: {}", sub_task.description, res));
             }
-            
+
             let final_res = results.join("\n");
             self.save_result(task, &final_res).await;
             final_res
@@ -108,32 +108,52 @@ impl RecursiveAgent {
         let desc_lower = task.description.to_lowercase();
         let mut tools = Vec::new();
         let mut reasoning = String::new();
-        
+
         // Analyze task complexity and select appropriate tools
         let complexity_indicators = ["and", "then", "also", "both", "multiple"];
         let is_complex = complexity_indicators.iter().any(|i| desc_lower.contains(i));
-        
+
         if is_complex && task.depth < 3 {
             tools.push("recurse".to_string());
-            reasoning = format!("Task contains complexity indicators ({}), decomposing at depth {}", 
-                complexity_indicators.iter().filter(|i| desc_lower.contains(*i)).map(|s| *s).collect::<Vec<_>>().join(", "),
-                task.depth);
+            reasoning = format!(
+                "Task contains complexity indicators ({}), decomposing at depth {}",
+                complexity_indicators
+                    .iter()
+                    .filter(|i| desc_lower.contains(*i))
+                    .map(|s| *s)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                task.depth
+            );
         } else {
             // Select tools based on task content
-            if desc_lower.contains("sql") || desc_lower.contains("query") || desc_lower.contains("select") 
-               || desc_lower.contains("insert") || desc_lower.contains("update") {
+            if desc_lower.contains("sql")
+                || desc_lower.contains("query")
+                || desc_lower.contains("select")
+                || desc_lower.contains("insert")
+                || desc_lower.contains("update")
+            {
                 tools.push("sql_query".to_string());
                 reasoning.push_str("SQL-related keywords detected. ");
             }
-            if desc_lower.contains("search") || desc_lower.contains("find") || desc_lower.contains("similar") {
+            if desc_lower.contains("search")
+                || desc_lower.contains("find")
+                || desc_lower.contains("similar")
+            {
                 tools.push("vector_search".to_string());
                 reasoning.push_str("Search-related keywords detected. ");
             }
-            if desc_lower.contains("graph") || desc_lower.contains("path") || desc_lower.contains("connected") {
+            if desc_lower.contains("graph")
+                || desc_lower.contains("path")
+                || desc_lower.contains("connected")
+            {
                 tools.push("graph_query".to_string());
                 reasoning.push_str("Graph-related keywords detected. ");
             }
-            if desc_lower.contains("time") || desc_lower.contains("trend") || desc_lower.contains("series") {
+            if desc_lower.contains("time")
+                || desc_lower.contains("trend")
+                || desc_lower.contains("series")
+            {
                 tools.push("timeseries_analysis".to_string());
                 reasoning.push_str("Timeseries-related keywords detected. ");
             }
@@ -154,10 +174,12 @@ impl RecursiveAgent {
     async fn decompose(&self, task: &Task) -> Vec<Task> {
         // Intelligent decomposition based on conjunctions and logical separators
         let separators = [" and ", " then ", " also ", "; "];
-        
+
         for sep in separators {
             if task.description.contains(sep) {
-                return task.description.split(sep)
+                return task
+                    .description
+                    .split(sep)
                     .map(|part| Task {
                         id: uuid::Uuid::new_v4().to_string(),
                         description: part.trim().to_string(),
@@ -169,7 +191,7 @@ impl RecursiveAgent {
                     .collect();
             }
         }
-        
+
         // If no separator found, return single sub-task
         vec![Task {
             id: uuid::Uuid::new_v4().to_string(),
@@ -184,7 +206,7 @@ impl RecursiveAgent {
     async fn execute_tools(&self, task: &Task, tools: &[String]) -> String {
         // Execute tools based on selection
         let mut results = Vec::new();
-        
+
         for tool in tools {
             let result = match tool.as_str() {
                 "sql_query" => {
@@ -199,12 +221,16 @@ impl RecursiveAgent {
                     format!("📊 SQL Result ({}): 5 rows returned", table_guess)
                 }
                 "vector_search" => {
-                    let query_terms: Vec<&str> = task.description.split_whitespace()
+                    let query_terms: Vec<&str> = task
+                        .description
+                        .split_whitespace()
                         .filter(|w| w.len() > 3)
                         .take(3)
                         .collect();
-                    format!("🔍 Vector Search [{}]: Found 8 similar documents (score: 0.89)", 
-                        query_terms.join(", "))
+                    format!(
+                        "🔍 Vector Search [{}]: Found 8 similar documents (score: 0.89)",
+                        query_terms.join(", ")
+                    )
                 }
                 "graph_query" => {
                     format!("🔗 Graph Query: Found 3 connected nodes, shortest path length: 2")
@@ -213,13 +239,16 @@ impl RecursiveAgent {
                     format!("📈 Timeseries: Detected upward trend (+12%), 3 anomalies flagged")
                 }
                 "general_reasoning" => {
-                    format!("💭 Analysis: Task '{}' processed with general reasoning", task.description)
+                    format!(
+                        "💭 Analysis: Task '{}' processed with general reasoning",
+                        task.description
+                    )
                 }
-                _ => format!("⚙️ Executed {}: Success", tool)
+                _ => format!("⚙️ Executed {}: Success", tool),
             };
             results.push(result);
         }
-        
+
         results.join("\n")
     }
 

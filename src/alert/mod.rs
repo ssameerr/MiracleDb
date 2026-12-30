@@ -1,9 +1,9 @@
 //! Alert Module - Alert rules and management
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Alert severity
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -225,7 +225,9 @@ impl AlertManager {
 
     fn matches_silence(&self, alert: &Alert, silence: &Silence) -> bool {
         silence.matchers.iter().all(|matcher| {
-            alert.labels.get(&matcher.name)
+            alert
+                .labels
+                .get(&matcher.name)
                 .map(|v| match matcher.match_type {
                     MatchType::Equal => v == &matcher.value,
                     MatchType::NotEqual => v != &matcher.value,
@@ -244,7 +246,8 @@ impl AlertManager {
     /// Get active alerts
     pub async fn get_active(&self) -> Vec<Alert> {
         let alerts = self.alerts.read().await;
-        alerts.values()
+        alerts
+            .values()
             .filter(|a| a.state == AlertState::Firing)
             .cloned()
             .collect()
@@ -253,7 +256,8 @@ impl AlertManager {
     /// Get alerts by severity
     pub async fn get_by_severity(&self, severity: Severity) -> Vec<Alert> {
         let alerts = self.alerts.read().await;
-        alerts.values()
+        alerts
+            .values()
             .filter(|a| a.severity == severity && a.state == AlertState::Firing)
             .cloned()
             .collect()

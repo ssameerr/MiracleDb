@@ -24,8 +24,12 @@ pub struct PaginationParams {
     pub limit: u32,
 }
 
-fn default_page() -> u32 { 1 }
-fn default_limit() -> u32 { 20 }
+fn default_page() -> u32 {
+    1
+}
+fn default_limit() -> u32 {
+    20
+}
 
 /// Sorting parameters
 #[derive(Debug, Clone, Deserialize)]
@@ -35,7 +39,9 @@ pub struct SortParams {
     pub order: String,
 }
 
-fn default_order() -> String { "asc".to_string() }
+fn default_order() -> String {
+    "asc".to_string()
+}
 
 /// Filter parameters
 #[derive(Debug, Clone, Deserialize)]
@@ -243,7 +249,11 @@ fn build_select_query(
 
     // Add ORDER BY
     if let Some(sort_by) = &sort.sort_by {
-        query.push_str(&format!(" ORDER BY {} {}", sort_by, sort.order.to_uppercase()));
+        query.push_str(&format!(
+            " ORDER BY {} {}",
+            sort_by,
+            sort.order.to_uppercase()
+        ));
     }
 
     // Add LIMIT and OFFSET

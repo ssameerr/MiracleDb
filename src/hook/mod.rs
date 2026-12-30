@@ -1,9 +1,9 @@
 //! Hook Module - Lifecycle and event hooks
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Hook point
 #[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
@@ -12,16 +12,16 @@ pub enum HookPoint {
     BeforeQuery,
     AfterQuery,
     OnQueryError,
-    
+
     // Transaction lifecycle
     BeforeTransaction,
     AfterCommit,
     AfterRollback,
-    
+
     // Connection lifecycle
     OnConnect,
     OnDisconnect,
-    
+
     // Data lifecycle
     BeforeInsert,
     AfterInsert,
@@ -29,17 +29,17 @@ pub enum HookPoint {
     AfterUpdate,
     BeforeDelete,
     AfterDelete,
-    
+
     // Schema lifecycle
     BeforeCreateTable,
     AfterCreateTable,
     BeforeDropTable,
     AfterDropTable,
-    
+
     // Server lifecycle
     OnStartup,
     OnShutdown,
-    
+
     // Custom
     Custom(String),
 }
@@ -114,7 +114,9 @@ impl HookContext {
 /// Hook handler trait
 pub trait HookHandler: Send + Sync {
     fn handle(&self, context: &HookContext) -> HookAction;
-    fn priority(&self) -> i32 { 0 }
+    fn priority(&self) -> i32 {
+        0
+    }
     fn name(&self) -> &str;
 }
 
@@ -188,7 +190,7 @@ impl HookRegistry {
     /// Execute hooks for a point
     pub async fn execute(&self, context: &HookContext) -> HookAction {
         let hooks = self.hooks.read().await;
-        
+
         if let Some(handlers) = hooks.get(&context.hook_point) {
             for handler in handlers {
                 match handler.handle(context) {
@@ -205,7 +207,7 @@ impl HookRegistry {
     pub async fn execute_all(&self, context: &HookContext) -> Vec<(String, HookAction)> {
         let hooks = self.hooks.read().await;
         let mut results = Vec::new();
-        
+
         if let Some(handlers) = hooks.get(&context.hook_point) {
             for handler in handlers {
                 let action = handler.handle(context);
@@ -219,7 +221,8 @@ impl HookRegistry {
     /// List registered hooks
     pub async fn list(&self, point: &HookPoint) -> Vec<String> {
         let hooks = self.hooks.read().await;
-        hooks.get(point)
+        hooks
+            .get(point)
             .map(|handlers| handlers.iter().map(|h| h.name().to_string()).collect())
             .unwrap_or_default()
     }

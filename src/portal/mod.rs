@@ -1,8 +1,8 @@
 //! Portal Module - Portal and Cursor Management
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Portal strategy
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -72,9 +72,9 @@ impl PortalManager {
     /// Create a new portal
     pub async fn create(&self, name: &str, source: &str) -> Result<(), String> {
         let mut portals = self.portals.write().await;
-        
+
         if portals.contains_key(name) && !name.is_empty() {
-             return Err(format!("Portal {} already exists", name));
+            return Err(format!("Portal {} already exists", name));
         }
 
         let portal = Portal {
@@ -111,7 +111,8 @@ impl PortalManager {
     /// Define portal (bind)
     pub async fn define(&self, name: &str, params: Vec<serde_json::Value>) -> Result<(), String> {
         let mut portals = self.portals.write().await;
-        let portal = portals.get_mut(name)
+        let portal = portals
+            .get_mut(name)
             .ok_or_else(|| format!("Portal {} not found", name))?;
 
         portal.params = params;
@@ -122,7 +123,8 @@ impl PortalManager {
     /// Set ready
     pub async fn ready(&self, name: &str) -> Result<(), String> {
         let mut portals = self.portals.write().await;
-        let portal = portals.get_mut(name)
+        let portal = portals
+            .get_mut(name)
             .ok_or_else(|| format!("Portal {} not found", name))?;
 
         portal.status = PortalStatus::Ready;

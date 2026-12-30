@@ -75,13 +75,13 @@ impl RbacManager {
             users: RwLock::new(HashMap::new()),
             abac_policies: RwLock::new(Vec::new()),
         };
-        
+
         // Create default roles
         tokio::runtime::Handle::try_current().map(|_| {
             // We're in an async context, but new() is sync
             // Default roles will be added on first use
         });
-        
+
         manager
     }
 
@@ -112,7 +112,7 @@ impl RbacManager {
             inherits: vec![],
             created_at: chrono::Utc::now(),
         };
-        
+
         // Read-only role
         let readonly = Role {
             name: "readonly".to_string(),
@@ -129,11 +129,11 @@ impl RbacManager {
             inherits: vec![],
             created_at: chrono::Utc::now(),
         };
-        
+
         let mut roles = self.roles.write().await;
         roles.insert("admin".to_string(), admin);
         roles.insert("readonly".to_string(), readonly);
-        
+
         info!("Initialized default roles: admin, readonly");
     }
 
@@ -177,7 +177,7 @@ impl RbacManager {
             return Err(format!("Role {} not found", role_name));
         }
         drop(roles);
-        
+
         let mut users = self.users.write().await;
         if let Some(user) = users.get_mut(user_id) {
             if !user.roles.contains(&role_name.to_string()) {
@@ -203,12 +203,7 @@ impl RbacManager {
     }
 
     /// Check if a user has permission for an action on a resource
-    pub async fn check_permission(
-        &self,
-        user_id: &str,
-        resource: &str,
-        action: Action,
-    ) -> bool {
+    pub async fn check_permission(&self, user_id: &str, resource: &str, action: Action) -> bool {
         let users = self.users.read().await;
         let user = match users.get(user_id) {
             Some(u) => u.clone(),
@@ -218,29 +213,39 @@ impl RbacManager {
             }
         };
         drop(users);
-        
+
         // Check ABAC policies first (deny takes precedence)
         let policies = self.abac_policies.read().await;
         for policy in policies.iter() {
-            if self.matches_resource(&policy.resource_pattern, resource) && policy.action == action {
+            if self.matches_resource(&policy.resource_pattern, resource) && policy.action == action
+            {
                 if self.evaluate_condition(&policy.condition, &user) {
                     if policy.effect == PolicyEffect::Deny {
-                        warn!("ABAC policy {} denied access for user {}", policy.name, user_id);
+                        warn!(
+                            "ABAC policy {} denied access for user {}",
+                            policy.name, user_id
+                        );
                         return false;
                     }
                 }
             }
         }
         drop(policies);
-        
+
         // Check RBAC permissions
         let roles = self.roles.read().await;
         for role_name in &user.roles {
-            if self.has_permission_recursive(&roles, role_name, resource, action, &mut HashSet::new()) {
+            if self.has_permission_recursive(
+                &roles,
+                role_name,
+                resource,
+                action,
+                &mut HashSet::new(),
+            ) {
                 return true;
             }
         }
-        
+
         warn!(
             "Permission denied: user={}, resource={}, action={:?}",
             user_id, resource, action
@@ -261,7 +266,7 @@ impl RbacManager {
             return false; // Prevent infinite loops
         }
         visited.insert(role_name.to_string());
-        
+
         if let Some(role) = roles.get(role_name) {
             // Check direct permissions
             if let Some(actions) = role.permissions.get(resource) {
@@ -269,14 +274,14 @@ impl RbacManager {
                     return true;
                 }
             }
-            
+
             // Check wildcard permissions
             if let Some(actions) = role.permissions.get("*") {
                 if actions.contains(&action) {
                     return true;
                 }
             }
-            
+
             // Check inherited roles
             for inherited in &role.inherits {
                 if self.has_permission_recursive(roles, inherited, resource, action, visited) {
@@ -284,7 +289,7 @@ impl RbacManager {
                 }
             }
         }
-        
+
         false
     }
 
@@ -307,14 +312,14 @@ impl RbacManager {
         if condition.is_empty() || condition == "true" {
             return true;
         }
-        
+
         // Check attribute-based conditions like "department=engineering"
         if let Some((key, value)) = condition.split_once('=') {
             if let Some(attr_value) = user.attributes.get(key.trim()) {
                 return attr_value == value.trim();
             }
         }
-        
+
         false
     }
 
@@ -369,7 +374,7 @@ mod tests {
     async fn test_rbac_basic() {
         let mgr = RbacManager::new();
         mgr.init_default_roles().await;
-        
+
         // Create user with admin role
         let user = User {
             id: "user1".to_string(),
@@ -379,9 +384,9 @@ mod tests {
             created_at: chrono::Utc::now(),
             last_login: None,
         };
-        
+
         mgr.create_user(user).await.unwrap();
-        
+
         // Admin should have all permissions
         assert!(mgr.check_permission("user1", "users", Action::Select).await);
         assert!(mgr.check_permission("user1", "users", Action::Delete).await);
@@ -391,7 +396,7 @@ mod tests {
     async fn test_readonly_role() {
         let mgr = RbacManager::new();
         mgr.init_default_roles().await;
-        
+
         let user = User {
             id: "user2".to_string(),
             username: "readonly_user".to_string(),
@@ -400,9 +405,9 @@ mod tests {
             created_at: chrono::Utc::now(),
             last_login: None,
         };
-        
+
         mgr.create_user(user).await.unwrap();
-        
+
         // Readonly can select but not delete
         assert!(mgr.check_permission("user2", "users", Action::Select).await);
         assert!(!mgr.check_permission("user2", "users", Action::Delete).await);

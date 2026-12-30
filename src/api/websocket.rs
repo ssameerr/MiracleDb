@@ -1,10 +1,16 @@
 //! WebSocket API - Change Data Capture streams
 
-use std::sync::Arc;
-use axum::{extract::{ws::{WebSocket, WebSocketUpgrade, Message}, Extension}, response::IntoResponse};
-use tokio::sync::broadcast;
-use serde::{Deserialize, Serialize};
 use crate::engine::MiracleEngine;
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        Extension,
+    },
+    response::IntoResponse,
+};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use tokio::sync::broadcast;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CdcEvent {
@@ -14,27 +20,39 @@ pub struct CdcEvent {
     pub data: serde_json::Value,
 }
 
-
-pub async fn handler(ws: WebSocketUpgrade, Extension(engine): Extension<Arc<MiracleEngine>>) -> impl IntoResponse {
+pub async fn handler(
+    ws: WebSocketUpgrade,
+    Extension(engine): Extension<Arc<MiracleEngine>>,
+) -> impl IntoResponse {
     ws.on_upgrade(|socket| handle_socket(socket, engine))
 }
 
 async fn handle_socket(mut socket: WebSocket, engine: Arc<MiracleEngine>) {
     // Send welcome message
-    let _ = socket.send(Message::Text(serde_json::json!({
-        "type": "connected",
-        "message": "Connected to MiracleDb CDC stream"
-    }).to_string())).await;
-    
+    let _ = socket
+        .send(Message::Text(
+            serde_json::json!({
+                "type": "connected",
+                "message": "Connected to MiracleDb CDC stream"
+            })
+            .to_string(),
+        ))
+        .await;
+
     // Handle incoming messages
     while let Some(msg) = socket.recv().await {
         match msg {
             Ok(Message::Text(text)) => {
                 if let Ok(cmd) = serde_json::from_str::<SubscribeCommand>(&text) {
-                    let _ = socket.send(Message::Text(serde_json::json!({
-                        "type": "subscribed",
-                        "table": cmd.table
-                    }).to_string())).await;
+                    let _ = socket
+                        .send(Message::Text(
+                            serde_json::json!({
+                                "type": "subscribed",
+                                "table": cmd.table
+                            })
+                            .to_string(),
+                        ))
+                        .await;
                 }
             }
             Ok(Message::Close(_)) => break,
@@ -111,8 +129,7 @@ mod tests {
 
     #[test]
     fn test_ws_subscription_filters_operations() {
-        let sub = WsSubscription::new("users")
-            .with_operations(vec!["INSERT"]);
+        let sub = WsSubscription::new("users").with_operations(vec!["INSERT"]);
         assert!(sub.matches_operation("INSERT"));
         assert!(!sub.matches_operation("DELETE"));
     }
@@ -132,7 +149,9 @@ mod tests {
 
     #[test]
     fn test_ws_message_connected_serializes() {
-        let msg = WsMessage::Connected { server_version: "1.0.0".to_string() };
+        let msg = WsMessage::Connected {
+            server_version: "1.0.0".to_string(),
+        };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains("connected"));
         assert!(json.contains("1.0.0"));

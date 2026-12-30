@@ -1,8 +1,8 @@
 //! Catcache Module - Catalog Cache
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Catalog cache entry
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -57,9 +57,9 @@ impl CatCache {
     }
 
     fn compute_hash(&self, keys: &[serde_json::Value]) -> u64 {
-        use std::hash::{Hash, Hasher};
         use std::collections::hash_map::DefaultHasher;
-        
+        use std::hash::{Hash, Hasher};
+
         let mut hasher = DefaultHasher::new();
         for key in keys {
             key.to_string().hash(&mut hasher);
@@ -70,7 +70,7 @@ impl CatCache {
     /// Search for an entry
     pub async fn search(&self, keys: &[serde_json::Value]) -> Option<CatCacheTuple> {
         let hash = self.compute_hash(keys);
-        
+
         let entries = self.entries.read().await;
         if let Some(entry) = entries.get(&hash) {
             if !entry.dead {
@@ -93,7 +93,7 @@ impl CatCache {
     /// Insert an entry
     pub async fn insert(&self, keys: &[serde_json::Value], tuple: CatCacheTuple) {
         let hash = self.compute_hash(keys);
-        
+
         let mut entries = self.entries.write().await;
         let mut lru = self.lru.write().await;
 
@@ -123,7 +123,7 @@ impl CatCache {
     /// Insert negative entry (not found)
     pub async fn insert_negative(&self, keys: &[serde_json::Value]) {
         let hash = self.compute_hash(keys);
-        
+
         let mut entries = self.entries.write().await;
         let mut lru = self.lru.write().await;
 
@@ -146,7 +146,7 @@ impl CatCache {
     /// Invalidate entry
     pub async fn invalidate(&self, keys: &[serde_json::Value]) {
         let hash = self.compute_hash(keys);
-        
+
         let mut entries = self.entries.write().await;
         if let Some(entry) = entries.get_mut(&hash) {
             entry.dead = true;

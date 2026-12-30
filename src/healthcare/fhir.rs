@@ -1,6 +1,6 @@
 //! FHIR R4 resource types and operations for healthcare data management
 
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// FHIR Resource types
@@ -44,7 +44,7 @@ pub struct Reference {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Observation {
     pub id: String,
-    pub status: String,  // registered | preliminary | final | amended
+    pub status: String, // registered | preliminary | final | amended
     pub code: CodeableConcept,
     pub subject: Reference,
     pub effective_date_time: Option<String>,
@@ -64,20 +64,23 @@ pub struct Quantity {
 /// HL7 message segment types
 #[derive(Clone, Debug)]
 pub enum Hl7Segment {
-    Msh {  // Message Header
+    Msh {
+        // Message Header
         sending_app: String,
         sending_facility: String,
         message_type: String,
         message_id: String,
         timestamp: String,
     },
-    Pid {  // Patient Identification
+    Pid {
+        // Patient Identification
         patient_id: String,
         patient_name: String,
         date_of_birth: String,
         sex: String,
     },
-    Obx {  // Observation/Result
+    Obx {
+        // Observation/Result
         value_type: String,
         observation_id: String,
         observation_value: String,
@@ -85,7 +88,8 @@ pub enum Hl7Segment {
         reference_range: Option<String>,
         abnormal_flag: Option<String>,
     },
-    Pv1 {  // Patient Visit
+    Pv1 {
+        // Patient Visit
         patient_class: String,
         assigned_location: String,
         admission_type: String,
@@ -105,10 +109,14 @@ impl Hl7Message {
 
         for line in raw.lines() {
             let line = line.trim();
-            if line.is_empty() { continue; }
+            if line.is_empty() {
+                continue;
+            }
 
             let parts: Vec<&str> = line.splitn(20, '|').collect();
-            if parts.is_empty() { continue; }
+            if parts.is_empty() {
+                continue;
+            }
 
             match parts[0] {
                 "MSH" => {
@@ -136,8 +144,14 @@ impl Hl7Message {
                         observation_id: parts.get(3).unwrap_or(&"").to_string(),
                         observation_value: parts.get(5).unwrap_or(&"").to_string(),
                         units: parts.get(6).unwrap_or(&"").to_string(),
-                        reference_range: parts.get(7).map(|s| s.to_string()).filter(|s| !s.is_empty()),
-                        abnormal_flag: parts.get(8).map(|s| s.to_string()).filter(|s| !s.is_empty()),
+                        reference_range: parts
+                            .get(7)
+                            .map(|s| s.to_string())
+                            .filter(|s| !s.is_empty()),
+                        abnormal_flag: parts
+                            .get(8)
+                            .map(|s| s.to_string())
+                            .filter(|s| !s.is_empty()),
                     });
                 }
                 "PV1" => {
@@ -163,7 +177,15 @@ impl Hl7Message {
         let mut obs = Vec::new();
 
         for segment in &self.segments {
-            if let Hl7Segment::Obx { value_type: _, observation_id, observation_value, units, reference_range: _, abnormal_flag } = segment {
+            if let Hl7Segment::Obx {
+                value_type: _,
+                observation_id,
+                observation_value,
+                units,
+                reference_range: _,
+                abnormal_flag,
+            } = segment
+            {
                 // Parse numeric value
                 let value_quantity = observation_value.parse::<f64>().ok().map(|v| Quantity {
                     value: v,
@@ -214,7 +236,9 @@ pub struct FhirResourceStore {
 
 impl FhirResourceStore {
     pub fn new() -> Self {
-        Self { observations: HashMap::new() }
+        Self {
+            observations: HashMap::new(),
+        }
     }
 
     pub fn store_observation(&mut self, obs: Observation) {
@@ -226,7 +250,8 @@ impl FhirResourceStore {
     }
 
     pub fn patient_observations(&self, patient_id: &str) -> Vec<&Observation> {
-        self.observations.values()
+        self.observations
+            .values()
             .filter(|o| o.subject.reference.ends_with(patient_id))
             .collect()
     }
@@ -251,7 +276,8 @@ mod tests {
 
     #[test]
     fn test_hl7_to_fhir() {
-        let msg = "MSH|^~\\&|LAB|HOSP\nPID|||P001||Test^Patient\nOBX|1|NM|8480-6||120|mmHg|90-140|N";
+        let msg =
+            "MSH|^~\\&|LAB|HOSP\nPID|||P001||Test^Patient\nOBX|1|NM|8480-6||120|mmHg|90-140|N";
         let parsed = Hl7Message::parse(msg).unwrap();
         let obs = parsed.to_fhir_observations("P001");
         assert!(!obs.is_empty());

@@ -1,8 +1,8 @@
 //! Consistent hash ring sharding and query routing
 
+use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use serde::{Deserialize, Serialize};
 
 /// Consistent hash ring for shard assignment
 pub struct ConsistentHashRing {
@@ -11,7 +11,9 @@ pub struct ConsistentHashRing {
 
 impl ConsistentHashRing {
     pub fn new(num_shards: usize) -> Self {
-        Self { num_shards: num_shards.max(1) }
+        Self {
+            num_shards: num_shards.max(1),
+        }
     }
 
     pub fn get_shard(&self, key: &str) -> usize {
@@ -72,9 +74,14 @@ impl QueryRouter {
             let end = after[1..].find('\'')?;
             Some(after[1..=end].to_string())
         } else {
-            let end = after.find(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+            let end = after
+                .find(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
                 .unwrap_or(after.len());
-            if end > 0 { Some(after[..end].to_string()) } else { None }
+            if end > 0 {
+                Some(after[..end].to_string())
+            } else {
+                None
+            }
         }
     }
 }
@@ -104,7 +111,10 @@ mod tests {
         let shards: std::collections::HashSet<usize> = (0..100)
             .map(|i| ring.get_shard(&format!("key_{}", i)))
             .collect();
-        assert!(shards.len() > 1, "keys should distribute across multiple shards");
+        assert!(
+            shards.len() > 1,
+            "keys should distribute across multiple shards"
+        );
     }
 
     #[test]
@@ -120,6 +130,10 @@ mod tests {
     fn test_query_router_broadcast() {
         let router = QueryRouter::new(3);
         let plan = router.route_query("SELECT COUNT(*) FROM users").unwrap();
-        assert_eq!(plan.target_shards.len(), 3, "aggregate without shard key should broadcast");
+        assert_eq!(
+            plan.target_shards.len(),
+            3,
+            "aggregate without shard key should broadcast"
+        );
     }
 }

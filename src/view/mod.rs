@@ -1,8 +1,8 @@
 //! View Module - View management
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// View definition
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -73,11 +73,11 @@ impl View {
     pub fn is_updatable(&self) -> bool {
         // Simplified check - real implementation would analyze the query
         let query_lower = self.query.to_lowercase();
-        !query_lower.contains(" join ") &&
-        !query_lower.contains(" group by ") &&
-        !query_lower.contains(" union ") &&
-        !query_lower.contains(" distinct ") &&
-        !query_lower.contains(" having ")
+        !query_lower.contains(" join ")
+            && !query_lower.contains(" group by ")
+            && !query_lower.contains(" union ")
+            && !query_lower.contains(" distinct ")
+            && !query_lower.contains(" having ")
     }
 
     /// Extract table dependencies from query
@@ -130,7 +130,12 @@ impl ViewManager {
     }
 
     /// Drop a view
-    pub async fn drop(&self, schema: &str, name: &str, cascade: bool) -> Result<Vec<String>, String> {
+    pub async fn drop(
+        &self,
+        schema: &str,
+        name: &str,
+        cascade: bool,
+    ) -> Result<Vec<String>, String> {
         let key = format!("{}.{}", schema, name);
         let mut dropped = vec![key.clone()];
 
@@ -145,12 +150,14 @@ impl ViewManager {
         }
 
         let mut views = self.views.write().await;
-        views.remove(&key)
+        views
+            .remove(&key)
             .ok_or_else(|| format!("View {} not found", key))?;
 
         // Cascade drop dependent views
         if cascade {
-            let dependents: Vec<String> = views.values()
+            let dependents: Vec<String> = views
+                .values()
                 .filter(|v| v.dependencies.contains(&key))
                 .map(|v| v.full_name())
                 .collect();
@@ -174,7 +181,8 @@ impl ViewManager {
     /// List views
     pub async fn list(&self, schema: Option<&str>) -> Vec<View> {
         let views = self.views.read().await;
-        views.values()
+        views
+            .values()
             .filter(|v| schema.map(|s| v.schema == s).unwrap_or(true))
             .cloned()
             .collect()
@@ -190,7 +198,8 @@ impl ViewManager {
             return Err(format!("View {} already exists", new_key));
         }
 
-        let mut view = views.remove(&old_key)
+        let mut view = views
+            .remove(&old_key)
             .ok_or_else(|| format!("View {} not found", old_key))?;
 
         view.name = new_name.to_string();

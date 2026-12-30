@@ -6,13 +6,13 @@
 //! - Full quantum security
 //! - Zero cold-start penalty through predictive pre-verification
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use chrono::{DateTime, Utc};
 use dashmap::DashMap;
 use parking_lot::RwLock;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
-use chrono::{DateTime, Utc};
 
 use crate::auth::{PqTokenClaims, TokenError};
 
@@ -45,8 +45,7 @@ impl Clone for CachedVerification {
 
 impl CachedVerification {
     pub fn new(claims: PqTokenClaims, partition_id: u8) -> Self {
-        let expires_at = DateTime::from_timestamp(claims.exp, 0)
-            .unwrap_or_else(Utc::now);
+        let expires_at = DateTime::from_timestamp(claims.exp, 0).unwrap_or_else(Utc::now);
         Self {
             claims,
             verified_at: Instant::now(),
@@ -173,8 +172,8 @@ impl RevocationBloom {
     }
 
     fn hash(&self, data: &[u8], seed: u8) -> usize {
-        use std::hash::{Hash, Hasher};
         use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
 
         let mut hasher = DefaultHasher::new();
         data.hash(&mut hasher);
@@ -222,7 +221,8 @@ impl PatternGraph {
         *self.visit_counts.entry(from.to_string()).or_insert(0) += 1;
 
         // Update transition probability
-        let transitions = self.transitions
+        let transitions = self
+            .transitions
             .entry(from.to_string())
             .or_insert_with(HashMap::new);
 
@@ -288,7 +288,9 @@ impl PredictionEngine {
                 .record_transition(prev, endpoint);
 
             // Update global pattern
-            self.global_patterns.write().record_transition(prev, endpoint);
+            self.global_patterns
+                .write()
+                .record_transition(prev, endpoint);
         }
     }
 
@@ -305,12 +307,15 @@ impl PredictionEngine {
         }
 
         // Fall back to global patterns
-        self.global_patterns.read().predict_next(current_endpoint, self.threshold)
+        self.global_patterns
+            .read()
+            .predict_next(current_endpoint, self.threshold)
     }
 
     /// Clean up stale patterns
     pub fn cleanup_stale_patterns(&self) {
-        self.user_patterns.retain(|_, graph| !graph.is_stale(self.max_pattern_age));
+        self.user_patterns
+            .retain(|_, graph| !graph.is_stale(self.max_pattern_age));
     }
 }
 
@@ -424,7 +429,8 @@ impl MiracleCache {
 
     /// Rotate quantum salt (call every ~100ms for security)
     pub fn rotate_salt(&self) {
-        self.quantum_salt.store(Self::generate_quantum_salt(), Ordering::Relaxed);
+        self.quantum_salt
+            .store(Self::generate_quantum_salt(), Ordering::Relaxed);
     }
 
     /// Get current partition index
@@ -444,7 +450,9 @@ impl MiracleCache {
                 if !self.revocation_bloom.might_contain(&entry.claims.jti) {
                     entry.increment_hits();
                     self.stats.hits.fetch_add(1, Ordering::Relaxed);
-                    self.stats.bloom_true_negatives.fetch_add(1, Ordering::Relaxed);
+                    self.stats
+                        .bloom_true_negatives
+                        .fetch_add(1, Ordering::Relaxed);
                     return Some(entry.claims.clone());
                 }
                 // Bloom filter positive - need to check database
@@ -478,13 +486,13 @@ impl MiracleCache {
         }
 
         // Add to partition tracking
-        self.time_partitions[partition_id as usize].read().add_token(fingerprint);
+        self.time_partitions[partition_id as usize]
+            .read()
+            .add_token(fingerprint);
 
         // Insert into cache
-        self.fingerprint_index.insert(
-            fingerprint,
-            CachedVerification::new(claims, partition_id),
-        );
+        self.fingerprint_index
+            .insert(fingerprint, CachedVerification::new(claims, partition_id));
     }
 
     /// Bind a verified token to a TLS session
@@ -517,12 +525,14 @@ impl MiracleCache {
 
     /// Record endpoint access for prediction
     pub fn record_access(&self, user_id: &str, endpoint: &str, prev_endpoint: Option<&str>) {
-        self.prediction_engine.record_access(user_id, endpoint, prev_endpoint);
+        self.prediction_engine
+            .record_access(user_id, endpoint, prev_endpoint);
     }
 
     /// Get predicted next endpoints for pre-verification
     pub fn predict_next(&self, user_id: &str, current_endpoint: &str) -> Vec<(String, f32)> {
-        self.prediction_engine.predict_next(user_id, current_endpoint)
+        self.prediction_engine
+            .predict_next(user_id, current_endpoint)
     }
 
     /// Evict oldest partition
@@ -578,7 +588,10 @@ impl MiracleCache {
 
     /// Get bloom filter stats
     pub fn bloom_stats(&self) -> (u64, f64) {
-        (self.revocation_bloom.count(), self.revocation_bloom.fill_ratio())
+        (
+            self.revocation_bloom.count(),
+            self.revocation_bloom.fill_ratio(),
+        )
     }
 }
 

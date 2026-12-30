@@ -135,7 +135,10 @@ impl KafkaSource {
                 .subscribe(&[&config.topic])
                 .map_err(|e| DataFusionError::External(Box::new(e)))?;
 
-            info!("Kafka consumer created and subscribed to topic '{}'", config.topic);
+            info!(
+                "Kafka consumer created and subscribed to topic '{}'",
+                config.topic
+            );
 
             Ok(Self {
                 config,
@@ -309,10 +312,7 @@ impl KafkaSink {
         #[cfg(not(feature = "kafka"))]
         {
             warn!("Kafka feature not enabled - producer will not work");
-            Ok(Self {
-                config,
-                schema,
-            })
+            Ok(Self { config, schema })
         }
     }
 
@@ -333,8 +333,8 @@ impl KafkaSink {
                 row_json.insert(field.name().clone(), value);
             }
 
-            let json_payload =
-                serde_json::to_string(&row_json).map_err(|e| DataFusionError::Execution(e.to_string()))?;
+            let json_payload = serde_json::to_string(&row_json)
+                .map_err(|e| DataFusionError::Execution(e.to_string()))?;
 
             // Create Kafka record
             let record = FutureRecord::to(&self.config.topic)
@@ -342,13 +342,22 @@ impl KafkaSink {
                 .key(&row_idx.to_string());
 
             // Send to Kafka
-            match producer.send(record, Timeout::After(Duration::from_secs(5))).await {
+            match producer
+                .send(record, Timeout::After(Duration::from_secs(5)))
+                .await
+            {
                 Ok((partition, offset)) => {
-                    debug!("Sent message to partition {} at offset {}", partition, offset);
+                    debug!(
+                        "Sent message to partition {} at offset {}",
+                        partition, offset
+                    );
                 }
                 Err((e, _)) => {
                     error!("Failed to send message: {:?}", e);
-                    return Err(DataFusionError::Execution(format!("Kafka send error: {:?}", e)));
+                    return Err(DataFusionError::Execution(format!(
+                        "Kafka send error: {:?}",
+                        e
+                    )));
                 }
             }
         }
@@ -366,24 +375,40 @@ impl KafkaSink {
 
     /// Extract value from Arrow array
     #[cfg(feature = "kafka")]
-    fn extract_value(array: &ArrayRef, row_idx: usize, data_type: &DataType) -> Result<serde_json::Value> {
+    fn extract_value(
+        array: &ArrayRef,
+        row_idx: usize,
+        data_type: &DataType,
+    ) -> Result<serde_json::Value> {
         let value = match data_type {
             DataType::Int64 => {
-                let arr = array.as_any().downcast_ref::<arrow::array::Int64Array>().unwrap();
+                let arr = array
+                    .as_any()
+                    .downcast_ref::<arrow::array::Int64Array>()
+                    .unwrap();
                 serde_json::Value::Number(arr.value(row_idx).into())
             }
             DataType::Float64 => {
-                let arr = array.as_any().downcast_ref::<arrow::array::Float64Array>().unwrap();
+                let arr = array
+                    .as_any()
+                    .downcast_ref::<arrow::array::Float64Array>()
+                    .unwrap();
                 serde_json::Number::from_f64(arr.value(row_idx))
                     .map(serde_json::Value::Number)
                     .unwrap_or(serde_json::Value::Null)
             }
             DataType::Utf8 => {
-                let arr = array.as_any().downcast_ref::<arrow::array::StringArray>().unwrap();
+                let arr = array
+                    .as_any()
+                    .downcast_ref::<arrow::array::StringArray>()
+                    .unwrap();
                 serde_json::Value::String(arr.value(row_idx).to_string())
             }
             DataType::Boolean => {
-                let arr = array.as_any().downcast_ref::<arrow::array::BooleanArray>().unwrap();
+                let arr = array
+                    .as_any()
+                    .downcast_ref::<arrow::array::BooleanArray>()
+                    .unwrap();
                 serde_json::Value::Bool(arr.value(row_idx))
             }
             _ => {

@@ -1,9 +1,9 @@
 //! Prepared Module - Prepared statement management
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Prepared statement
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -68,7 +68,12 @@ impl PreparedManager {
     }
 
     /// Prepare a statement
-    pub async fn prepare(&self, name: &str, sql: &str, param_types: Vec<String>) -> Result<(), String> {
+    pub async fn prepare(
+        &self,
+        name: &str,
+        sql: &str,
+        param_types: Vec<String>,
+    ) -> Result<(), String> {
         let mut statements = self.statements.write().await;
 
         if statements.contains_key(name) {
@@ -95,7 +100,8 @@ impl PreparedManager {
     /// Deallocate a statement
     pub async fn deallocate(&self, name: &str) -> Result<(), String> {
         let mut statements = self.statements.write().await;
-        statements.remove(name)
+        statements
+            .remove(name)
             .ok_or_else(|| format!("Statement {} not found", name))?;
         Ok(())
     }
@@ -115,7 +121,8 @@ impl PreparedManager {
     /// Bind parameters to create a portal
     pub async fn bind(&self, params: BoundParameters) -> Result<String, String> {
         let mut statements = self.statements.write().await;
-        let stmt = statements.get_mut(&params.statement_name)
+        let stmt = statements
+            .get_mut(&params.statement_name)
             .ok_or_else(|| format!("Statement {} not found", params.statement_name))?;
 
         // Validate parameter count
@@ -131,7 +138,9 @@ impl PreparedManager {
         let stmt_clone = stmt.clone();
         drop(statements);
 
-        let portal_name = params.portal_name.clone()
+        let portal_name = params
+            .portal_name
+            .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
         let portal = Portal {
@@ -150,9 +159,14 @@ impl PreparedManager {
     }
 
     /// Execute portal
-    pub async fn execute(&self, portal_name: &str, max_rows: Option<u64>) -> Result<ExecuteResult, String> {
+    pub async fn execute(
+        &self,
+        portal_name: &str,
+        max_rows: Option<u64>,
+    ) -> Result<ExecuteResult, String> {
         let mut portals = self.portals.write().await;
-        let portal = portals.get_mut(portal_name)
+        let portal = portals
+            .get_mut(portal_name)
             .ok_or_else(|| format!("Portal {} not found", portal_name))?;
 
         if portal.completed {
@@ -193,16 +207,19 @@ impl PreparedManager {
     /// Get statement statistics
     pub async fn get_stats(&self) -> Vec<StatementStats> {
         let statements = self.statements.read().await;
-        statements.values().map(|s| StatementStats {
-            name: s.name.clone(),
-            sql: s.sql.clone(),
-            execution_count: s.execution_count,
-            avg_time_ms: if s.execution_count > 0 {
-                s.total_time_ms / s.execution_count
-            } else {
-                0
-            },
-        }).collect()
+        statements
+            .values()
+            .map(|s| StatementStats {
+                name: s.name.clone(),
+                sql: s.sql.clone(),
+                execution_count: s.execution_count,
+                avg_time_ms: if s.execution_count > 0 {
+                    s.total_time_ms / s.execution_count
+                } else {
+                    0
+                },
+            })
+            .collect()
     }
 }
 

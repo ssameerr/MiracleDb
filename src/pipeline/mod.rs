@@ -1,24 +1,53 @@
 //! Pipeline Module - Data processing pipelines
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Pipeline stage
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum PipelineStage {
-    Filter { expression: String },
-    Map { expression: String },
-    FlatMap { expression: String },
-    GroupBy { keys: Vec<String>, aggregations: Vec<Aggregation> },
-    Sort { by: Vec<(String, SortOrder)> },
-    Limit { n: usize },
-    Skip { n: usize },
-    Distinct { keys: Vec<String> },
-    Join { right: String, on_left: String, on_right: String, join_type: JoinType },
-    Window { partition_by: Vec<String>, order_by: Vec<String>, frame: WindowFrame },
-    Sample { n: usize, method: String },
+    Filter {
+        expression: String,
+    },
+    Map {
+        expression: String,
+    },
+    FlatMap {
+        expression: String,
+    },
+    GroupBy {
+        keys: Vec<String>,
+        aggregations: Vec<Aggregation>,
+    },
+    Sort {
+        by: Vec<(String, SortOrder)>,
+    },
+    Limit {
+        n: usize,
+    },
+    Skip {
+        n: usize,
+    },
+    Distinct {
+        keys: Vec<String>,
+    },
+    Join {
+        right: String,
+        on_left: String,
+        on_right: String,
+        join_type: JoinType,
+    },
+    Window {
+        partition_by: Vec<String>,
+        order_by: Vec<String>,
+        frame: WindowFrame,
+    },
+    Sample {
+        n: usize,
+        method: String,
+    },
     Collect,
 }
 
@@ -108,10 +137,13 @@ impl PipelineExecutor {
     }
 
     /// Execute a pipeline
-    pub async fn execute(&self, name: &str, input: Vec<serde_json::Value>) -> Result<Vec<serde_json::Value>, String> {
+    pub async fn execute(
+        &self,
+        name: &str,
+        input: Vec<serde_json::Value>,
+    ) -> Result<Vec<serde_json::Value>, String> {
         let pipelines = self.pipelines.read().await;
-        let pipeline = pipelines.get(name)
-            .ok_or("Pipeline not found")?;
+        let pipeline = pipelines.get(name).ok_or("Pipeline not found")?;
 
         let mut data = input;
 
@@ -122,27 +154,28 @@ impl PipelineExecutor {
         Ok(data)
     }
 
-    fn execute_stage(&self, stage: &PipelineStage, input: Vec<serde_json::Value>) -> Result<Vec<serde_json::Value>, String> {
+    fn execute_stage(
+        &self,
+        stage: &PipelineStage,
+        input: Vec<serde_json::Value>,
+    ) -> Result<Vec<serde_json::Value>, String> {
         match stage {
             PipelineStage::Filter { expression } => {
                 // Simple filter implementation
-                Ok(input.into_iter()
+                Ok(input
+                    .into_iter()
                     .filter(|row| self.evaluate_filter(row, expression))
                     .collect())
             }
-            PipelineStage::Map { expression } => {
-                Ok(input.into_iter()
-                    .map(|row| self.transform(row, expression))
-                    .collect())
-            }
+            PipelineStage::Map { expression } => Ok(input
+                .into_iter()
+                .map(|row| self.transform(row, expression))
+                .collect()),
             PipelineStage::Sort { by } => {
                 let mut data = input;
                 data.sort_by(|a, b| {
                     for (field, order) in by {
-                        let cmp = self.compare_values(
-                            a.get(field),
-                            b.get(field),
-                        );
+                        let cmp = self.compare_values(a.get(field), b.get(field));
                         if cmp != std::cmp::Ordering::Equal {
                             return match order {
                                 SortOrder::Asc => cmp,
@@ -154,19 +187,16 @@ impl PipelineExecutor {
                 });
                 Ok(data)
             }
-            PipelineStage::Limit { n } => {
-                Ok(input.into_iter().take(*n).collect())
-            }
-            PipelineStage::Skip { n } => {
-                Ok(input.into_iter().skip(*n).collect())
-            }
+            PipelineStage::Limit { n } => Ok(input.into_iter().take(*n).collect()),
+            PipelineStage::Skip { n } => Ok(input.into_iter().skip(*n).collect()),
             PipelineStage::Distinct { keys } => {
                 use std::collections::HashSet;
                 let mut seen = HashSet::new();
                 let mut result = Vec::new();
 
                 for row in input {
-                    let key: Vec<String> = keys.iter()
+                    let key: Vec<String> = keys
+                        .iter()
                         .filter_map(|k| row.get(k).map(|v| v.to_string()))
                         .collect();
                     let key_str = key.join("|");
@@ -213,25 +243,35 @@ impl PipelineExecutor {
         row
     }
 
-    fn compare_values(&self, a: Option<&serde_json::Value>, b: Option<&serde_json::Value>) -> std::cmp::Ordering {
+    fn compare_values(
+        &self,
+        a: Option<&serde_json::Value>,
+        b: Option<&serde_json::Value>,
+    ) -> std::cmp::Ordering {
         match (a, b) {
-            (Some(serde_json::Value::Number(a)), Some(serde_json::Value::Number(b))) => {
-                a.as_f64().unwrap_or(0.0).partial_cmp(&b.as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal)
-            }
-            (Some(serde_json::Value::String(a)), Some(serde_json::Value::String(b))) => {
-                a.cmp(b)
-            }
+            (Some(serde_json::Value::Number(a)), Some(serde_json::Value::Number(b))) => a
+                .as_f64()
+                .unwrap_or(0.0)
+                .partial_cmp(&b.as_f64().unwrap_or(0.0))
+                .unwrap_or(std::cmp::Ordering::Equal),
+            (Some(serde_json::Value::String(a)), Some(serde_json::Value::String(b))) => a.cmp(b),
             _ => std::cmp::Ordering::Equal,
         }
     }
 
-    fn group_by(&self, input: Vec<serde_json::Value>, keys: &[String], aggregations: &[Aggregation]) -> Result<Vec<serde_json::Value>, String> {
+    fn group_by(
+        &self,
+        input: Vec<serde_json::Value>,
+        keys: &[String],
+        aggregations: &[Aggregation],
+    ) -> Result<Vec<serde_json::Value>, String> {
         use std::collections::HashMap;
 
         let mut groups: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
 
         for row in input {
-            let key: Vec<String> = keys.iter()
+            let key: Vec<String> = keys
+                .iter()
                 .filter_map(|k| row.get(k).map(|v| v.to_string()))
                 .collect();
             let key_str = key.join("|");
@@ -241,7 +281,9 @@ impl PipelineExecutor {
         let mut result = Vec::new();
 
         for (_, rows) in groups {
-            if rows.is_empty() { continue; }
+            if rows.is_empty() {
+                continue;
+            }
 
             let mut group_result = serde_json::Map::new();
 
@@ -261,13 +303,15 @@ impl PipelineExecutor {
                         group_result.insert("count".to_string(), serde_json::json!(rows.len()));
                     }
                     Aggregation::Sum(field) => {
-                        let sum: f64 = rows.iter()
+                        let sum: f64 = rows
+                            .iter()
                             .filter_map(|r| r.get(field).and_then(|v| v.as_f64()))
                             .sum();
                         group_result.insert(format!("sum_{}", field), serde_json::json!(sum));
                     }
                     Aggregation::Avg(field) => {
-                        let vals: Vec<f64> = rows.iter()
+                        let vals: Vec<f64> = rows
+                            .iter()
                             .filter_map(|r| r.get(field).and_then(|v| v.as_f64()))
                             .collect();
                         if !vals.is_empty() {
@@ -276,16 +320,20 @@ impl PipelineExecutor {
                         }
                     }
                     Aggregation::Min(field) => {
-                        if let Some(min) = rows.iter()
+                        if let Some(min) = rows
+                            .iter()
                             .filter_map(|r| r.get(field).and_then(|v| v.as_f64()))
-                            .reduce(f64::min) {
+                            .reduce(f64::min)
+                        {
                             group_result.insert(format!("min_{}", field), serde_json::json!(min));
                         }
                     }
                     Aggregation::Max(field) => {
-                        if let Some(max) = rows.iter()
+                        if let Some(max) = rows
+                            .iter()
                             .filter_map(|r| r.get(field).and_then(|v| v.as_f64()))
-                            .reduce(f64::max) {
+                            .reduce(f64::max)
+                        {
                             group_result.insert(format!("max_{}", field), serde_json::json!(max));
                         }
                     }

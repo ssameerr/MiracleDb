@@ -1,9 +1,9 @@
 //! Bootstrap Module - Database Initialization
 
-use std::path::PathBuf;
-use crate::storage::StorageManager;
 use crate::catalog::Catalog;
+use crate::storage::StorageManager;
 use crate::xact::XactManager;
+use std::path::PathBuf;
 
 /// Bootstrap mode
 #[derive(Clone, Copy, Debug, PartialEq)]

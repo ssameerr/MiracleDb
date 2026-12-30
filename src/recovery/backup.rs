@@ -1,9 +1,9 @@
 //! Backup and Point-in-Time Recovery
 
-use std::path::{Path, PathBuf};
-use serde::{Deserialize, Serialize};
-use tokio::fs;
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use tokio::fs;
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -27,7 +27,10 @@ impl BackupManager {
         }
     }
 
-    pub async fn create_snapshot(&self, db_name: &str) -> Result<Snapshot, Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn create_snapshot(
+        &self,
+        db_name: &str,
+    ) -> Result<Snapshot, Box<dyn std::error::Error + Send + Sync>> {
         let id = Uuid::new_v4().to_string();
         let snap_dir = self.archive_dir.join("snapshots").join(db_name);
         fs::create_dir_all(&snap_dir).await?;
@@ -48,7 +51,10 @@ impl BackupManager {
         Ok(snap)
     }
 
-    pub async fn list_snapshots(&self, db_name: &str) -> Result<Vec<Snapshot>, Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn list_snapshots(
+        &self,
+        db_name: &str,
+    ) -> Result<Vec<Snapshot>, Box<dyn std::error::Error + Send + Sync>> {
         let index_path = self.index_path(db_name);
         if !index_path.exists() {
             return Ok(vec![]);
@@ -58,7 +64,11 @@ impl BackupManager {
         Ok(snaps)
     }
 
-    pub async fn restore_snapshot(&self, snapshot_id: &str, restore_to: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn restore_snapshot(
+        &self,
+        snapshot_id: &str,
+        restore_to: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let snapshots_root = self.archive_dir.join("snapshots");
         if !snapshots_root.exists() {
             return Err("No snapshots directory".into());
@@ -78,7 +88,10 @@ impl BackupManager {
         Err(format!("Snapshot {} not found", snapshot_id).into())
     }
 
-    async fn save_metadata(&self, snap: &Snapshot) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    async fn save_metadata(
+        &self,
+        snap: &Snapshot,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let _guard = self.meta_lock.lock().await;
         let mut snaps = self.list_snapshots(&snap.db_name).await.unwrap_or_default();
         snaps.push(snap.clone());
@@ -90,6 +103,8 @@ impl BackupManager {
     }
 
     fn index_path(&self, db_name: &str) -> PathBuf {
-        self.archive_dir.join("index").join(format!("{}.json", db_name))
+        self.archive_dir
+            .join("index")
+            .join(format!("{}.json", db_name))
     }
 }

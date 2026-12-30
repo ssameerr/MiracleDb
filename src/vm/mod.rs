@@ -1,8 +1,8 @@
 //! VM Module - Visibility Map management
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Visibility flags per block
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
@@ -27,7 +27,10 @@ impl VmPage {
     }
 
     pub fn get_flags(&self, heap_block: u64) -> VisibilityFlags {
-        self.flags.get(heap_block as usize).copied().unwrap_or_default()
+        self.flags
+            .get(heap_block as usize)
+            .copied()
+            .unwrap_or_default()
     }
 
     pub fn set_flags(&mut self, heap_block: u64, flags: VisibilityFlags) {
@@ -68,9 +71,14 @@ impl VisibilityMap {
     /// Set block as all-visible
     pub async fn set_all_visible(&self, rel_id: u64, block: u64, all_visible: bool) {
         let mut relations = self.relations.write().await;
-        let rel_vm = relations.entry(rel_id).or_insert_with(|| RelationVm::new(rel_id));
-        
-        let vm_page = rel_vm.pages.entry(0).or_insert_with(|| VmPage::new(0, block + 1));
+        let rel_vm = relations
+            .entry(rel_id)
+            .or_insert_with(|| RelationVm::new(rel_id));
+
+        let vm_page = rel_vm
+            .pages
+            .entry(0)
+            .or_insert_with(|| VmPage::new(0, block + 1));
         let mut flags = vm_page.get_flags(block);
         flags.all_visible = all_visible;
         if !all_visible {
@@ -82,9 +90,14 @@ impl VisibilityMap {
     /// Set block as all-frozen
     pub async fn set_all_frozen(&self, rel_id: u64, block: u64, all_frozen: bool) {
         let mut relations = self.relations.write().await;
-        let rel_vm = relations.entry(rel_id).or_insert_with(|| RelationVm::new(rel_id));
-        
-        let vm_page = rel_vm.pages.entry(0).or_insert_with(|| VmPage::new(0, block + 1));
+        let rel_vm = relations
+            .entry(rel_id)
+            .or_insert_with(|| RelationVm::new(rel_id));
+
+        let vm_page = rel_vm
+            .pages
+            .entry(0)
+            .or_insert_with(|| VmPage::new(0, block + 1));
         let mut flags = vm_page.get_flags(block);
         flags.all_frozen = all_frozen;
         if all_frozen {

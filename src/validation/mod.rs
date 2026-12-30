@@ -1,8 +1,8 @@
 //! Validation Module - Data validation utilities
 
-use std::collections::HashMap;
-use serde::{Serialize, Deserialize};
 use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// Validation result
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -13,11 +13,17 @@ pub struct ValidationResult {
 
 impl ValidationResult {
     pub fn ok() -> Self {
-        Self { valid: true, errors: vec![] }
+        Self {
+            valid: true,
+            errors: vec![],
+        }
     }
 
     pub fn fail(errors: Vec<ValidationError>) -> Self {
-        Self { valid: false, errors }
+        Self {
+            valid: false,
+            errors,
+        }
     }
 
     pub fn extend(&mut self, other: ValidationResult) {
@@ -93,7 +99,8 @@ impl FieldValidator {
     }
 
     pub fn pattern(mut self, pattern: &str) -> Self {
-        self.rules.push(ValidationRule::Pattern(pattern.to_string()));
+        self.rules
+            .push(ValidationRule::Pattern(pattern.to_string()));
         self
     }
 
@@ -113,7 +120,9 @@ impl FieldValidator {
     }
 
     pub fn one_of(mut self, values: Vec<&str>) -> Self {
-        self.rules.push(ValidationRule::In(values.into_iter().map(|s| s.to_string()).collect()));
+        self.rules.push(ValidationRule::In(
+            values.into_iter().map(|s| s.to_string()).collect(),
+        ));
         self
     }
 
@@ -133,7 +142,11 @@ impl FieldValidator {
         }
     }
 
-    fn check_rule(&self, rule: &ValidationRule, value: &serde_json::Value) -> Option<ValidationError> {
+    fn check_rule(
+        &self,
+        rule: &ValidationRule,
+        value: &serde_json::Value,
+    ) -> Option<ValidationError> {
         match rule {
             ValidationRule::Required => {
                 if value.is_null() {
@@ -249,7 +262,12 @@ impl FieldValidator {
             ValidationRule::NotIn(values) => {
                 if let Some(s) = value.as_str() {
                     if values.contains(&s.to_string()) {
-                        Some(self.error("not_in", &format!("Value must not be one of: {:?}", values)))
+                        Some(
+                            self.error(
+                                "not_in",
+                                &format!("Value must not be one of: {:?}", values),
+                            ),
+                        )
                     } else {
                         None
                     }
@@ -289,7 +307,9 @@ impl ObjectValidator {
         let mut result = ValidationResult::ok();
 
         for validator in &self.validators {
-            let value = obj.get(&validator.field).unwrap_or(&serde_json::Value::Null);
+            let value = obj
+                .get(&validator.field)
+                .unwrap_or(&serde_json::Value::Null);
             result.extend(validator.validate(value));
         }
 
@@ -310,10 +330,10 @@ mod tests {
     #[test]
     fn test_required() {
         let validator = FieldValidator::new("name").required();
-        
+
         let valid = validator.validate(&serde_json::json!("test"));
         assert!(valid.valid);
-        
+
         let invalid = validator.validate(&serde_json::Value::Null);
         assert!(!invalid.valid);
     }
@@ -321,10 +341,10 @@ mod tests {
     #[test]
     fn test_email() {
         let validator = FieldValidator::new("email").email();
-        
+
         let valid = validator.validate(&serde_json::json!("test@example.com"));
         assert!(valid.valid);
-        
+
         let invalid = validator.validate(&serde_json::json!("not-an-email"));
         assert!(!invalid.valid);
     }

@@ -1,4 +1,4 @@
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 /// DICOM Image Metadata
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -18,9 +18,9 @@ impl DicomImage {
         if data.len() < 128 {
             return Err("Invalid DICOM: too small".to_string());
         }
-        
+
         // Preamble logic would go here
-        
+
         Ok(DicomImage {
             patient_id: "ANONYMOUS".to_string(),
             study_date: "20240101".to_string(),

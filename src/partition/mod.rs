@@ -1,9 +1,9 @@
 //! Partitioning Module - Table partitioning strategies
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Partition strategy
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -65,7 +65,8 @@ impl PartitionManager {
     /// Create a partition
     pub async fn create_partition(&self, table: &str, name: &str) -> Result<(), String> {
         let strategies = self.strategies.read().await;
-        let strategy = strategies.get(table)
+        let strategy = strategies
+            .get(table)
             .cloned()
             .unwrap_or(PartitionStrategy::None);
         drop(strategies);
@@ -80,7 +81,8 @@ impl PartitionManager {
         };
 
         let mut partitions = self.partitions.write().await;
-        partitions.entry(table.to_string())
+        partitions
+            .entry(table.to_string())
             .or_insert_with(Vec::new)
             .push(partition);
 
@@ -106,11 +108,16 @@ impl PartitionManager {
                 let value = row.get(column)?;
                 for boundary in boundaries {
                     let in_range = match (&boundary.lower_bound, &boundary.upper_bound) {
-                        (Some(lower), Some(upper)) => 
-                            Self::compare_values(value, lower).map_or(false, |o| o.is_ge()) && 
-                            Self::compare_values(value, upper).map_or(false, |o| o.is_lt()),
-                        (Some(lower), None) => Self::compare_values(value, lower).map_or(false, |o| o.is_ge()),
-                        (None, Some(upper)) => Self::compare_values(value, upper).map_or(false, |o| o.is_lt()),
+                        (Some(lower), Some(upper)) => {
+                            Self::compare_values(value, lower).map_or(false, |o| o.is_ge())
+                                && Self::compare_values(value, upper).map_or(false, |o| o.is_lt())
+                        }
+                        (Some(lower), None) => {
+                            Self::compare_values(value, lower).map_or(false, |o| o.is_ge())
+                        }
+                        (None, Some(upper)) => {
+                            Self::compare_values(value, upper).map_or(false, |o| o.is_lt())
+                        }
                         (None, None) => true,
                     };
                     if in_range {
@@ -128,7 +135,10 @@ impl PartitionManager {
                 }
                 None
             }
-            PartitionStrategy::Hash { column, num_partitions } => {
+            PartitionStrategy::Hash {
+                column,
+                num_partitions,
+            } => {
                 let value = row.get(column)?;
                 let hash = Self::hash_value(value);
                 let partition_num = hash % (*num_partitions as u64);
@@ -141,7 +151,7 @@ impl PartitionManager {
     fn hash_value(value: &serde_json::Value) -> u64 {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
-        
+
         let mut hasher = DefaultHasher::new();
         value.to_string().hash(&mut hasher);
         hasher.finish()
@@ -162,14 +172,21 @@ impl PartitionManager {
             Some(PartitionStrategy::Range { column, boundaries }) => {
                 // Simple pruning: check if predicate value falls in range
                 if let Some(value) = predicate.get(column) {
-                    boundaries.iter()
+                    boundaries
+                        .iter()
                         .filter(|b| {
                             let in_range = match (&b.lower_bound, &b.upper_bound) {
-                                (Some(lower), Some(upper)) => 
-                                    Self::compare_values(value, lower).map_or(false, |o| o.is_ge()) && 
-                                    Self::compare_values(value, upper).map_or(false, |o| o.is_lt()),
-                                (Some(lower), None) => Self::compare_values(value, lower).map_or(false, |o| o.is_ge()),
-                                (None, Some(upper)) => Self::compare_values(value, upper).map_or(false, |o| o.is_lt()),
+                                (Some(lower), Some(upper)) => {
+                                    Self::compare_values(value, lower).map_or(false, |o| o.is_ge())
+                                        && Self::compare_values(value, upper)
+                                            .map_or(false, |o| o.is_lt())
+                                }
+                                (Some(lower), None) => {
+                                    Self::compare_values(value, lower).map_or(false, |o| o.is_ge())
+                                }
+                                (None, Some(upper)) => {
+                                    Self::compare_values(value, upper).map_or(false, |o| o.is_lt())
+                                }
                                 (None, None) => true,
                             };
                             in_range
@@ -205,9 +222,9 @@ impl PartitionManager {
                 } else {
                     None
                 }
-            },
+            }
             (serde_json::Value::String(s1), serde_json::Value::String(s2)) => Some(s1.cmp(s2)),
-            _ => None
+            _ => None,
         }
     }
 }

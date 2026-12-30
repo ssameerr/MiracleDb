@@ -1,9 +1,9 @@
 //! Monitor Module - Database monitoring and diagnostics
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Database status
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -184,17 +184,20 @@ impl DatabaseMonitor {
     /// Record query start
     pub async fn query_start(&self, id: &str, user: &str, database: &str, query: &str) {
         let mut queries = self.active_queries.write().await;
-        queries.insert(id.to_string(), ActiveQuery {
-            id: id.to_string(),
-            user: user.to_string(),
-            database: database.to_string(),
-            query: query.to_string(),
-            state: QueryState::Running,
-            started_at: chrono::Utc::now().timestamp(),
-            duration_ms: 0,
-            waiting: false,
-            blocked_by: None,
-        });
+        queries.insert(
+            id.to_string(),
+            ActiveQuery {
+                id: id.to_string(),
+                user: user.to_string(),
+                database: database.to_string(),
+                query: query.to_string(),
+                state: QueryState::Running,
+                started_at: chrono::Utc::now().timestamp(),
+                duration_ms: 0,
+                waiting: false,
+                blocked_by: None,
+            },
+        );
 
         let mut stats = self.query_stats.write().await;
         stats.active_queries += 1;
@@ -208,7 +211,7 @@ impl DatabaseMonitor {
         let mut stats = self.query_stats.write().await;
         stats.active_queries = stats.active_queries.saturating_sub(1);
         stats.total_queries += 1;
-        
+
         if duration_ms > 1000 {
             stats.slow_queries += 1;
         }

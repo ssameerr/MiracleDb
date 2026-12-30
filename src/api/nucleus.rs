@@ -2,20 +2,49 @@
 //!
 //! Provides REST endpoints for atoms, spin, electrons, and triggers
 
+use crate::nucleus::{Atom, Cause, CauseSource, NucleusSystem, TriggerCondition};
 use axum::{
-    Router,
-    routing::{get, post, put, delete},
-    extract::{Extension, Path, Json, Query},
+    extract::{Extension, Json, Path, Query},
     http::StatusCode,
-    response::IntoResponse,
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse,
+    },
+    routing::{delete, get, post, put},
+    Router,
 };
+use futures::Stream;
 use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
 use std::sync::Arc;
-use crate::nucleus::{NucleusSystem, Atom, TriggerCondition};
+use tokio_stream::wrappers::{errors::BroadcastStreamRecvError, BroadcastStream};
+use tokio_stream::StreamExt as _;
 
 // =============================================================================
 // Request/Response Types
 // =============================================================================
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CauseInput {
+    #[serde(default)]
+    pub source: Option<CauseSource>,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    pub reason: String,
+    #[serde(default)]
+    pub at: Option<i64>,
+}
+
+impl CauseInput {
+    pub fn into_cause(self, default_source: CauseSource) -> Cause {
+        Cause {
+            source: self.source.unwrap_or(default_source),
+            source_id: self.source_id,
+            reason: self.reason,
+            at: self.at.unwrap_or_else(|| chrono::Utc::now().timestamp()),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 pub struct CreateAtomRequest {
@@ -23,16 +52,22 @@ pub struct CreateAtomRequest {
     pub nucleus: serde_json::Value,
     pub spin: Option<f64>,
     pub electrons: Option<Vec<String>>,
+    #[serde(default)]
+    pub cause: Option<CauseInput>,
 }
 
 #[derive(Deserialize)]
 pub struct UpdateNucleusRequest {
     pub nucleus: serde_json::Value,
+    #[serde(default)]
+    pub cause: Option<CauseInput>,
 }
 
 #[derive(Deserialize)]
 pub struct UpdateSpinRequest {
     pub spin: f64,
+    #[serde(default)]
+    pub cause: Option<CauseInput>,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +96,8 @@ pub struct AtomResponse {
     pub spin: f64,
     pub version: u64,
     pub last_updated: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_cause: Option<Cause>,
 }
 
 impl From<Atom> for AtomResponse {
@@ -72,6 +109,7 @@ impl From<Atom> for AtomResponse {
             spin: atom.spin,
             version: atom.version,
             last_updated: atom.last_updated,
+            last_cause: atom.last_cause,
         }
     }
 }
@@ -91,29 +129,31 @@ pub fn routes(nucleus: Arc<NucleusSystem>) -> Router {
     Router::new()
         // Atoms
         .route("/atoms", get(list_atoms).post(create_atom))
-        .route("/atoms/:id", get(get_atom).put(update_atom).delete(delete_atom))
+        .route(
+            "/atoms/:id",
+            get(get_atom).put(update_atom).delete(delete_atom),
+        )
         .route("/atoms/:id/nucleus", put(update_nucleus))
         .route("/atoms/:id/spin", put(update_spin).get(get_spin))
-        .route("/atoms/:id/electrons", get(list_electrons).post(add_electron))
+        .route(
+            "/atoms/:id/electrons",
+            get(list_electrons).post(add_electron),
+        )
         .route("/atoms/:id/electrons/:electron_id", delete(remove_electron))
-        
+        // Live SSE stream
+        .route("/stream", get(stream_changes))
         // Triggers
         .route("/triggers", get(list_triggers).post(create_trigger))
         .route("/triggers/:id", delete(delete_trigger))
-        
         // Computed
         .route("/computed", get(list_computed))
-        
         // Topology
         .route("/topology", get(get_topology))
-        
         // Bulk
         .route("/bulk/atoms", post(bulk_create_atoms))
         .route("/bulk/spin", post(bulk_update_spin))
-        
         // Stats
         .route("/stats", get(get_stats))
-        
         .layer(Extension(nucleus))
 }
 
@@ -128,14 +168,14 @@ async fn list_atoms(
     let atoms = nucleus.list_atoms().await;
     let limit = params.limit.unwrap_or(100);
     let offset = params.offset.unwrap_or(0);
-    
+
     let result: Vec<AtomResponse> = atoms
         .into_iter()
         .skip(offset)
         .take(limit)
         .map(|a| a.into())
         .collect();
-    
+
     Json(result)
 }
 
@@ -144,22 +184,38 @@ async fn create_atom(
     Json(req): Json<CreateAtomRequest>,
 ) -> impl IntoResponse {
     let id = req.id.clone();
-    nucleus.create_atom(&req.id, req.nucleus.clone()).await;
-    
-    if let Some(spin) = req.spin {
-        nucleus.update_spin(&id, spin).await;
+    match req.cause {
+        Some(cause) => {
+            nucleus
+                .create_atom_with_cause(
+                    &req.id,
+                    req.nucleus.clone(),
+                    Some(cause.into_cause(CauseSource::External)),
+                )
+                .await;
+        }
+        None => {
+            nucleus.create_atom(&req.id, req.nucleus.clone()).await;
+        }
     }
-    
+
+    if let Some(spin) = req.spin {
+        nucleus.update_spin_with_cause(&id, spin, None).await;
+    }
+
     if let Some(electrons) = req.electrons {
         for electron_id in electrons {
             nucleus.add_electron(&id, &electron_id).await;
         }
     }
-    
-    (StatusCode::CREATED, Json(serde_json::json!({
-        "id": id,
-        "message": "Atom created"
-    })))
+
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "id": id,
+            "message": "Atom created"
+        })),
+    )
 }
 
 async fn get_atom(
@@ -167,8 +223,14 @@ async fn get_atom(
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     match nucleus.get_atom(&id).await {
-        Some(atom) => (StatusCode::OK, Json(serde_json::json!(AtomResponse::from(atom)))),
-        None => (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Atom not found"}))),
+        Some(atom) => (
+            StatusCode::OK,
+            Json(serde_json::json!(AtomResponse::from(atom))),
+        ),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "Atom not found"})),
+        ),
     }
 }
 
@@ -177,7 +239,11 @@ async fn update_atom(
     Path(id): Path<String>,
     Json(req): Json<UpdateNucleusRequest>,
 ) -> impl IntoResponse {
-    if nucleus.update_nucleus(&id, req.nucleus).await {
+    let cause = req.cause.map(|c| c.into_cause(CauseSource::External));
+    if nucleus
+        .update_nucleus_with_cause(&id, req.nucleus, cause)
+        .await
+    {
         Json(serde_json::json!({"message": "Atom updated"}))
     } else {
         Json(serde_json::json!({"error": "Atom not found"}))
@@ -200,7 +266,11 @@ async fn update_nucleus(
     Path(id): Path<String>,
     Json(req): Json<UpdateNucleusRequest>,
 ) -> impl IntoResponse {
-    if nucleus.update_nucleus(&id, req.nucleus).await {
+    let cause = req.cause.map(|c| c.into_cause(CauseSource::External));
+    if nucleus
+        .update_nucleus_with_cause(&id, req.nucleus, cause)
+        .await
+    {
         Json(serde_json::json!({"message": "Nucleus updated"}))
     } else {
         Json(serde_json::json!({"error": "Atom not found"}))
@@ -212,7 +282,8 @@ async fn update_spin(
     Path(id): Path<String>,
     Json(req): Json<UpdateSpinRequest>,
 ) -> impl IntoResponse {
-    if nucleus.update_spin(&id, req.spin).await {
+    let cause = req.cause.map(|c| c.into_cause(CauseSource::External));
+    if nucleus.update_spin_with_cause(&id, req.spin, cause).await {
         Json(serde_json::json!({"spin": req.spin, "message": "Spin updated"}))
     } else {
         Json(serde_json::json!({"error": "Atom not found"}))
@@ -270,17 +341,18 @@ async fn remove_electron(
 // Trigger Handlers
 // =============================================================================
 
-async fn list_triggers(
-    Extension(nucleus): Extension<Arc<NucleusSystem>>,
-) -> impl IntoResponse {
+async fn list_triggers(Extension(nucleus): Extension<Arc<NucleusSystem>>) -> impl IntoResponse {
     let triggers = nucleus.list_triggers().await;
-    Json(triggers.into_iter().map(|(id, cond)| {
-        TriggerResponse {
-            id,
-            condition: format!("{:?}", cond),
-            active: true,
-        }
-    }).collect::<Vec<_>>())
+    Json(
+        triggers
+            .into_iter()
+            .map(|(id, cond)| TriggerResponse {
+                id,
+                condition: format!("{:?}", cond),
+                active: true,
+            })
+            .collect::<Vec<_>>(),
+    )
 }
 
 async fn create_trigger(
@@ -294,21 +366,26 @@ async fn create_trigger(
         "any_change" => TriggerCondition::AnyChange,
         field => TriggerCondition::FieldChanged(field.to_string()),
     };
-    
+
     let tid = trigger_id.clone();
-    nucleus.add_trigger(
-        &trigger_id,
-        condition,
-        move |atom, change| {
-            tracing::info!("Trigger {} fired for atom {}: {:?}", 
-                tid, atom.id, change.change_type);
-        }
-    ).await;
-    
-    (StatusCode::CREATED, Json(serde_json::json!({
-        "id": trigger_id,
-        "message": "Trigger created"
-    })))
+    nucleus
+        .add_trigger(&trigger_id, condition, move |atom, change| {
+            tracing::info!(
+                "Trigger {} fired for atom {}: {:?}",
+                tid,
+                atom.id,
+                change.change_type
+            );
+        })
+        .await;
+
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "id": trigger_id,
+            "message": "Trigger created"
+        })),
+    )
 }
 
 async fn delete_trigger(
@@ -323,29 +400,45 @@ async fn delete_trigger(
 // Other Handlers
 // =============================================================================
 
-async fn list_computed(
-    Extension(nucleus): Extension<Arc<NucleusSystem>>,
-) -> impl IntoResponse {
+async fn list_computed(Extension(nucleus): Extension<Arc<NucleusSystem>>) -> impl IntoResponse {
     let computed = nucleus.list_computed().await;
     Json(computed)
 }
 
-async fn get_topology(
-    Extension(nucleus): Extension<Arc<NucleusSystem>>,
-) -> impl IntoResponse {
+async fn get_topology(Extension(nucleus): Extension<Arc<NucleusSystem>>) -> impl IntoResponse {
     let topology = nucleus.get_topology().await;
     Json(topology)
 }
 
-async fn get_stats(
-    Extension(nucleus): Extension<Arc<NucleusSystem>>,
-) -> impl IntoResponse {
+async fn get_stats(Extension(nucleus): Extension<Arc<NucleusSystem>>) -> impl IntoResponse {
     let count = nucleus.count().await;
     let triggers = nucleus.list_triggers().await;
     Json(serde_json::json!({
         "atom_count": count,
         "trigger_count": triggers.len(),
     }))
+}
+
+async fn stream_changes(
+    Extension(nucleus): Extension<Arc<NucleusSystem>>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let stream = BroadcastStream::new(nucleus.subscribe()).map(|item| match item {
+        Ok(change) => {
+            let event = Event::default()
+                .event("atom_change")
+                .json_data(&change)
+                .unwrap_or_else(|_| {
+                    let fallback = serde_json::to_string(&change).unwrap_or_default();
+                    Event::default().event("atom_change").data(fallback)
+                });
+            Ok(event)
+        }
+        Err(BroadcastStreamRecvError::Lagged(skipped)) => Ok(Event::default()
+            .event("lagged")
+            .data(format!("skipped {} events", skipped))),
+    });
+
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 // =============================================================================
@@ -364,13 +457,26 @@ async fn bulk_create_atoms(
     let mut created = 0;
     for atom_req in req.atoms {
         let id = atom_req.id.clone();
-        nucleus.create_atom(&id, atom_req.nucleus).await;
+        match atom_req.cause {
+            Some(cause) => {
+                nucleus
+                    .create_atom_with_cause(
+                        &id,
+                        atom_req.nucleus,
+                        Some(cause.into_cause(CauseSource::External)),
+                    )
+                    .await;
+            }
+            None => {
+                nucleus.create_atom(&id, atom_req.nucleus).await;
+            }
+        }
         if let Some(spin) = atom_req.spin {
-            nucleus.update_spin(&id, spin).await;
+            nucleus.update_spin_with_cause(&id, spin, None).await;
         }
         created += 1;
     }
-    
+
     Json(serde_json::json!({
         "created": created,
         "message": "Bulk create complete"
@@ -381,6 +487,8 @@ async fn bulk_create_atoms(
 pub struct BulkSpinUpdate {
     pub id: String,
     pub spin: f64,
+    #[serde(default)]
+    pub cause: Option<CauseInput>,
 }
 
 #[derive(Deserialize)]
@@ -394,13 +502,259 @@ async fn bulk_update_spin(
 ) -> impl IntoResponse {
     let mut updated = 0;
     for update in req.updates {
-        if nucleus.update_spin(&update.id, update.spin).await {
+        let cause = update.cause.map(|c| c.into_cause(CauseSource::External));
+        if nucleus
+            .update_spin_with_cause(&update.id, update.spin, cause)
+            .await
+        {
             updated += 1;
         }
     }
-    
+
     Json(serde_json::json!({
         "updated": updated,
         "message": "Bulk spin update complete"
     }))
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{header, Method, Request};
+    use tower::ServiceExt;
+
+    fn app(nucleus: Arc<NucleusSystem>) -> Router {
+        Router::new().nest("/nucleus", routes(nucleus))
+    }
+
+    async fn read_json(response: axum::response::Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn create_atom_with_cause_and_spin_persists_last_cause() {
+        let nucleus = Arc::new(NucleusSystem::new());
+        let router = app(nucleus);
+
+        let create_body = serde_json::json!({
+            "id": "order-42",
+            "nucleus": {"status": "flagged"},
+            "spin": 0.85,
+            "cause": {
+                "source": "sql",
+                "source_id": "orders:42",
+                "reason": "high value anomaly",
+                "at": 1700000000
+            }
+        });
+
+        let create_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/nucleus/atoms")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&create_body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_resp.status(), StatusCode::CREATED);
+
+        let get_resp = router
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/nucleus/atoms/order-42")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_resp.status(), StatusCode::OK);
+
+        let json = read_json(get_resp).await;
+        assert_eq!(json["id"], "order-42");
+        assert_eq!(json["spin"], 0.85);
+        assert_eq!(json["last_cause"]["source"], "sql");
+        assert_eq!(json["last_cause"]["source_id"], "orders:42");
+        assert_eq!(json["last_cause"]["reason"], "high value anomaly");
+        assert_eq!(json["last_cause"]["at"], 1700000000);
+    }
+
+    #[tokio::test]
+    async fn update_spin_without_cause_preserves_last_cause() {
+        let nucleus = Arc::new(NucleusSystem::new());
+        let router = app(nucleus);
+
+        let create_body = serde_json::json!({
+            "id": "alert-1",
+            "nucleus": {"label": "Latency spike"},
+            "spin": 0.4,
+            "cause": {
+                "source_id": "pager:101",
+                "reason": "p99 latency exceeded threshold"
+            }
+        });
+
+        let create_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/nucleus/atoms")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&create_body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_resp.status(), StatusCode::CREATED);
+
+        let spin_body = serde_json::json!({ "spin": 0.92 });
+        let spin_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/nucleus/atoms/alert-1/spin")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&spin_body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spin_resp.status(), StatusCode::OK);
+
+        let get_resp = router
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/nucleus/atoms/alert-1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_resp.status(), StatusCode::OK);
+
+        let json = read_json(get_resp).await;
+        assert_eq!(json["spin"], 0.92);
+        assert_eq!(json["last_cause"]["source"], "external");
+        assert_eq!(json["last_cause"]["source_id"], "pager:101");
+        assert_eq!(
+            json["last_cause"]["reason"],
+            "p99 latency exceeded threshold"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_spin_with_new_cause_replaces_last_cause() {
+        let nucleus = Arc::new(NucleusSystem::new());
+        let router = app(nucleus);
+
+        let create_body = serde_json::json!({
+            "id": "alert-2",
+            "nucleus": {"label": "Queue depth"},
+            "spin": 0.3,
+            "cause": {
+                "source": "external",
+                "reason": "initial warning"
+            }
+        });
+
+        let create_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/nucleus/atoms")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&create_body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_resp.status(), StatusCode::CREATED);
+
+        let spin_body = serde_json::json!({
+            "spin": 0.98,
+            "cause": {
+                "source": "tantivy",
+                "source_id": "log:77",
+                "reason": "error burst detected",
+                "at": 1700000123
+            }
+        });
+        let spin_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/nucleus/atoms/alert-2/spin")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&spin_body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spin_resp.status(), StatusCode::OK);
+
+        let get_resp = router
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/nucleus/atoms/alert-2")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_resp.status(), StatusCode::OK);
+
+        let json = read_json(get_resp).await;
+        assert_eq!(json["spin"], 0.98);
+        assert_eq!(json["last_cause"]["source"], "tantivy");
+        assert_eq!(json["last_cause"]["source_id"], "log:77");
+        assert_eq!(json["last_cause"]["reason"], "error burst detected");
+        assert_eq!(json["last_cause"]["at"], 1700000123);
+    }
+
+    #[tokio::test]
+    async fn stream_endpoint_returns_event_stream() {
+        let nucleus = Arc::new(NucleusSystem::new());
+        let router = app(nucleus);
+
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/nucleus/stream")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let content_type = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            content_type.starts_with("text/event-stream"),
+            "expected text/event-stream content-type, got: {}",
+            content_type
+        );
+    }
 }

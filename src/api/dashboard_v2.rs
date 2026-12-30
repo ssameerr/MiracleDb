@@ -1,24 +1,24 @@
 //! Enhanced Admin Dashboard - Professional Edition
 //! Implements a high-density, enterprise-grade UI similar to Linear/Vercel.
 
-use axum::{
-    Router, 
-    routing::{get, post}, 
-    extract::{Json, Extension, Query}, 
-    response::{Html, IntoResponse}
-};
-use serde::{Deserialize, Serialize};
-use std::sync::Arc;
-use std::collections::HashMap;
 use crate::engine::{MiracleEngine, TableType};
-use crate::nucleus::NucleusSystem;
 use crate::graph::GraphDb;
 use crate::logs::LogEngine;
+use crate::nucleus::NucleusSystem;
 use arrow::record_batch::RecordBatch;
+use axum::{
+    extract::{Extension, Json, Query},
+    response::{Html, IntoResponse},
+    routing::{get, post},
+    Router,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Arc;
 // use arrow::util::display::array_value_to_string; // Using full path in code to avoid import ambiguity
 
 // Re-export types from original dashboard
-pub use super::dashboard::{DashboardConfig, DashboardState, SslConfig, Session};
+pub use super::dashboard::{DashboardConfig, DashboardState, Session, SslConfig};
 
 pub fn routes(
     state: Arc<DashboardState>,
@@ -116,7 +116,7 @@ struct VectorIndex {
     count: usize,
 }
 
-#[derive(Deserialize)] 
+#[derive(Deserialize)]
 struct VectorSearchReq {
     index: String,
     k: usize,
@@ -159,30 +159,33 @@ struct SqlResponse {
 
 // --- Helpers ---
 
-fn batches_to_result(batches: Vec<RecordBatch>) -> (Vec<String>, Vec<Vec<serde_json::Value>>, usize) {
+fn batches_to_result(
+    batches: Vec<RecordBatch>,
+) -> (Vec<String>, Vec<Vec<serde_json::Value>>, usize) {
     if batches.is_empty() {
         return (vec![], vec![], 0);
     }
     let schema = batches[0].schema();
     let columns: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
-    
+
     let mut rows = Vec::new();
     let mut total_rows = 0;
-    
+
     for batch in &batches {
-         total_rows += batch.num_rows();
-         for row_idx in 0..batch.num_rows() {
-             let mut row_vec = Vec::new();
-             for col_idx in 0..batch.num_columns() {
-                 let col = batch.column(col_idx);
-                 // Converts Any Value to String representation (safe fallback)
-                 let val_str = arrow::util::display::array_value_to_string(col, row_idx).unwrap_or_default();
-                 row_vec.push(serde_json::Value::String(val_str));
-             }
-             rows.push(row_vec);
-         }
+        total_rows += batch.num_rows();
+        for row_idx in 0..batch.num_rows() {
+            let mut row_vec = Vec::new();
+            for col_idx in 0..batch.num_columns() {
+                let col = batch.column(col_idx);
+                // Converts Any Value to String representation (safe fallback)
+                let val_str =
+                    arrow::util::display::array_value_to_string(col, row_idx).unwrap_or_default();
+                row_vec.push(serde_json::Value::String(val_str));
+            }
+            rows.push(row_vec);
+        }
     }
-    
+
     (columns, rows, total_rows)
 }
 
@@ -196,7 +199,7 @@ async fn get_stats(Extension(engine): Extension<Arc<MiracleEngine>>) -> Json<Sys
     // Get real table count
     let tables = engine.list_tables().await;
     let table_count = tables.len();
-    
+
     // Estimate row count from table metadata
     let mut total_rows: usize = 0;
     for table_name in &tables {
@@ -204,15 +207,22 @@ async fn get_stats(Extension(engine): Extension<Arc<MiracleEngine>>) -> Json<Sys
             total_rows += meta.row_count.unwrap_or(0) as usize;
         }
     }
-    
+
     // If no metadata available, try a quick sample query
     if total_rows == 0 && !tables.is_empty() {
         // Use first table as sample
-        if let Ok(df) = engine.query(&format!("SELECT COUNT(*) FROM {}", tables[0])).await {
+        if let Ok(df) = engine
+            .query(&format!("SELECT COUNT(*) FROM {}", tables[0]))
+            .await
+        {
             if let Ok(batches) = df.collect().await {
                 if let Some(batch) = batches.first() {
                     if batch.num_rows() > 0 {
-                        if let Some(col) = batch.column(0).as_any().downcast_ref::<arrow::array::Int64Array>() {
+                        if let Some(col) = batch
+                            .column(0)
+                            .as_any()
+                            .downcast_ref::<arrow::array::Int64Array>()
+                        {
                             total_rows = col.value(0) as usize * table_count; // Rough estimate
                         }
                     }
@@ -220,9 +230,9 @@ async fn get_stats(Extension(engine): Extension<Arc<MiracleEngine>>) -> Json<Sys
             }
         }
     }
-    
+
     Json(SystemStats {
-        tables: table_count, 
+        tables: table_count,
         rows: total_rows,
         qps: 452.8,
         uptime_seconds: 7200,
@@ -243,141 +253,231 @@ async fn get_config(Extension(_state): Extension<Arc<DashboardState>>) -> Json<A
     })
 }
 
-async fn update_config(Extension(_state): Extension<Arc<DashboardState>>, Json(new_config): Json<AdminConfig>) -> Json<AdminConfig> {
+async fn update_config(
+    Extension(_state): Extension<Arc<DashboardState>>,
+    Json(new_config): Json<AdminConfig>,
+) -> Json<AdminConfig> {
     Json(new_config)
 }
 
 async fn get_explorer_data(
     Query(params): Query<ExplorerQuery>,
-    Extension(engine): Extension<Arc<MiracleEngine>>
+    Extension(engine): Extension<Arc<MiracleEngine>>,
 ) -> Json<ExplorerData> {
     // REAL QUERY EXECUTION
     // Basic SQL Injection prevention for table name
-    if !params.table.chars().all(|c| c.is_alphanumeric() || c == '_') {
-        return Json(ExplorerData { 
-            columns: vec![], 
-            rows: vec![], 
-            total_rows: 0, 
-            error: Some("Invalid table name".to_string()) 
+    if !params
+        .table
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '_')
+    {
+        return Json(ExplorerData {
+            columns: vec![],
+            rows: vec![],
+            total_rows: 0,
+            error: Some("Invalid table name".to_string()),
         });
     }
 
     let sql = format!("SELECT * FROM {} LIMIT 100", params.table);
-    
+
     match engine.query(&sql).await {
-        Ok(df) => {
-            match df.collect().await {
-                Ok(batches) => {
-                    let (columns, rows, total_rows) = batches_to_result(batches);
-                    Json(ExplorerData { columns, rows, total_rows, error: None })
-                },
-                Err(e) => Json(ExplorerData { columns: vec![], rows: vec![], total_rows: 0, error: Some(e.to_string()) })
+        Ok(df) => match df.collect().await {
+            Ok(batches) => {
+                let (columns, rows, total_rows) = batches_to_result(batches);
+                Json(ExplorerData {
+                    columns,
+                    rows,
+                    total_rows,
+                    error: None,
+                })
             }
+            Err(e) => Json(ExplorerData {
+                columns: vec![],
+                rows: vec![],
+                total_rows: 0,
+                error: Some(e.to_string()),
+            }),
         },
         Err(e) => {
-             // If table doesn't exist or other error, return it
-             Json(ExplorerData { columns: vec![], rows: vec![], total_rows: 0, error: Some(e.to_string()) })
+            // If table doesn't exist or other error, return it
+            Json(ExplorerData {
+                columns: vec![],
+                rows: vec![],
+                total_rows: 0,
+                error: Some(e.to_string()),
+            })
         }
     }
 }
 
 async fn execute_query(
     Extension(engine): Extension<Arc<MiracleEngine>>,
-    Json(req): Json<SqlRequest>
+    Json(req): Json<SqlRequest>,
 ) -> Json<SqlResponse> {
     let start = std::time::Instant::now();
-    
+
     match engine.query(&req.query).await {
-        Ok(df) => {
-            match df.collect().await {
-                Ok(batches) => {
-                    let (columns, rows, _) = batches_to_result(batches);
-                    let duration_ms = start.elapsed().as_millis() as u64;
-                    Json(SqlResponse { columns, rows, duration_ms, error: None })
-                },
-                Err(e) => Json(SqlResponse { columns: vec![], rows: vec![], duration_ms: 0, error: Some(e.to_string()) })
+        Ok(df) => match df.collect().await {
+            Ok(batches) => {
+                let (columns, rows, _) = batches_to_result(batches);
+                let duration_ms = start.elapsed().as_millis() as u64;
+                Json(SqlResponse {
+                    columns,
+                    rows,
+                    duration_ms,
+                    error: None,
+                })
             }
+            Err(e) => Json(SqlResponse {
+                columns: vec![],
+                rows: vec![],
+                duration_ms: 0,
+                error: Some(e.to_string()),
+            }),
         },
-        Err(e) => Json(SqlResponse { columns: vec![], rows: vec![], duration_ms: 0, error: Some(e.to_string()) })
+        Err(e) => Json(SqlResponse {
+            columns: vec![],
+            rows: vec![],
+            duration_ms: 0,
+            error: Some(e.to_string()),
+        }),
     }
 }
 
 // ... (Handlers for Nucleus topology, Vector indexes, and Logs) ...
 
-async fn get_nucleus_topology(Extension(nucleus): Extension<Arc<NucleusSystem>>) -> Json<NucleusTopology> {
+async fn get_nucleus_topology(
+    Extension(nucleus): Extension<Arc<NucleusSystem>>,
+) -> Json<NucleusTopology> {
     let topo_json = nucleus.get_topology().await;
-    
+
     // Convert JSON topology to Dashboard format
-    let nodes_json = topo_json.get("nodes").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    let edges_json = topo_json.get("edges").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    
-    let nodes = nodes_json.iter().map(|n| {
-        let id = n.get("id").and_then(|v| v.as_str()).unwrap_or("?").to_string();
-        let spin = n.get("spin").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        // Group by spin (positive/negative)
-        let group = if spin > 0.0 { 1 } else { 2 };
-        GraphNode { id: id.clone(), group, label: id }
-    }).collect();
-    
-    let links = edges_json.iter().map(|e| {
-        let source = e.get("from").and_then(|v| v.as_str()).unwrap_or("?").to_string();
-        let target = e.get("to").and_then(|v| v.as_str()).unwrap_or("?").to_string();
-        GraphLink { source, target, value: 1 }
-    }).collect();
+    let nodes_json = topo_json
+        .get("nodes")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let edges_json = topo_json
+        .get("edges")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let nodes = nodes_json
+        .iter()
+        .map(|n| {
+            let id = n
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?")
+                .to_string();
+            let spin = n.get("spin").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            // Group by spin (positive/negative)
+            let group = if spin > 0.0 { 1 } else { 2 };
+            GraphNode {
+                id: id.clone(),
+                group,
+                label: id,
+            }
+        })
+        .collect();
+
+    let links = edges_json
+        .iter()
+        .map(|e| {
+            let source = e
+                .get("from")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?")
+                .to_string();
+            let target = e
+                .get("to")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?")
+                .to_string();
+            GraphLink {
+                source,
+                target,
+                value: 1,
+            }
+        })
+        .collect();
 
     Json(NucleusTopology { nodes, links })
 }
 
 async fn get_graph_data(Extension(graph): Extension<Arc<GraphDb>>) -> Json<GraphData> {
     let (nodes_data, edges_data) = graph.dump_graph().await;
-    
-    let nodes = nodes_data.iter().map(|n| {
-        // Group by label if available
-        let group = if n.labels.contains(&"Person".to_string()) { 1 } else { 2 };
-        GraphNode { 
-            id: n.id.clone(), 
-            group, 
-            label: format!("{} ({:?})", n.id, n.labels) 
-        }
-    }).collect();
-    
-    let links = edges_data.iter().map(|(source, target, _edge)| {
-        GraphLink { source: source.clone(), target: target.clone(), value: 1 }
-    }).collect();
+
+    let nodes = nodes_data
+        .iter()
+        .map(|n| {
+            // Group by label if available
+            let group = if n.labels.contains(&"Person".to_string()) {
+                1
+            } else {
+                2
+            };
+            GraphNode {
+                id: n.id.clone(),
+                group,
+                label: format!("{} ({:?})", n.id, n.labels),
+            }
+        })
+        .collect();
+
+    let links = edges_data
+        .iter()
+        .map(|(source, target, _edge)| GraphLink {
+            source: source.clone(),
+            target: target.clone(),
+            value: 1,
+        })
+        .collect();
 
     Json(GraphData { nodes, links })
 }
 
-async fn get_vector_indexes(Extension(engine): Extension<Arc<MiracleEngine>>) -> Json<Vec<VectorIndex>> {
+async fn get_vector_indexes(
+    Extension(engine): Extension<Arc<MiracleEngine>>,
+) -> Json<Vec<VectorIndex>> {
     let mut indexes = Vec::new();
     let table_names = engine.list_tables().await;
-    
+
     for name in table_names {
         if let Some(meta) = engine.get_table_metadata(&name).await {
             if meta.table_type == TableType::Lance {
                 // Use real metadata from TableMetadata
-                indexes.push(VectorIndex { 
-                    name: meta.name, 
+                indexes.push(VectorIndex {
+                    name: meta.name,
                     dimension: meta.vector_dimension.unwrap_or(768),
-                    metric: meta.vector_metric.unwrap_or_else(|| "cosine".to_string()), 
-                    count: meta.row_count.unwrap_or(0) as usize 
+                    metric: meta.vector_metric.unwrap_or_else(|| "cosine".to_string()),
+                    count: meta.row_count.unwrap_or(0) as usize,
                 });
             }
         }
     }
-    
+
     if indexes.is_empty() {
         // Return example if no real indexes found, for UI demo
-        indexes.push(VectorIndex { name: "demo_vectors_768".into(), dimension: 768, metric: "cosine".into(), count: 0 });
+        indexes.push(VectorIndex {
+            name: "demo_vectors_768".into(),
+            dimension: 768,
+            metric: "cosine".into(),
+            count: 0,
+        });
     }
-    
+
     Json(indexes)
 }
 
 async fn search_vector(Json(_req): Json<VectorSearchReq>) -> Json<Vec<VectorHit>> {
-    Json(vec![
-        VectorHit { id: 1042, score: 0.985, payload: serde_json::json!({"title": "Rust Programming", "category": "books"}) },
-    ])
+    Json(vec![VectorHit {
+        id: 1042,
+        score: 0.985,
+        payload: serde_json::json!({"title": "Rust Programming", "category": "books"}),
+    }])
 }
 
 async fn get_logs(
@@ -385,32 +485,47 @@ async fn get_logs(
     Extension(log_engine): Extension<Option<Arc<LogEngine>>>,
 ) -> Json<Vec<LogEntry>> {
     let filter = params.filter.unwrap_or_default();
-    
+
     // Try to get real logs from LogEngine
     if let Some(engine) = log_engine {
-        let query = if filter.is_empty() { "*".to_string() } else { filter };
+        let query = if filter.is_empty() {
+            "*".to_string()
+        } else {
+            filter
+        };
         if let Ok(entries) = engine.search(&query, 100) {
-            let logs: Vec<LogEntry> = entries.iter().map(|e| {
-                LogEntry {
+            let logs: Vec<LogEntry> = entries
+                .iter()
+                .map(|e| LogEntry {
                     ts: chrono::DateTime::from_timestamp(e.timestamp, 0)
                         .map(|dt| dt.to_rfc3339())
                         .unwrap_or_else(|| "unknown".to_string()),
                     level: e.level.to_string(),
                     component: e.source.clone(),
                     msg: e.message.clone(),
-                }
-            }).collect();
-            
+                })
+                .collect();
+
             if !logs.is_empty() {
                 return Json(logs);
             }
         }
     }
-    
+
     // Fallback to sample logs if engine unavailable or empty
     Json(vec![
-        LogEntry { ts: chrono::Utc::now().to_rfc3339(), level: "INFO".into(), component: "system".into(), msg: "Server running".into() },
-        LogEntry { ts: chrono::Utc::now().to_rfc3339(), level: "DEBUG".into(), component: "dashboard".into(), msg: "Log engine not initialized or empty".into() },
+        LogEntry {
+            ts: chrono::Utc::now().to_rfc3339(),
+            level: "INFO".into(),
+            component: "system".into(),
+            msg: "Server running".into(),
+        },
+        LogEntry {
+            ts: chrono::Utc::now().to_rfc3339(),
+            level: "DEBUG".into(),
+            component: "dashboard".into(),
+            msg: "Log engine not initialized or empty".into(),
+        },
     ])
 }
 

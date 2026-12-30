@@ -1,8 +1,8 @@
 //! Permission Module - Fine-grained permissions management
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Permission
 #[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
@@ -79,14 +79,21 @@ impl PermissionManager {
     }
 
     /// Grant permission to user
-    pub async fn grant(&self, grantee: &str, permission: Permission, granted_by: &str, with_grant_option: bool) {
+    pub async fn grant(
+        &self,
+        grantee: &str,
+        permission: Permission,
+        granted_by: &str,
+        with_grant_option: bool,
+    ) {
         let mut users = self.users.write().await;
-        let user = users.entry(grantee.to_string())
+        let user = users
+            .entry(grantee.to_string())
             .or_insert_with(|| UserPermissions {
                 user_id: grantee.to_string(),
                 ..Default::default()
             });
-        
+
         user.permissions.insert(permission.clone());
         user.denied.remove(&permission);
         drop(users);
@@ -112,12 +119,13 @@ impl PermissionManager {
     /// Deny permission (explicit deny)
     pub async fn deny(&self, grantee: &str, permission: Permission) {
         let mut users = self.users.write().await;
-        let user = users.entry(grantee.to_string())
+        let user = users
+            .entry(grantee.to_string())
             .or_insert_with(|| UserPermissions {
                 user_id: grantee.to_string(),
                 ..Default::default()
             });
-        
+
         user.denied.insert(permission.clone());
         user.permissions.remove(&permission);
     }
@@ -125,18 +133,18 @@ impl PermissionManager {
     /// Check if user has permission
     pub async fn check(&self, user_id: &str, permission: &Permission) -> bool {
         let users = self.users.read().await;
-        
+
         if let Some(user) = users.get(user_id) {
             // Check explicit deny first
             if user.denied.contains(permission) {
                 return false;
             }
-            
+
             // Check explicit grant
             if user.permissions.contains(permission) {
                 return true;
             }
-            
+
             // Check ALL permission
             let all_perm = Permission {
                 resource_type: permission.resource_type.clone(),
@@ -146,7 +154,7 @@ impl PermissionManager {
             if user.permissions.contains(&all_perm) {
                 return true;
             }
-            
+
             // Check group permissions
             let groups = self.groups.read().await;
             for group_name in &user.groups {
@@ -157,19 +165,20 @@ impl PermissionManager {
                 }
             }
         }
-        
+
         false
     }
 
     /// Add user to group
     pub async fn add_to_group(&self, user_id: &str, group: &str) {
         let mut users = self.users.write().await;
-        let user = users.entry(user_id.to_string())
+        let user = users
+            .entry(user_id.to_string())
             .or_insert_with(|| UserPermissions {
                 user_id: user_id.to_string(),
                 ..Default::default()
             });
-        
+
         if !user.groups.contains(&group.to_string()) {
             user.groups.push(group.to_string());
         }
@@ -206,7 +215,11 @@ impl PermissionManager {
     pub async fn list_grants(&self, grantee: Option<&str>) -> Vec<PermissionGrant> {
         let grants = self.grants.read().await;
         match grantee {
-            Some(g) => grants.iter().filter(|gr| gr.grantee == g).cloned().collect(),
+            Some(g) => grants
+                .iter()
+                .filter(|gr| gr.grantee == g)
+                .cloned()
+                .collect(),
             None => grants.clone(),
         }
     }

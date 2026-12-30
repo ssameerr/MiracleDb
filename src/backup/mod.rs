@@ -8,18 +8,18 @@
 //! - Backup verification and validation
 //! - Compression and encryption support
 
-pub mod storage;
 pub mod scheduler;
+pub mod storage;
 
-pub use storage::*;
 pub use scheduler::*;
+pub use storage::*;
 
-use std::path::{Path, PathBuf};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use tokio::fs;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use serde::{Serialize, Deserialize};
-use chrono::{DateTime, Utc};
 
 /// Backup metadata
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -64,11 +64,16 @@ impl BackupManager {
     }
 
     /// Create a full backup
-    pub async fn create_full_backup(&self, data_dir: &str, tables: Vec<String>) -> Result<BackupMetadata, String> {
+    pub async fn create_full_backup(
+        &self,
+        data_dir: &str,
+        tables: Vec<String>,
+    ) -> Result<BackupMetadata, String> {
         let backup_id = uuid::Uuid::new_v4().to_string();
         let backup_path = self.backup_dir.join(&backup_id);
 
-        fs::create_dir_all(&backup_path).await
+        fs::create_dir_all(&backup_path)
+            .await
             .map_err(|e| format!("Failed to create backup dir: {}", e))?;
 
         let mut total_size = 0u64;
@@ -79,16 +84,18 @@ impl BackupManager {
             let dst = backup_path.join(table);
 
             if src.exists() {
-                let data = fs::read(&src).await
+                let data = fs::read(&src)
+                    .await
                     .map_err(|e| format!("Failed to read table {}: {}", table, e))?;
-                
+
                 // Compress with zstd
                 let compressed = zstd::encode_all(data.as_slice(), 3)
                     .map_err(|e| format!("Compression failed: {}", e))?;
-                
-                fs::write(&dst, &compressed).await
+
+                fs::write(&dst, &compressed)
+                    .await
                     .map_err(|e| format!("Failed to write backup: {}", e))?;
-                
+
                 total_size += compressed.len() as u64;
             }
         }
@@ -111,7 +118,8 @@ impl BackupManager {
         let metadata_path = backup_path.join("metadata.json");
         let metadata_json = serde_json::to_string_pretty(&metadata)
             .map_err(|e| format!("Failed to serialize metadata: {}", e))?;
-        fs::write(&metadata_path, metadata_json).await
+        fs::write(&metadata_path, metadata_json)
+            .await
             .map_err(|e| format!("Failed to write metadata: {}", e))?;
 
         let mut meta_store = self.metadata.write().await;
@@ -121,15 +129,21 @@ impl BackupManager {
     }
 
     /// Create incremental backup
-    pub async fn create_incremental_backup(&self, base_backup_id: &str, data_dir: &str) -> Result<BackupMetadata, String> {
+    pub async fn create_incremental_backup(
+        &self,
+        base_backup_id: &str,
+        data_dir: &str,
+    ) -> Result<BackupMetadata, String> {
         let meta_store = self.metadata.read().await;
-        let base_backup = meta_store.get(base_backup_id)
+        let base_backup = meta_store
+            .get(base_backup_id)
             .ok_or("Base backup not found")?;
-        
+
         let backup_id = uuid::Uuid::new_v4().to_string();
         let backup_path = self.backup_dir.join(&backup_id);
 
-        fs::create_dir_all(&backup_path).await
+        fs::create_dir_all(&backup_path)
+            .await
             .map_err(|e| format!("Failed to create backup dir: {}", e))?;
 
         // In production: only copy changed blocks since base backup
@@ -141,15 +155,17 @@ impl BackupManager {
             let dst = backup_path.join(table);
 
             if src.exists() {
-                let data = fs::read(&src).await
+                let data = fs::read(&src)
+                    .await
                     .map_err(|e| format!("Failed to read: {}", e))?;
-                
+
                 let compressed = zstd::encode_all(data.as_slice(), 3)
                     .map_err(|e| format!("Compression failed: {}", e))?;
-                
-                fs::write(&dst, &compressed).await
+
+                fs::write(&dst, &compressed)
+                    .await
                     .map_err(|e| format!("Failed to write: {}", e))?;
-                
+
                 total_size += compressed.len() as u64;
             }
         }
@@ -177,13 +193,13 @@ impl BackupManager {
     /// Restore from backup
     pub async fn restore(&self, backup_id: &str, target_dir: &str) -> Result<(), String> {
         let meta_store = self.metadata.read().await;
-        let metadata = meta_store.get(backup_id)
-            .ok_or("Backup not found")?;
-        
+        let metadata = meta_store.get(backup_id).ok_or("Backup not found")?;
+
         let backup_path = self.backup_dir.join(backup_id);
         let target_path = PathBuf::from(target_dir);
 
-        fs::create_dir_all(&target_path).await
+        fs::create_dir_all(&target_path)
+            .await
             .map_err(|e| format!("Failed to create target dir: {}", e))?;
 
         for table in &metadata.tables {
@@ -191,14 +207,16 @@ impl BackupManager {
             let dst = target_path.join(table);
 
             if src.exists() {
-                let compressed = fs::read(&src).await
+                let compressed = fs::read(&src)
+                    .await
                     .map_err(|e| format!("Failed to read backup: {}", e))?;
-                
+
                 // Decompress
                 let data = zstd::decode_all(compressed.as_slice())
                     .map_err(|e| format!("Decompression failed: {}", e))?;
-                
-                fs::write(&dst, &data).await
+
+                fs::write(&dst, &data)
+                    .await
                     .map_err(|e| format!("Failed to write: {}", e))?;
             }
         }
@@ -215,9 +233,10 @@ impl BackupManager {
     /// Delete a backup
     pub async fn delete_backup(&self, backup_id: &str) -> Result<(), String> {
         let backup_path = self.backup_dir.join(backup_id);
-        
+
         if backup_path.exists() {
-            fs::remove_dir_all(&backup_path).await
+            fs::remove_dir_all(&backup_path)
+                .await
                 .map_err(|e| format!("Failed to delete backup: {}", e))?;
         }
 
@@ -230,9 +249,8 @@ impl BackupManager {
     /// Verify backup integrity
     pub async fn verify_backup(&self, backup_id: &str) -> Result<bool, String> {
         let meta_store = self.metadata.read().await;
-        let metadata = meta_store.get(backup_id)
-            .ok_or("Backup not found")?;
-        
+        let metadata = meta_store.get(backup_id).ok_or("Backup not found")?;
+
         let backup_path = self.backup_dir.join(backup_id);
 
         for table in &metadata.tables {
@@ -242,9 +260,10 @@ impl BackupManager {
             }
 
             // Verify decompression works
-            let compressed = fs::read(&file_path).await
+            let compressed = fs::read(&file_path)
+                .await
                 .map_err(|e| format!("Read failed: {}", e))?;
-            
+
             if zstd::decode_all(compressed.as_slice()).is_err() {
                 return Ok(false);
             }

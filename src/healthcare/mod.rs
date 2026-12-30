@@ -1,4 +1,4 @@
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 pub mod dicom;
 pub mod fhir;
@@ -18,7 +18,9 @@ pub struct FhirStore {
 
 impl FhirStore {
     pub fn new() -> Self {
-        Self { patients: std::collections::HashMap::new() }
+        Self {
+            patients: std::collections::HashMap::new(),
+        }
     }
 
     pub fn add_patient(&mut self, p: Patient) {

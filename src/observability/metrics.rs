@@ -3,12 +3,12 @@
 //! Provides comprehensive metrics collection using the official Prometheus crate.
 //! Metrics are exposed via `/metrics` endpoint for Prometheus scraping.
 
+use lazy_static::lazy_static;
 use prometheus::{
-    Counter, CounterVec, Gauge, GaugeVec, Histogram, HistogramVec,
-    Opts, Registry, TextEncoder, Encoder,
+    Counter, CounterVec, Encoder, Gauge, GaugeVec, Histogram, HistogramVec, Opts, Registry,
+    TextEncoder,
 };
 use std::sync::{Arc, Once};
-use lazy_static::lazy_static;
 
 static METRICS_REGISTERED: Once = Once::new();
 
@@ -425,9 +425,7 @@ impl MetricsCollector {
         rows: u64,
         bytes_scanned: u64,
     ) {
-        QUERY_TOTAL
-            .with_label_values(&[query_type, status])
-            .inc();
+        QUERY_TOTAL.with_label_values(&[query_type, status]).inc();
 
         QUERY_DURATION
             .with_label_values(&[query_type])
@@ -455,23 +453,17 @@ impl MetricsCollector {
 
     /// Record connection error
     pub fn record_connection_error(error_type: &str) {
-        CONNECTIONS_ERRORS
-            .with_label_values(&[error_type])
-            .inc();
+        CONNECTIONS_ERRORS.with_label_values(&[error_type]).inc();
     }
 
     /// Record cache hit
     pub fn record_cache_hit(cache_type: &str) {
-        CACHE_HITS
-            .with_label_values(&[cache_type])
-            .inc();
+        CACHE_HITS.with_label_values(&[cache_type]).inc();
     }
 
     /// Record cache miss
     pub fn record_cache_miss(cache_type: &str) {
-        CACHE_MISSES
-            .with_label_values(&[cache_type])
-            .inc();
+        CACHE_MISSES.with_label_values(&[cache_type]).inc();
     }
 
     /// Record ML inference
@@ -533,7 +525,12 @@ impl ResourceMetrics {
         sys.refresh_all();
 
         // CPU usage
-        let cpu_usage: f64 = sys.cpus().iter().map(|cpu| cpu.cpu_usage() as f64).sum::<f64>() / sys.cpus().len() as f64;
+        let cpu_usage: f64 = sys
+            .cpus()
+            .iter()
+            .map(|cpu| cpu.cpu_usage() as f64)
+            .sum::<f64>()
+            / sys.cpus().len() as f64;
 
         // Memory usage
         let memory_used = sys.used_memory();
@@ -556,7 +553,8 @@ impl ResourceMetrics {
     /// Start periodic resource metrics collection
     pub fn start_periodic_collection(interval_secs: u64) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(interval_secs));
+            let mut interval =
+                tokio::time::interval(tokio::time::Duration::from_secs(interval_secs));
 
             loop {
                 interval.tick().await;

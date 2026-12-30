@@ -1,12 +1,12 @@
-use std::any::Any;
-use std::sync::Arc;
-use async_trait::async_trait;
+use crate::engine::table_provider::{HeapTableProvider, LanceTableProvider};
 use arrow::datatypes::SchemaRef;
+use async_trait::async_trait;
 use datafusion::datasource::{TableProvider, TableType};
+use datafusion::error::Result;
 use datafusion::logical_expr::Expr;
 use datafusion::physical_plan::ExecutionPlan;
-use datafusion::error::Result;
-use crate::engine::table_provider::{HeapTableProvider, LanceTableProvider}; // Or generic providers
+use std::any::Any;
+use std::sync::Arc; // Or generic providers
 
 /// Hybrid Table Provider for HTAP
 /// Routes scan requests to either Row Store (Heap) or Column Store (Lance/Parquet)
@@ -17,7 +17,10 @@ pub struct HybridTableProvider {
 }
 
 impl HybridTableProvider {
-    pub fn new(row_store: Arc<HeapTableProvider>, col_store: Option<Arc<dyn TableProvider>>) -> Self {
+    pub fn new(
+        row_store: Arc<HeapTableProvider>,
+        col_store: Option<Arc<dyn TableProvider>>,
+    ) -> Self {
         Self {
             row_store,
             col_store,
@@ -51,19 +54,19 @@ impl TableProvider for HybridTableProvider {
         let use_col_store = if let Some(cols) = projection {
             let total_cols = self.schema().fields().len();
             let ratio = cols.len() as f32 / total_cols as f32;
-            
+
             // If selecting few columns (Analytics) and we have a col store -> Use Column Store
             // AND we presume Column Store is up to date (sync is real-time).
             ratio < self.threshold_ratio && self.col_store.is_some()
         } else {
             // Select * -> Row Store usually faster for full row retrieval if row store is specialized
-            false 
+            false
         };
 
         if use_col_store {
             tracing::info!("HTAP Routing: OLAP Query -> Column Store");
             if let Some(col_provider) = &self.col_store {
-                 return col_provider.scan(state, projection, filters, limit).await;
+                return col_provider.scan(state, projection, filters, limit).await;
             }
         }
 
@@ -109,7 +112,9 @@ pub struct HtapRouter {
 
 impl HtapRouter {
     pub fn new() -> Self {
-        Self { olap_column_threshold: 0.5 }
+        Self {
+            olap_column_threshold: 0.5,
+        }
     }
 
     /// Decide where to send a write operation.
@@ -161,8 +166,11 @@ impl HTAPSyncManager {
     pub async fn replicate(&self) -> Result<usize> {
         tracing::info!("Starting HTAP replication to {}", self.col_store_path);
         tracing::info!("HTAP Replication: Scanned Row Store (Simulated)");
-        tracing::info!("HTAP Replication: Appended to Lance Dataset at {}", self.col_store_path);
-        
+        tracing::info!(
+            "HTAP Replication: Appended to Lance Dataset at {}",
+            self.col_store_path
+        );
+
         Ok(100) // Simulated 100 rows synced
     }
 }

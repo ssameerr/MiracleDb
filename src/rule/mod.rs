@@ -1,8 +1,8 @@
 //! Rule Module - Query rewrite rules
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Rule event
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -79,7 +79,8 @@ pub struct RuleRewriter;
 impl RuleRewriter {
     /// Apply rules to a query
     pub fn rewrite(query: &str, rules: &[Rule], event: RuleEvent) -> Vec<String> {
-        let applicable: Vec<&Rule> = rules.iter()
+        let applicable: Vec<&Rule> = rules
+            .iter()
             .filter(|r| r.enabled && r.event == event)
             .collect();
 
@@ -90,9 +91,7 @@ impl RuleRewriter {
         let mut result = Vec::new();
 
         // Check for INSTEAD rules
-        let instead_rules: Vec<&&Rule> = applicable.iter()
-            .filter(|r| r.instead)
-            .collect();
+        let instead_rules: Vec<&&Rule> = applicable.iter().filter(|r| r.instead).collect();
 
         if !instead_rules.is_empty() {
             // INSTEAD rules replace the original query
@@ -108,7 +107,7 @@ impl RuleRewriter {
         } else {
             // ALSO rules add to the original query
             result.push(query.to_string());
-            
+
             for rule in applicable.iter().filter(|r| !r.instead) {
                 for cmd in &rule.commands {
                     result.push(Self::substitute(cmd, query));
@@ -166,10 +165,13 @@ impl RuleManager {
         let mut rules = self.rules.write().await;
         let table_key = format!("{}.{}", schema, table);
 
-        let table_rules = rules.get_mut(&table_key)
+        let table_rules = rules
+            .get_mut(&table_key)
             .ok_or_else(|| format!("No rules for table {}", table_key))?;
 
-        let pos = table_rules.iter().position(|r| r.name == name)
+        let pos = table_rules
+            .iter()
+            .position(|r| r.name == name)
             .ok_or_else(|| format!("Rule {} not found", name))?;
 
         table_rules.remove(pos);
@@ -177,13 +179,20 @@ impl RuleManager {
     }
 
     /// Get rules for table
-    pub async fn get_rules(&self, schema: &str, table: &str, event: Option<RuleEvent>) -> Vec<Rule> {
+    pub async fn get_rules(
+        &self,
+        schema: &str,
+        table: &str,
+        event: Option<RuleEvent>,
+    ) -> Vec<Rule> {
         let rules = self.rules.read().await;
         let table_key = format!("{}.{}", schema, table);
 
-        rules.get(&table_key)
+        rules
+            .get(&table_key)
             .map(|table_rules| {
-                table_rules.iter()
+                table_rules
+                    .iter()
                     .filter(|r| event.map(|e| r.event == e).unwrap_or(true))
                     .cloned()
                     .collect()
@@ -192,14 +201,23 @@ impl RuleManager {
     }
 
     /// Enable/disable rule
-    pub async fn set_enabled(&self, schema: &str, table: &str, name: &str, enabled: bool) -> Result<(), String> {
+    pub async fn set_enabled(
+        &self,
+        schema: &str,
+        table: &str,
+        name: &str,
+        enabled: bool,
+    ) -> Result<(), String> {
         let mut rules = self.rules.write().await;
         let table_key = format!("{}.{}", schema, table);
 
-        let table_rules = rules.get_mut(&table_key)
+        let table_rules = rules
+            .get_mut(&table_key)
             .ok_or_else(|| format!("No rules for table {}", table_key))?;
 
-        let rule = table_rules.iter_mut().find(|r| r.name == name)
+        let rule = table_rules
+            .iter_mut()
+            .find(|r| r.name == name)
             .ok_or_else(|| format!("Rule {} not found", name))?;
 
         rule.enabled = enabled;
@@ -207,7 +225,13 @@ impl RuleManager {
     }
 
     /// Rewrite query using applicable rules
-    pub async fn apply(&self, schema: &str, table: &str, query: &str, event: RuleEvent) -> Vec<String> {
+    pub async fn apply(
+        &self,
+        schema: &str,
+        table: &str,
+        query: &str,
+        event: RuleEvent,
+    ) -> Vec<String> {
         let rules = self.get_rules(schema, table, Some(event)).await;
         RuleRewriter::rewrite(query, &rules, event)
     }

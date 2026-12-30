@@ -1,9 +1,9 @@
 //! Trace Module - Distributed tracing for queries
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Trace span
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -87,7 +87,9 @@ impl SpanBuilder {
     }
 
     pub fn attribute(mut self, key: &str, value: &str) -> Self {
-        self.span.attributes.insert(key.to_string(), value.to_string());
+        self.span
+            .attributes
+            .insert(key.to_string(), value.to_string());
         self
     }
 
@@ -131,7 +133,8 @@ impl Tracer {
 
         // Trim old traces
         if traces.len() >= self.max_traces {
-            let oldest: Vec<String> = traces.iter()
+            let oldest: Vec<String> = traces
+                .iter()
                 .filter(|(_, t)| t.end_time.is_some())
                 .take(self.max_traces / 4)
                 .map(|(id, _)| id.clone())
@@ -148,7 +151,12 @@ impl Tracer {
     }
 
     /// Start a new span within a trace
-    pub async fn start_span(&self, trace_id: &str, operation: &str, parent_id: Option<&str>) -> String {
+    pub async fn start_span(
+        &self,
+        trace_id: &str,
+        operation: &str,
+        parent_id: Option<&str>,
+    ) -> String {
         let span = match parent_id {
             Some(pid) => SpanBuilder::new(trace_id, operation).parent(pid).build(),
             None => SpanBuilder::new(trace_id, operation).build(),
@@ -165,7 +173,7 @@ impl Tracer {
     /// End a span
     pub async fn end_span(&self, span_id: &str, status: SpanStatus) {
         let mut spans = self.current_spans.write().await;
-        
+
         if let Some(mut span) = spans.remove(span_id) {
             span.end_time = Some(chrono::Utc::now().timestamp_millis());
             span.status = status;
@@ -225,18 +233,22 @@ impl Tracer {
     pub async fn export_jaeger(&self, trace_id: &str) -> Option<serde_json::Value> {
         let trace = self.get_trace(trace_id).await?;
 
-        let spans: Vec<_> = trace.spans.iter().map(|s| {
-            serde_json::json!({
-                "traceID": s.trace_id,
-                "spanID": s.span_id,
-                "parentSpanID": s.parent_id,
-                "operationName": s.operation,
-                "serviceName": s.service,
-                "startTime": s.start_time * 1000, // microseconds
-                "duration": s.end_time.map(|e| (e - s.start_time) * 1000).unwrap_or(0),
-                "tags": s.attributes,
+        let spans: Vec<_> = trace
+            .spans
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "traceID": s.trace_id,
+                    "spanID": s.span_id,
+                    "parentSpanID": s.parent_id,
+                    "operationName": s.operation,
+                    "serviceName": s.service,
+                    "startTime": s.start_time * 1000, // microseconds
+                    "duration": s.end_time.map(|e| (e - s.start_time) * 1000).unwrap_or(0),
+                    "tags": s.attributes,
+                })
             })
-        }).collect();
+            .collect();
 
         Some(serde_json::json!({
             "traceID": trace.trace_id,

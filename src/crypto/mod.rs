@@ -1,9 +1,9 @@
 //! Crypto Module - Cryptographic utilities
 
-use std::collections::HashMap;
-use serde::{Serialize, Deserialize};
-use sha2::{Sha256, Sha512, Digest};
 use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256, Sha512};
+use std::collections::HashMap;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -26,9 +26,7 @@ impl Crypto {
             HashAlgorithm::Sha256 => Sha256::digest(data).to_vec(),
             HashAlgorithm::Sha512 => Sha512::digest(data).to_vec(),
             HashAlgorithm::Blake3 => blake3::hash(data).as_bytes().to_vec(),
-            HashAlgorithm::Md5 => {
-                md5::compute(data).0.to_vec()
-            }
+            HashAlgorithm::Md5 => md5::compute(data).0.to_vec(),
         }
     }
 
@@ -39,8 +37,7 @@ impl Crypto {
 
     /// HMAC-SHA256
     pub fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
-        let mut mac = HmacSha256::new_from_slice(key)
-            .expect("HMAC can take key of any size");
+        let mut mac = HmacSha256::new_from_slice(key).expect("HMAC can take key of any size");
         mac.update(data);
         mac.finalize().into_bytes().to_vec()
     }
@@ -56,7 +53,8 @@ impl Crypto {
         use ring::rand::{SecureRandom, SystemRandom};
         let rng = SystemRandom::new();
         let mut bytes = vec![0u8; len];
-        rng.fill(&mut bytes).expect("Failed to generate random bytes");
+        rng.fill(&mut bytes)
+            .expect("Failed to generate random bytes");
         bytes
     }
 
@@ -72,13 +70,13 @@ impl Crypto {
 
     /// Base64 encode
     pub fn base64_encode(data: &[u8]) -> String {
-        use base64::{Engine, engine::general_purpose::STANDARD};
+        use base64::{engine::general_purpose::STANDARD, Engine};
         STANDARD.encode(data)
     }
 
     /// Base64 decode
     pub fn base64_decode(data: &str) -> Result<Vec<u8>, String> {
-        use base64::{Engine, engine::general_purpose::STANDARD};
+        use base64::{engine::general_purpose::STANDARD, Engine};
         STANDARD.decode(data).map_err(|e| e.to_string())
     }
 
@@ -155,14 +153,14 @@ impl Jwt {
     /// Create a JWT token
     pub fn create(claims: &JwtClaims, secret: &[u8]) -> String {
         let header = serde_json::json!({"alg": "HS256", "typ": "JWT"});
-        
+
         let header_b64 = Crypto::base64_encode(header.to_string().as_bytes());
         let claims_b64 = Crypto::base64_encode(serde_json::to_string(claims).unwrap().as_bytes());
-        
+
         let message = format!("{}.{}", header_b64, claims_b64);
         let signature = Crypto::hmac_sha256(secret, message.as_bytes());
         let signature_b64 = Crypto::base64_encode(&signature);
-        
+
         format!("{}.{}", message, signature_b64)
     }
 
@@ -175,14 +173,14 @@ impl Jwt {
 
         let message = format!("{}.{}", parts[0], parts[1]);
         let signature = Crypto::base64_decode(parts[2])?;
-        
+
         if !Crypto::verify_hmac(secret, message.as_bytes(), &signature) {
             return Err("Invalid signature".to_string());
         }
 
         let claims_json = Crypto::base64_decode(parts[1])?;
-        let claims: JwtClaims = serde_json::from_slice(&claims_json)
-            .map_err(|e| format!("Invalid claims: {}", e))?;
+        let claims: JwtClaims =
+            serde_json::from_slice(&claims_json).map_err(|e| format!("Invalid claims: {}", e))?;
 
         // Check expiration
         let now = chrono::Utc::now().timestamp();
@@ -226,7 +224,7 @@ mod tests {
 
         let token = Jwt::create(&claims, secret);
         let verified = Jwt::verify(&token, secret).unwrap();
-        
+
         assert_eq!(verified.sub, "user123");
     }
 }

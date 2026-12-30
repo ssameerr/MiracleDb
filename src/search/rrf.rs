@@ -60,10 +60,7 @@ pub struct SearchResult {
 /// A new `Vec<SearchResult>` sorted descending by RRF score. The `score` field
 /// of every returned item contains its RRF score; all other fields are copied
 /// from the first occurrence of that id across the input lists.
-pub fn reciprocal_rank_fusion(
-    result_lists: Vec<Vec<SearchResult>>,
-    k: usize,
-) -> Vec<SearchResult> {
+pub fn reciprocal_rank_fusion(result_lists: Vec<Vec<SearchResult>>, k: usize) -> Vec<SearchResult> {
     let mut scores: std::collections::HashMap<String, f32> = std::collections::HashMap::new();
     // Keep the first SearchResult seen for each id so we can copy its metadata.
     let mut first_seen: std::collections::HashMap<String, SearchResult> =
@@ -148,10 +145,7 @@ impl RRFEngine {
     ///
     /// # Returns
     /// * Vec of RRFResult sorted by RRF score (descending)
-    pub fn combine(
-        &self,
-        result_sets: Vec<(String, Vec<SearchResult>)>,
-    ) -> Vec<RRFResult> {
+    pub fn combine(&self, result_sets: Vec<(String, Vec<SearchResult>)>) -> Vec<RRFResult> {
         info!(
             "RRF: Combining {} result sets with k={}",
             result_sets.len(),
@@ -166,7 +160,11 @@ impl RRFEngine {
 
         // Process each result set
         for (source_name, results) in result_sets {
-            debug!("RRF: Processing {} results from {}", results.len(), source_name);
+            debug!(
+                "RRF: Processing {} results from {}",
+                results.len(),
+                source_name
+            );
 
             for result in results {
                 let id = result.id.clone();
@@ -354,16 +352,14 @@ mod tests {
             },
         ];
 
-        let set2 = vec![
-            SearchResult {
-                id: "doc2".to_string(), // Only doc2 in both
-                score: 0.0,
-                rank: 0,
-                original_score: Some(1.0),
-                source: "set2".to_string(),
-                data: serde_json::Value::Null,
-            },
-        ];
+        let set2 = vec![SearchResult {
+            id: "doc2".to_string(), // Only doc2 in both
+            score: 0.0,
+            rank: 0,
+            original_score: Some(1.0),
+            source: "set2".to_string(),
+            data: serde_json::Value::Null,
+        }];
 
         let results = engine.combine_intersect(
             vec![("set1".to_string(), set1), ("set2".to_string(), set2)],

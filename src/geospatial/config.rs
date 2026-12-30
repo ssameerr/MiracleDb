@@ -1,6 +1,6 @@
 //! Configuration for spatial indexing
 
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 /// Configuration for creating a spatial R-tree index
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -51,10 +51,16 @@ impl SpatialIndexConfig {
     /// Validate that the bounds are correct
     pub fn validate(&self) -> Result<(), String> {
         if self.min_x >= self.max_x {
-            return Err(format!("min_x ({}) must be less than max_x ({})", self.min_x, self.max_x));
+            return Err(format!(
+                "min_x ({}) must be less than max_x ({})",
+                self.min_x, self.max_x
+            ));
         }
         if self.min_y >= self.max_y {
-            return Err(format!("min_y ({}) must be less than max_y ({})", self.min_y, self.max_y));
+            return Err(format!(
+                "min_y ({}) must be less than max_y ({})",
+                self.min_y, self.max_y
+            ));
         }
         Ok(())
     }

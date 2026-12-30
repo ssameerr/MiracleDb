@@ -1,7 +1,7 @@
 //! Data Masking - Dynamic redaction based on policies
 
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use sha2::{Sha256, Digest};
 
 /// Simple masking rules for standalone PII redaction via [`apply_mask`].
 ///
@@ -86,7 +86,9 @@ pub struct DataMasker {
 
 impl DataMasker {
     pub fn new() -> Self {
-        Self { rules: HashMap::new() }
+        Self {
+            rules: HashMap::new(),
+        }
     }
 
     pub fn add_rule(&mut self, rule: ColumnMaskingRule) {
@@ -112,34 +114,58 @@ impl DataMasker {
         match strategy {
             MaskingStrategy::Full => "*".repeat(value.len().min(10)),
             MaskingStrategy::ShowFirst(n) => {
-                if value.len() <= *n { "*".repeat(value.len()) }
-                else { format!("{}{}", &value[..*n], "*".repeat(value.len() - n)) }
+                if value.len() <= *n {
+                    "*".repeat(value.len())
+                } else {
+                    format!("{}{}", &value[..*n], "*".repeat(value.len() - n))
+                }
             }
             MaskingStrategy::ShowLast(n) => {
-                if value.len() <= *n { "*".repeat(value.len()) }
-                else { format!("{}{}", "*".repeat(value.len() - n), &value[value.len() - n..]) }
+                if value.len() <= *n {
+                    "*".repeat(value.len())
+                } else {
+                    format!(
+                        "{}{}",
+                        "*".repeat(value.len() - n),
+                        &value[value.len() - n..]
+                    )
+                }
             }
             MaskingStrategy::Email => {
                 if let Some(at) = value.find('@') {
                     let (local, domain) = value.split_at(at);
-                    if local.len() > 1 { format!("{}***{}", &local[..1], domain) }
-                    else { format!("***{}", domain) }
-                } else { "*".repeat(value.len().min(10)) }
+                    if local.len() > 1 {
+                        format!("{}***{}", &local[..1], domain)
+                    } else {
+                        format!("***{}", domain)
+                    }
+                } else {
+                    "*".repeat(value.len().min(10))
+                }
             }
             MaskingStrategy::Phone => {
                 let digits: String = value.chars().filter(|c| c.is_ascii_digit()).collect();
-                if digits.len() >= 4 { format!("***-***-{}", &digits[digits.len()-4..]) }
-                else { "***-***-****".to_string() }
+                if digits.len() >= 4 {
+                    format!("***-***-{}", &digits[digits.len() - 4..])
+                } else {
+                    "***-***-****".to_string()
+                }
             }
             MaskingStrategy::Ssn => {
                 let digits: String = value.chars().filter(|c| c.is_ascii_digit()).collect();
-                if digits.len() >= 4 { format!("***-**-{}", &digits[digits.len()-4..]) }
-                else { "***-**-****".to_string() }
+                if digits.len() >= 4 {
+                    format!("***-**-{}", &digits[digits.len() - 4..])
+                } else {
+                    "***-**-****".to_string()
+                }
             }
             MaskingStrategy::CreditCard => {
                 let digits: String = value.chars().filter(|c| c.is_ascii_digit()).collect();
-                if digits.len() >= 4 { format!("****-****-****-{}", &digits[digits.len()-4..]) }
-                else { "****-****-****-****".to_string() }
+                if digits.len() >= 4 {
+                    format!("****-****-****-{}", &digits[digits.len() - 4..])
+                } else {
+                    "****-****-****-****".to_string()
+                }
             }
             MaskingStrategy::Fixed(s) => s.clone(),
             MaskingStrategy::Hash => {
@@ -153,7 +179,9 @@ impl DataMasker {
 }
 
 impl Default for DataMasker {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[cfg(test)]
@@ -164,7 +192,10 @@ mod tests {
 
     #[test]
     fn test_apply_mask_email() {
-        assert_eq!(apply_mask("user@example.com", &MaskingRule::Email), "u***@example.com");
+        assert_eq!(
+            apply_mask("user@example.com", &MaskingRule::Email),
+            "u***@example.com"
+        );
         assert_eq!(apply_mask("a@b.com", &MaskingRule::Email), "a***@b.com");
         assert_eq!(apply_mask("noemail", &MaskingRule::Email), "***");
     }

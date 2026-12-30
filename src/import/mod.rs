@@ -1,7 +1,7 @@
 //! Import Module - Data import utilities
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use serde::{Serialize, Deserialize};
 
 /// Import format
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -75,7 +75,7 @@ impl Importer {
     /// Parse CSV data
     pub fn from_csv(data: &str, options: &ImportOptions) -> Result<Vec<serde_json::Value>, String> {
         let lines: Vec<&str> = data.lines().skip(options.skip_rows).collect();
-        
+
         if lines.is_empty() {
             return Ok(vec![]);
         }
@@ -105,7 +105,8 @@ impl Importer {
 
             for (j, header) in headers.iter().enumerate() {
                 let value = values.get(j).cloned().unwrap_or_default();
-                let json_value = Self::convert_value(&value, options.column_types.get(header), options);
+                let json_value =
+                    Self::convert_value(&value, options.column_types.get(header), options);
                 row.insert(header.clone(), json_value);
             }
 
@@ -145,22 +146,24 @@ impl Importer {
         values
     }
 
-    fn convert_value(value: &str, column_type: Option<&ColumnType>, options: &ImportOptions) -> serde_json::Value {
+    fn convert_value(
+        value: &str,
+        column_type: Option<&ColumnType>,
+        options: &ImportOptions,
+    ) -> serde_json::Value {
         if value == options.null_string || value.is_empty() {
             return serde_json::Value::Null;
         }
 
         match column_type {
-            Some(ColumnType::Integer) => {
-                value.parse::<i64>()
-                    .map(|n| serde_json::json!(n))
-                    .unwrap_or(serde_json::Value::Null)
-            }
-            Some(ColumnType::Float) => {
-                value.parse::<f64>()
-                    .map(|n| serde_json::json!(n))
-                    .unwrap_or(serde_json::Value::Null)
-            }
+            Some(ColumnType::Integer) => value
+                .parse::<i64>()
+                .map(|n| serde_json::json!(n))
+                .unwrap_or(serde_json::Value::Null),
+            Some(ColumnType::Float) => value
+                .parse::<f64>()
+                .map(|n| serde_json::json!(n))
+                .unwrap_or(serde_json::Value::Null),
             Some(ColumnType::Boolean) => {
                 let lower = value.to_lowercase();
                 serde_json::json!(lower == "true" || lower == "1" || lower == "yes")
@@ -174,18 +177,14 @@ impl Importer {
 
     /// Parse JSON data
     pub fn from_json(data: &str) -> Result<Vec<serde_json::Value>, String> {
-        serde_json::from_str(data)
-            .map_err(|e| format!("JSON parse error: {}", e))
+        serde_json::from_str(data).map_err(|e| format!("JSON parse error: {}", e))
     }
 
     /// Parse JSON Lines data
     pub fn from_jsonlines(data: &str) -> Result<Vec<serde_json::Value>, String> {
         data.lines()
             .filter(|line| !line.trim().is_empty())
-            .map(|line| {
-                serde_json::from_str(line)
-                    .map_err(|e| format!("JSON parse error: {}", e))
-            })
+            .map(|line| serde_json::from_str(line).map_err(|e| format!("JSON parse error: {}", e)))
             .collect()
     }
 
@@ -207,7 +206,8 @@ impl Importer {
             if let Some(obj) = row.as_object() {
                 // Check required fields
                 for field in &schema.required_fields {
-                    if !obj.contains_key(field) || obj.get(field) == Some(&serde_json::Value::Null) {
+                    if !obj.contains_key(field) || obj.get(field) == Some(&serde_json::Value::Null)
+                    {
                         errors.push(ValidationError {
                             row: i,
                             field: field.clone(),

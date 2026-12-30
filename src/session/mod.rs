@@ -1,10 +1,10 @@
 //! Session Module - Connection and session management
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Session information
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -44,7 +44,7 @@ impl Default for SessionLimits {
         Self {
             max_sessions_per_user: 10,
             session_timeout_seconds: 3600, // 1 hour
-            max_idle_seconds: 900, // 15 minutes
+            max_idle_seconds: 900,         // 15 minutes
         }
     }
 }
@@ -76,14 +76,15 @@ impl SessionManager {
             let mut interval = tokio::time::interval(Duration::from_secs(60));
             loop {
                 interval.tick().await;
-                
+
                 let now = Instant::now();
                 let mut sessions_guard = sessions.write().await;
                 let mut connections_guard = connections.write().await;
                 let mut user_sessions_guard = user_sessions.write().await;
 
                 // Find expired sessions
-                let expired: Vec<String> = sessions_guard.iter()
+                let expired: Vec<String> = sessions_guard
+                    .iter()
                     .filter(|(_, s)| {
                         s.last_activity_instant
                             .map(|i| now.duration_since(i).as_secs() > max_idle)
@@ -108,7 +109,12 @@ impl SessionManager {
     }
 
     /// Create a new session
-    pub async fn create(&self, user_id: &str, tenant_id: Option<&str>, client_ip: &str) -> Result<Session, String> {
+    pub async fn create(
+        &self,
+        user_id: &str,
+        tenant_id: Option<&str>,
+        client_ip: &str,
+    ) -> Result<Session, String> {
         // Check session limit
         let user_sessions = self.user_sessions.read().await;
         if let Some(sessions) = user_sessions.get(user_id) {
@@ -147,7 +153,8 @@ impl SessionManager {
 
         sessions.insert(session_id.clone(), session.clone());
         connections.insert(session_id.clone(), connection);
-        user_sessions.entry(user_id.to_string())
+        user_sessions
+            .entry(user_id.to_string())
             .or_insert_with(Vec::new)
             .push(session_id);
 
@@ -184,8 +191,7 @@ impl SessionManager {
     /// Destroy session
     pub async fn destroy(&self, session_id: &str) -> Result<(), String> {
         let mut sessions = self.sessions.write().await;
-        let session = sessions.remove(session_id)
-            .ok_or("Session not found")?;
+        let session = sessions.remove(session_id).ok_or("Session not found")?;
 
         let mut connections = self.connections.write().await;
         connections.remove(session_id);
@@ -211,7 +217,8 @@ impl SessionManager {
         drop(user_sessions);
 
         let sessions = self.sessions.read().await;
-        session_ids.iter()
+        session_ids
+            .iter()
             .filter_map(|id| sessions.get(id).cloned())
             .collect()
     }

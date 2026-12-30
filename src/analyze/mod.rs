@@ -1,8 +1,8 @@
 //! Analyze Module - Table statistics collection
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
-use serde::{Serialize, Deserialize};
 
 /// Column statistics
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -68,7 +68,12 @@ impl StatisticsCollector {
     }
 
     /// Analyze a table
-    pub async fn analyze(&self, schema: &str, table: &str, options: &AnalyzeOptions) -> AnalyzeResult {
+    pub async fn analyze(
+        &self,
+        schema: &str,
+        table: &str,
+        options: &AnalyzeOptions,
+    ) -> AnalyzeResult {
         let now = chrono::Utc::now().timestamp();
         let key = format!("{}.{}", schema, table);
 
@@ -111,8 +116,11 @@ impl StatisticsCollector {
         let mut stats = self.stats.write().await;
 
         if let Some(table_stats) = stats.get_mut(&key) {
-            if let Some(col) = table_stats.columns.iter_mut()
-                .find(|c| c.column_name == column_stats.column_name) {
+            if let Some(col) = table_stats
+                .columns
+                .iter_mut()
+                .find(|c| c.column_name == column_stats.column_name)
+            {
                 *col = column_stats;
             } else {
                 table_stats.columns.push(column_stats);
@@ -128,17 +136,30 @@ impl StatisticsCollector {
     }
 
     /// Get column statistics
-    pub async fn get_column_stats(&self, schema: &str, table: &str, column: &str) -> Option<ColumnStats> {
+    pub async fn get_column_stats(
+        &self,
+        schema: &str,
+        table: &str,
+        column: &str,
+    ) -> Option<ColumnStats> {
         let key = format!("{}.{}", schema, table);
         let stats = self.stats.read().await;
-        stats.get(&key)?
-            .columns.iter()
+        stats
+            .get(&key)?
+            .columns
+            .iter()
             .find(|c| c.column_name == column)
             .cloned()
     }
 
     /// Estimate selectivity for equality
-    pub async fn estimate_eq_selectivity(&self, schema: &str, table: &str, column: &str, value: &serde_json::Value) -> f64 {
+    pub async fn estimate_eq_selectivity(
+        &self,
+        schema: &str,
+        table: &str,
+        column: &str,
+        value: &serde_json::Value,
+    ) -> f64 {
         if let Some(col_stats) = self.get_column_stats(schema, table, column).await {
             // Check most common values
             for (i, mcv) in col_stats.most_common_vals.iter().enumerate() {
@@ -157,7 +178,14 @@ impl StatisticsCollector {
     }
 
     /// Estimate selectivity for range
-    pub async fn estimate_range_selectivity(&self, schema: &str, table: &str, column: &str, low: Option<&serde_json::Value>, high: Option<&serde_json::Value>) -> f64 {
+    pub async fn estimate_range_selectivity(
+        &self,
+        schema: &str,
+        table: &str,
+        column: &str,
+        low: Option<&serde_json::Value>,
+        high: Option<&serde_json::Value>,
+    ) -> f64 {
         if let Some(col_stats) = self.get_column_stats(schema, table, column).await {
             if !col_stats.histogram_bounds.is_empty() {
                 let buckets = col_stats.histogram_bounds.len() - 1;

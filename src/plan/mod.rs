@@ -1,7 +1,7 @@
 //! Query Plan Module - Query plan analysis and visualization
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use serde::{Serialize, Deserialize};
 
 /// Query plan node
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -48,7 +48,7 @@ impl QueryPlan {
     /// Create a plan from SQL (simplified)
     pub fn from_sql(sql: &str) -> Self {
         let sql_lower = sql.to_lowercase();
-        
+
         let mut root = PlanNode {
             id: "1".to_string(),
             node_type: PlanNodeType::Project,
@@ -118,19 +118,17 @@ impl QueryPlan {
                 estimated_cost: 5.0,
                 actual_rows: None,
                 actual_time_ms: None,
-                children: vec![
-                    PlanNode {
-                        id: "3".to_string(),
-                        node_type: PlanNodeType::TableScan,
-                        description: "Table Scan".to_string(),
-                        estimated_rows: 1000,
-                        estimated_cost: 20.0,
-                        actual_rows: None,
-                        actual_time_ms: None,
-                        children: vec![],
-                        properties: HashMap::new(),
-                    },
-                ],
+                children: vec![PlanNode {
+                    id: "3".to_string(),
+                    node_type: PlanNodeType::TableScan,
+                    description: "Table Scan".to_string(),
+                    estimated_rows: 1000,
+                    estimated_cost: 20.0,
+                    actual_rows: None,
+                    actual_time_ms: None,
+                    children: vec![],
+                    properties: HashMap::new(),
+                }],
                 properties: HashMap::new(),
             });
             total_cost += 25.0;
@@ -170,7 +168,9 @@ impl QueryPlan {
         }
 
         if sql_lower.contains("select *") {
-            warnings.push("SELECT * fetches all columns; consider selecting only needed columns".to_string());
+            warnings.push(
+                "SELECT * fetches all columns; consider selecting only needed columns".to_string(),
+            );
         }
 
         Self {
@@ -192,11 +192,7 @@ impl QueryPlan {
         let connector = if is_last { "└── " } else { "├── " };
         output.push_str(&format!(
             "{}{}{} (rows: {}, cost: {:.1})\n",
-            prefix,
-            connector,
-            node.description,
-            node.estimated_rows,
-            node.estimated_cost
+            prefix, connector, node.description, node.estimated_rows, node.estimated_cost
         ));
 
         let new_prefix = format!("{}{}", prefix, if is_last { "    " } else { "│   " });
@@ -230,10 +226,10 @@ impl QueryPlan {
     /// Get optimization suggestions
     pub fn get_suggestions(&self) -> Vec<String> {
         let mut suggestions = self.warnings.clone();
-        
+
         // Add more suggestions based on plan analysis
         self.analyze_node(&self.root, &mut suggestions);
-        
+
         suggestions
     }
 
@@ -246,10 +242,13 @@ impl QueryPlan {
                 ));
             }
             PlanNodeType::NestedLoopJoin if node.estimated_rows > 1000 => {
-                suggestions.push("Nested loop join with large dataset; consider hash join".to_string());
+                suggestions
+                    .push("Nested loop join with large dataset; consider hash join".to_string());
             }
             PlanNodeType::Sort if node.estimated_rows > 10000 => {
-                suggestions.push("Large sort operation; consider adding index for ORDER BY columns".to_string());
+                suggestions.push(
+                    "Large sort operation; consider adding index for ORDER BY columns".to_string(),
+                );
             }
             _ => {}
         }

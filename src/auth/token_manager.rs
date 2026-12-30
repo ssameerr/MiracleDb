@@ -1,13 +1,13 @@
 //! Token Manager - Issue, verify, refresh, and revoke PQTokens
 
-use std::sync::Arc;
+use chrono::{DateTime, Utc};
 use std::collections::HashMap;
+use std::sync::Arc;
 use tokio::sync::RwLock;
 use uuid::Uuid;
-use chrono::{DateTime, Utc};
 
-use crate::security::pqc::{PqcProvider, KyberKeyPair, DilithiumKeyPair};
-use super::pqtoken::{PqToken, PqTokenClaims, TokenType, TokenError, Scope};
+use super::pqtoken::{PqToken, PqTokenClaims, Scope, TokenError, TokenType};
+use crate::security::pqc::{DilithiumKeyPair, KyberKeyPair, PqcProvider};
 
 /// Server key pair for signing/verifying tokens
 pub struct ServerKeys {
@@ -23,10 +23,12 @@ pub struct ServerKeys {
 
 impl ServerKeys {
     pub fn generate(pqc: &PqcProvider) -> Result<Self, TokenError> {
-        let kyber = pqc.generate_kyber_keypair()
-            .map_err(|e| TokenError::CryptoError(format!("Failed to generate Kyber keypair: {:?}", e)))?;
-        let dilithium = pqc.generate_dilithium_keypair()
-            .map_err(|e| TokenError::CryptoError(format!("Failed to generate Dilithium keypair: {:?}", e)))?;
+        let kyber = pqc.generate_kyber_keypair().map_err(|e| {
+            TokenError::CryptoError(format!("Failed to generate Kyber keypair: {:?}", e))
+        })?;
+        let dilithium = pqc.generate_dilithium_keypair().map_err(|e| {
+            TokenError::CryptoError(format!("Failed to generate Dilithium keypair: {:?}", e))
+        })?;
 
         Ok(Self {
             kyber,
@@ -167,19 +169,22 @@ impl TokenManager {
         // Track refresh token
         {
             let mut refresh_tokens = self.refresh_tokens.write().await;
-            refresh_tokens.insert(refresh_claims.jti, RefreshTokenEntry {
-                token_id: refresh_claims.jti,
-                user_id: user_id.to_string(),
-                device_hash,
-                created_at: Utc::now(),
-                last_used: Utc::now(),
-                use_count: 0,
-                child_tokens: vec![access_claims.jti],
-            });
+            refresh_tokens.insert(
+                refresh_claims.jti,
+                RefreshTokenEntry {
+                    token_id: refresh_claims.jti,
+                    user_id: user_id.to_string(),
+                    device_hash,
+                    created_at: Utc::now(),
+                    last_used: Utc::now(),
+                    use_count: 0,
+                    child_tokens: vec![access_claims.jti],
+                },
+            );
         }
 
-        let expires_at = DateTime::from_timestamp(access_claims.exp, 0)
-            .unwrap_or_else(|| Utc::now());
+        let expires_at =
+            DateTime::from_timestamp(access_claims.exp, 0).unwrap_or_else(|| Utc::now());
 
         Ok(TokenBundle {
             access_token: access_token.to_base64url(),
@@ -255,7 +260,9 @@ impl TokenManager {
         device_fingerprint: &[u8],
     ) -> Result<TokenBundle, TokenError> {
         // Verify refresh token
-        let claims = self.verify_with_device(refresh_token_str, device_fingerprint).await?;
+        let claims = self
+            .verify_with_device(refresh_token_str, device_fingerprint)
+            .await?;
 
         // Check it's actually a refresh token
         let token = PqToken::from_base64url(refresh_token_str)?;
@@ -279,35 +286,37 @@ impl TokenManager {
         let scopes = claims.scopes.clone();
 
         // Issue new tokens
-        self.issue_tokens(
-            &claims.sub,
-            scopes,
-            device_fingerprint,
-            claims.trust_score,
-        ).await
+        self.issue_tokens(&claims.sub, scopes, device_fingerprint, claims.trust_score)
+            .await
     }
 
     /// Revoke a token
     pub async fn revoke(&self, token_id: Uuid, reason: &str) -> Result<(), TokenError> {
         let mut revocations = self.revocations.write().await;
-        revocations.insert(token_id, RevocationEntry {
+        revocations.insert(
             token_id,
-            revoked_at: Utc::now(),
-            reason: reason.to_string(),
-            original_exp: Utc::now() + chrono::Duration::days(30), // Cleanup after 30 days
-        });
+            RevocationEntry {
+                token_id,
+                revoked_at: Utc::now(),
+                reason: reason.to_string(),
+                original_exp: Utc::now() + chrono::Duration::days(30), // Cleanup after 30 days
+            },
+        );
 
         // Also revoke from refresh tokens if it's a refresh token
         let mut refresh_tokens = self.refresh_tokens.write().await;
         if let Some(entry) = refresh_tokens.remove(&token_id) {
             // Revoke all child tokens
             for child_id in entry.child_tokens {
-                revocations.insert(child_id, RevocationEntry {
-                    token_id: child_id,
-                    revoked_at: Utc::now(),
-                    reason: format!("Parent refresh token revoked: {}", reason),
-                    original_exp: Utc::now() + chrono::Duration::days(1),
-                });
+                revocations.insert(
+                    child_id,
+                    RevocationEntry {
+                        token_id: child_id,
+                        revoked_at: Utc::now(),
+                        reason: format!("Parent refresh token revoked: {}", reason),
+                        original_exp: Utc::now() + chrono::Duration::days(1),
+                    },
+                );
             }
         }
 
@@ -315,7 +324,11 @@ impl TokenManager {
     }
 
     /// Revoke all tokens for a user
-    pub async fn revoke_all_for_user(&self, user_id: &str, reason: &str) -> Result<u32, TokenError> {
+    pub async fn revoke_all_for_user(
+        &self,
+        user_id: &str,
+        reason: &str,
+    ) -> Result<u32, TokenError> {
         let mut refresh_tokens = self.refresh_tokens.write().await;
         let mut revocations = self.revocations.write().await;
 
@@ -328,21 +341,27 @@ impl TokenManager {
 
         for (token_id, child_tokens) in tokens_to_remove {
             refresh_tokens.remove(&token_id);
-            revocations.insert(token_id, RevocationEntry {
+            revocations.insert(
                 token_id,
-                revoked_at: Utc::now(),
-                reason: reason.to_string(),
-                original_exp: Utc::now() + chrono::Duration::days(30),
-            });
+                RevocationEntry {
+                    token_id,
+                    revoked_at: Utc::now(),
+                    reason: reason.to_string(),
+                    original_exp: Utc::now() + chrono::Duration::days(30),
+                },
+            );
             count += 1;
 
             for child_id in child_tokens {
-                revocations.insert(child_id, RevocationEntry {
-                    token_id: child_id,
-                    revoked_at: Utc::now(),
-                    reason: format!("User tokens revoked: {}", reason),
-                    original_exp: Utc::now() + chrono::Duration::days(1),
-                });
+                revocations.insert(
+                    child_id,
+                    RevocationEntry {
+                        token_id: child_id,
+                        revoked_at: Utc::now(),
+                        reason: format!("User tokens revoked: {}", reason),
+                        original_exp: Utc::now() + chrono::Duration::days(1),
+                    },
+                );
                 count += 1;
             }
         }
@@ -368,12 +387,15 @@ impl TokenManager {
         let mut prev = self.previous_keys.write().await;
         let mut curr = self.current_keys.write().await;
 
-        *prev = Some(std::mem::replace(&mut *curr, ServerKeys {
-            kyber: new_keys.kyber,
-            dilithium: new_keys.dilithium,
-            version: new_version,
-            created_at: Utc::now(),
-        }));
+        *prev = Some(std::mem::replace(
+            &mut *curr,
+            ServerKeys {
+                kyber: new_keys.kyber,
+                dilithium: new_keys.dilithium,
+                version: new_version,
+                created_at: Utc::now(),
+            },
+        ));
 
         Ok(new_version)
     }
@@ -431,12 +453,15 @@ mod tests {
     async fn test_issue_and_verify() {
         let manager = TokenManager::new("test-issuer").unwrap();
 
-        let bundle = manager.issue_tokens(
-            "user123",
-            vec![Scope::new("users", "read")],
-            b"device-fingerprint-123",
-            0.95,
-        ).await.unwrap();
+        let bundle = manager
+            .issue_tokens(
+                "user123",
+                vec![Scope::new("users", "read")],
+                b"device-fingerprint-123",
+                0.95,
+            )
+            .await
+            .unwrap();
 
         assert!(!bundle.access_token.is_empty());
         assert!(!bundle.refresh_token.is_empty());
@@ -451,25 +476,21 @@ mod tests {
     async fn test_device_binding() {
         let manager = TokenManager::new("test-issuer").unwrap();
 
-        let bundle = manager.issue_tokens(
-            "user123",
-            vec![],
-            b"device-fingerprint-123",
-            1.0,
-        ).await.unwrap();
+        let bundle = manager
+            .issue_tokens("user123", vec![], b"device-fingerprint-123", 1.0)
+            .await
+            .unwrap();
 
         // Correct device
-        let result = manager.verify_with_device(
-            &bundle.access_token,
-            b"device-fingerprint-123",
-        ).await;
+        let result = manager
+            .verify_with_device(&bundle.access_token, b"device-fingerprint-123")
+            .await;
         assert!(result.is_ok());
 
         // Wrong device
-        let result = manager.verify_with_device(
-            &bundle.access_token,
-            b"different-device",
-        ).await;
+        let result = manager
+            .verify_with_device(&bundle.access_token, b"different-device")
+            .await;
         assert!(matches!(result, Err(TokenError::DeviceMismatch)));
     }
 
@@ -477,12 +498,10 @@ mod tests {
     async fn test_revocation() {
         let manager = TokenManager::new("test-issuer").unwrap();
 
-        let bundle = manager.issue_tokens(
-            "user123",
-            vec![],
-            b"device",
-            1.0,
-        ).await.unwrap();
+        let bundle = manager
+            .issue_tokens("user123", vec![], b"device", 1.0)
+            .await
+            .unwrap();
 
         // Verify works before revocation
         let claims = manager.verify(&bundle.access_token).await.unwrap();
