@@ -50,43 +50,66 @@ impl Differ {
         let old_obj = old.as_object();
         let new_obj = new.as_object();
 
-        if let (Some(old_map), Some(new_map)) = (old_obj, new_obj) {
-            let all_keys: HashSet<_> = old_map.keys().chain(new_map.keys()).collect();
+        match (old_obj, new_obj) {
+            (Some(old_map), Some(new_map)) => {
+                let all_keys: HashSet<_> = old_map.keys().chain(new_map.keys()).collect();
 
-            for key in all_keys {
-                let old_val = old_map.get(key);
-                let new_val = new_map.get(key);
+                for key in all_keys {
+                    let old_val = old_map.get(key);
+                    let new_val = new_map.get(key);
 
-                match (old_val, new_val) {
-                    (None, Some(v)) => {
-                        diffs.push(FieldDiff {
-                            field: key.clone(),
-                            old_value: None,
-                            new_value: Some(v.clone()),
-                            diff_type: DiffType::Added,
-                        });
-                    }
-                    (Some(v), None) => {
-                        diffs.push(FieldDiff {
-                            field: key.clone(),
-                            old_value: Some(v.clone()),
-                            new_value: None,
-                            diff_type: DiffType::Removed,
-                        });
-                    }
-                    (Some(old_v), Some(new_v)) => {
-                        if old_v != new_v {
+                    match (old_val, new_val) {
+                        (None, Some(v)) => {
                             diffs.push(FieldDiff {
                                 field: key.clone(),
-                                old_value: Some(old_v.clone()),
-                                new_value: Some(new_v.clone()),
-                                diff_type: DiffType::Modified,
+                                old_value: None,
+                                new_value: Some(v.clone()),
+                                diff_type: DiffType::Added,
                             });
                         }
+                        (Some(v), None) => {
+                            diffs.push(FieldDiff {
+                                field: key.clone(),
+                                old_value: Some(v.clone()),
+                                new_value: None,
+                                diff_type: DiffType::Removed,
+                            });
+                        }
+                        (Some(old_v), Some(new_v)) => {
+                            if old_v != new_v {
+                                diffs.push(FieldDiff {
+                                    field: key.clone(),
+                                    old_value: Some(old_v.clone()),
+                                    new_value: Some(new_v.clone()),
+                                    diff_type: DiffType::Modified,
+                                });
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
+            (None, Some(new_map)) if old.is_null() => {
+                for (key, new_v) in new_map {
+                    diffs.push(FieldDiff {
+                        field: key.clone(),
+                        old_value: None,
+                        new_value: Some(new_v.clone()),
+                        diff_type: DiffType::Added,
+                    });
+                }
+            }
+            (Some(old_map), None) if new.is_null() => {
+                for (key, old_v) in old_map {
+                    diffs.push(FieldDiff {
+                        field: key.clone(),
+                        old_value: Some(old_v.clone()),
+                        new_value: None,
+                        diff_type: DiffType::Removed,
+                    });
+                }
+            }
+            _ => {}
         }
 
         diffs
@@ -226,6 +249,67 @@ pub enum PatchOperation {
     },
 }
 
+/// Apply a sequence of patch operations to a slice of JSON row objects.
+pub fn apply_patch(
+    base_rows: &[serde_json::Value],
+    patch: &[PatchOperation],
+) -> Result<Vec<serde_json::Value>, String> {
+    let mut rows = base_rows.to_vec();
+
+    for op in patch {
+        match op {
+            PatchOperation::Insert { values } => {
+                let map: serde_json::Map<String, serde_json::Value> = values
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                rows.push(serde_json::Value::Object(map));
+            }
+            PatchOperation::Update {
+                key_field,
+                key_value,
+                updates,
+            } => {
+                let row = rows
+                    .iter_mut()
+                    .find(|r| r.get(key_field) == Some(key_value))
+                    .ok_or_else(|| {
+                        format!(
+                            "Cannot update missing row where {} = {}",
+                            key_field, key_value
+                        )
+                    })?;
+                let obj = row.as_object_mut().ok_or_else(|| {
+                    format!(
+                        "Row where {} = {} is not a JSON object",
+                        key_field, key_value
+                    )
+                })?;
+                for (k, v) in updates {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+            PatchOperation::Delete {
+                key_field,
+                key_value,
+            } => {
+                let pos = rows
+                    .iter()
+                    .position(|r| r.get(key_field) == Some(key_value))
+                    .ok_or_else(|| {
+                        format!(
+                            "Cannot delete missing row where {} = {}",
+                            key_field, key_value
+                        )
+                    })?;
+                rows.remove(pos);
+            }
+        }
+    }
+
+    Ok(rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,5 +338,49 @@ mod tests {
         assert_eq!(diff.added, 1);
         assert_eq!(diff.removed, 1);
         assert_eq!(diff.modified, 1);
+    }
+
+    #[test]
+    fn test_diff_and_apply_patch_roundtrip() {
+        let base_rows = vec![
+            serde_json::json!({"id": "1", "name": "Alice", "role": "user"}),
+            serde_json::json!({"id": "2", "name": "Bob", "role": "user"}),
+            serde_json::json!({"id": "3", "name": "Carol", "role": "admin"}),
+        ];
+        let target_rows = vec![
+            serde_json::json!({"id": "1", "name": "Alice", "role": "editor"}),
+            serde_json::json!({"id": "3", "name": "Carol", "role": "admin"}),
+            serde_json::json!({"id": "4", "name": "Dave", "role": "viewer"}),
+        ];
+
+        let diff = Differ::diff_tables(&base_rows, &target_rows, "id");
+        assert_eq!(diff.added, 1);
+        assert_eq!(diff.removed, 1);
+        assert_eq!(diff.modified, 1);
+        assert_eq!(diff.unchanged, 1);
+
+        let patch = Differ::generate_patch(&diff, "id");
+        let patched = apply_patch(&base_rows, &patch).expect("apply_patch should succeed");
+
+        let to_map = |rows: &[serde_json::Value]| -> HashMap<String, serde_json::Value> {
+            rows.iter()
+                .map(|r| (r["id"].as_str().unwrap().to_string(), r.clone()))
+                .collect()
+        };
+        assert_eq!(to_map(&patched), to_map(&target_rows));
+
+        // Missing target key produces an error for Update and Delete
+        let bad_update = vec![PatchOperation::Update {
+            key_field: "id".to_string(),
+            key_value: serde_json::json!("999"),
+            updates: HashMap::new(),
+        }];
+        assert!(apply_patch(&base_rows, &bad_update).is_err());
+
+        let bad_delete = vec![PatchOperation::Delete {
+            key_field: "id".to_string(),
+            key_value: serde_json::json!("999"),
+        }];
+        assert!(apply_patch(&base_rows, &bad_delete).is_err());
     }
 }

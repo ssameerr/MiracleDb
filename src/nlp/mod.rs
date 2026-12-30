@@ -213,8 +213,193 @@ impl NLPEngine {
         }
     }
 
+    /// Detect language using Unicode script inspection and Latin stopword scoring.
+    pub fn detect_language(&self, text: &str) -> String {
+        let mut cyrillic = 0usize;
+        let mut cjk = 0usize;
+        let mut kana = 0usize;
+        let mut arabic = 0usize;
+        let mut hangul = 0usize;
+        let mut devanagari = 0usize;
+        let mut latin = 0usize;
+
+        for ch in text.chars() {
+            let cp = ch as u32;
+            match cp {
+                0x0400..=0x052F => cyrillic += 1,
+                0x3040..=0x30FF | 0x31F0..=0x31FF => kana += 1,
+                0x4E00..=0x9FFF | 0x3400..=0x4DBF => cjk += 1,
+                0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF => arabic += 1,
+                0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x3130..=0x318F => hangul += 1,
+                0x0900..=0x097F => devanagari += 1,
+                _ if ch.is_alphabetic() => latin += 1,
+                _ => {}
+            }
+        }
+
+        let ja_score = if kana > 0 { kana + cjk } else { 0 };
+        let zh_score = if kana == 0 { cjk } else { 0 };
+
+        let script_scores = [
+            ("ja", ja_score),
+            ("zh", zh_score),
+            ("ru", cyrillic),
+            ("ar", arabic),
+            ("ko", hangul),
+            ("hi", devanagari),
+        ];
+
+        if let Some(&(lang, count)) = script_scores.iter().max_by_key(|&&(_, c)| c) {
+            if count > 0 && count >= latin {
+                return lang.to_string();
+            }
+        }
+
+        let tokens = self.tokenize(text);
+        let stopword_sets: [(&str, &[&str]); 6] = [
+            (
+                "en",
+                &[
+                    "the", "and", "is", "are", "was", "were", "have", "has", "that", "this",
+                    "with", "for", "from", "not", "but", "you", "they", "will", "would", "can",
+                    "of", "to", "in", "on", "it", "be", "at",
+                ],
+            ),
+            (
+                "es",
+                &[
+                    "el", "la", "los", "las", "un", "una", "es", "son", "fue", "que", "y", "en",
+                    "por", "para", "con", "del", "al", "como", "pero", "más", "sus", "esta",
+                    "este", "no", "se", "su", "de",
+                ],
+            ),
+            (
+                "fr",
+                &[
+                    "le", "la", "les", "un", "une", "des", "est", "sont", "dans", "pour", "avec",
+                    "sur", "pas", "plus", "que", "qui", "mais", "vous", "nous", "il", "elle",
+                    "ils", "ce", "cette", "et", "du", "au", "aux", "par",
+                ],
+            ),
+            (
+                "de",
+                &[
+                    "der", "die", "das", "ein", "eine", "und", "ist", "sind", "war", "nicht",
+                    "mit", "für", "von", "auf", "den", "dem", "des", "zu", "im", "am", "wie",
+                    "aber", "auch", "nach", "über", "wir", "sie", "ich", "es",
+                ],
+            ),
+            (
+                "pt",
+                &[
+                    "o", "os", "as", "um", "uma", "é", "são", "foi", "não", "que", "em", "para",
+                    "com", "por", "dos", "das", "do", "da", "no", "na", "como", "mas", "mais",
+                    "seu", "sua", "isso", "este", "esta", "e", "de",
+                ],
+            ),
+            (
+                "it",
+                &[
+                    "il", "lo", "la", "gli", "le", "un", "uno", "una", "è", "sono", "che", "di",
+                    "del", "della", "dei", "delle", "in", "con", "per", "non", "ma", "più",
+                    "come", "anche", "questo", "questa", "suo", "sua", "si", "e", "da", "al",
+                    "alla",
+                ],
+            ),
+        ];
+
+        let mut best_lang = "en";
+        let mut best_score = 0usize;
+        for (lang, words) in stopword_sets {
+            let score = tokens.iter().filter(|t| words.contains(&t.as_str())).count();
+            if score > best_score {
+                best_score = score;
+                best_lang = lang;
+            }
+        }
+
+        best_lang.to_string()
+    }
+
+    /// Extractive text summarization using term-frequency scoring over non-stopwords.
+    /// Returns up to `max_sentences` highest-scoring sentences in their original order.
+    pub fn summarize(&self, text: &str, max_sentences: usize) -> String {
+        if max_sentences == 0 || text.trim().is_empty() {
+            return String::new();
+        }
+
+        let mut sentences: Vec<String> = Vec::new();
+        let mut current = String::new();
+        for ch in text.chars() {
+            current.push(ch);
+            if matches!(ch, '.' | '!' | '?' | '。' | '！' | '？') {
+                let trimmed = current.trim();
+                if !trimmed.is_empty() {
+                    sentences.push(trimmed.to_string());
+                }
+                current.clear();
+            }
+        }
+        let tail = current.trim();
+        if !tail.is_empty() {
+            sentences.push(tail.to_string());
+        }
+
+        if sentences.len() <= max_sentences {
+            return sentences.join(" ");
+        }
+
+        let mut tf: HashMap<String, usize> = HashMap::new();
+        let sentence_tokens: Vec<Vec<String>> = sentences
+            .iter()
+            .map(|s| {
+                let tokens = self.remove_stop_words(&self.tokenize(s));
+                for token in &tokens {
+                    *tf.entry(token.clone()).or_insert(0) += 1;
+                }
+                tokens
+            })
+            .collect();
+
+        if tf.is_empty() {
+            return sentences[..max_sentences].join(" ");
+        }
+
+        let mut scored: Vec<(usize, f32)> = sentence_tokens
+            .iter()
+            .enumerate()
+            .map(|(idx, tokens)| {
+                if tokens.is_empty() {
+                    (idx, 0.0)
+                } else {
+                    let total: usize = tokens.iter().map(|t| *tf.get(t).unwrap_or(&0)).sum();
+                    (idx, total as f32 / tokens.len() as f32)
+                }
+            })
+            .collect();
+
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        let mut selected_indices: Vec<usize> = scored
+            .into_iter()
+            .take(max_sentences)
+            .map(|(idx, _)| idx)
+            .collect();
+        selected_indices.sort_unstable();
+
+        selected_indices
+            .into_iter()
+            .map(|idx| sentences[idx].as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     /// Chunk text for RAG (Retrieval Augmented Generation)
     pub fn chunk_text(&self, text: &str, chunk_size: usize, overlap: usize) -> Vec<String> {
+        if chunk_size == 0 {
+            return Vec::new();
+        }
+        let step = chunk_size.saturating_sub(overlap).max(1);
         let words: Vec<&str> = text.split_whitespace().collect();
         let mut chunks = Vec::new();
         let mut i = 0;
@@ -223,7 +408,10 @@ impl NLPEngine {
             let end = (i + chunk_size).min(words.len());
             let chunk = words[i..end].join(" ");
             chunks.push(chunk);
-            i += chunk_size - overlap;
+            if end == words.len() {
+                break;
+            }
+            i += step;
         }
 
         chunks
@@ -272,11 +460,13 @@ impl NLPEngine {
         let entities = self.extract_entities(text);
         let sentiment = Some(self.analyze_sentiment(text));
 
+        let language = Some(self.detect_language(text));
+
         NLPResult {
             tokens,
             entities,
             sentiment,
-            language: Some("en".to_string()),
+            language,
         }
     }
 }
@@ -342,6 +532,74 @@ mod tests {
         let engine = NLPEngine::new();
         let result = engine.process("Hello world");
         assert_eq!(result.language, Some("en".to_string()));
+    }
+
+    #[test]
+    fn test_detect_language_scripts_and_stopwords() {
+        let engine = NLPEngine::new();
+
+        // Unicode scripts
+        assert_eq!(engine.detect_language("Привет мир"), "ru");
+        assert_eq!(engine.detect_language("你好世界"), "zh");
+        assert_eq!(engine.detect_language("日本語のテストです"), "ja");
+        assert_eq!(engine.detect_language("مرحبا بالعالم"), "ar");
+        assert_eq!(engine.detect_language("안녕하세요 세계"), "ko");
+        assert_eq!(engine.detect_language("नमस्ते दुनिया"), "hi");
+
+        // Latin stopwords
+        assert_eq!(
+            engine.detect_language("The quick brown fox is jumping over the lazy dog"),
+            "en"
+        );
+        assert_eq!(
+            engine.detect_language("El sistema es rápido y seguro para los usuarios del banco"),
+            "es"
+        );
+        assert_eq!(
+            engine.detect_language("Le moteur est dans les fichiers avec pour nous une bonne vue"),
+            "fr"
+        );
+        assert_eq!(
+            engine.detect_language("Der Motor ist nicht mit dem Auto und die Straße war lang"),
+            "de"
+        );
+        assert_eq!(
+            engine.detect_language("O sistema não é bom para os dados do usuário e da equipe"),
+            "pt"
+        );
+        assert_eq!(
+            engine.detect_language("Il motore non è con gli utenti che sono della città"),
+            "it"
+        );
+
+        // chunk_text guard against chunk_size <= overlap
+        let chunks = engine.chunk_text("one two three four", 2, 2);
+        assert_eq!(chunks, vec!["one two", "two three", "three four"]);
+        let chunks_over = engine.chunk_text("one two three", 2, 5);
+        assert_eq!(chunks_over, vec!["one two", "two three"]);
+        assert!(engine.chunk_text("one two", 0, 0).is_empty());
+    }
+
+    #[test]
+    fn test_extractive_summarize_picks_key_sentences() {
+        let engine = NLPEngine::new();
+        let text = "Database indexing accelerates query performance significantly. \
+                    Bananas grow on tropical plants in warm regions. \
+                    Careful indexing keeps query execution fast under heavy database load. \
+                    Query performance relies directly on reliable database indexing.";
+
+        let summary = engine.summarize(text, 2);
+        assert!(summary.contains("Database indexing"));
+        assert!(!summary.contains("Bananas"));
+        // Verify original sentence order is preserved
+        let pos_first = summary.find("Database indexing").unwrap();
+        let pos_later = summary
+            .find("Careful indexing")
+            .or_else(|| summary.find("Query performance relies"))
+            .unwrap();
+        assert!(pos_first < pos_later);
+        assert_eq!(engine.summarize(text, 0), "");
+        assert_eq!(engine.summarize("Single sentence.", 3), "Single sentence.");
     }
 }
 

@@ -158,6 +158,109 @@ impl MigrationManager {
         results
     }
 
+    /// Apply a single migration against the provided engine
+    pub async fn apply_with_engine(
+        &self,
+        version: u64,
+        engine: &crate::engine::MiracleEngine,
+    ) -> MigrationResult {
+        let migration = {
+            let migrations = self.migrations.read().await;
+            match migrations.iter().find(|m| m.version == version) {
+                Some(m) => m.clone(),
+                None => {
+                    return MigrationResult::Error {
+                        version,
+                        error: "Migration not found".to_string(),
+                    }
+                }
+            }
+        };
+
+        {
+            let applied = self.applied.read().await;
+            if applied.contains_key(&version) {
+                return MigrationResult::AlreadyApplied(version);
+            }
+        }
+
+        if let Err(error) = execute_sql_statements(engine, &migration.up_sql).await {
+            return MigrationResult::Error { version, error };
+        }
+
+        let record = MigrationRecord {
+            version,
+            name: migration.name.clone(),
+            applied_at: chrono::Utc::now().timestamp(),
+            checksum: migration.checksum.clone(),
+        };
+
+        let mut applied = self.applied.write().await;
+        applied.insert(version, record);
+
+        MigrationResult::Applied(version)
+    }
+
+    /// Rollback a migration against the provided engine
+    pub async fn rollback_with_engine(
+        &self,
+        version: u64,
+        engine: &crate::engine::MiracleEngine,
+    ) -> MigrationResult {
+        {
+            let applied = self.applied.read().await;
+            if !applied.contains_key(&version) {
+                return MigrationResult::Error {
+                    version,
+                    error: "Migration not applied".to_string(),
+                };
+            }
+        }
+
+        let migration = {
+            let migrations = self.migrations.read().await;
+            match migrations.iter().find(|m| m.version == version) {
+                Some(m) => m.clone(),
+                None => {
+                    return MigrationResult::Error {
+                        version,
+                        error: "Migration not found".to_string(),
+                    }
+                }
+            }
+        };
+
+        if let Err(error) = execute_sql_statements(engine, &migration.down_sql).await {
+            return MigrationResult::Error { version, error };
+        }
+
+        let mut applied = self.applied.write().await;
+        applied.remove(&version);
+
+        MigrationResult::Applied(version)
+    }
+
+    /// Apply all pending migrations against the provided engine
+    pub async fn migrate_with_engine(
+        &self,
+        engine: &crate::engine::MiracleEngine,
+    ) -> Vec<MigrationResult> {
+        let pending = self.pending().await;
+        let mut results = Vec::new();
+
+        for migration in pending {
+            let result = self.apply_with_engine(migration.version, engine).await;
+            let is_error = matches!(result, MigrationResult::Error { .. });
+            results.push(result);
+
+            if is_error {
+                break; // Stop on first error
+            }
+        }
+
+        results
+    }
+
     /// Rollback to a specific version
     pub async fn rollback_to(&self, target_version: u64) -> Vec<MigrationResult> {
         let applied = self.applied.read().await;
@@ -218,6 +321,26 @@ impl Default for MigrationManager {
     }
 }
 
+async fn execute_sql_statements(
+    engine: &crate::engine::MiracleEngine,
+    sql: &str,
+) -> Result<(), String> {
+    for stmt in sql.split(';') {
+        let stmt = stmt.trim();
+        if stmt.is_empty() {
+            continue;
+        }
+        engine
+            .query(stmt)
+            .await
+            .map_err(|e| e.to_string())?
+            .collect()
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Create migration helper
 pub fn create_migration(version: u64, name: &str, up: &str, down: &str) -> Migration {
     use sha2::{Digest, Sha256};
@@ -265,5 +388,44 @@ mod tests {
 
         let version = manager.current_version().await;
         assert_eq!(version, Some(2));
+    }
+
+    #[tokio::test]
+    async fn test_migration_apply_and_rollback_with_engine() {
+        let engine = crate::engine::MiracleEngine::new().await.unwrap();
+        let manager = MigrationManager::new();
+
+        let migration = create_migration(
+            1,
+            "create_migrated_items",
+            "CREATE TABLE migrated_items (id INT, label VARCHAR); INSERT INTO migrated_items VALUES (1, 'one');",
+            "DROP TABLE migrated_items",
+        );
+        manager.register(migration).await;
+
+        let apply_results = manager.migrate_with_engine(&engine).await;
+        assert_eq!(apply_results.len(), 1);
+        assert!(matches!(apply_results[0], MigrationResult::Applied(1)));
+        assert_eq!(manager.current_version().await, Some(1));
+
+        let batches = engine
+            .query("SELECT id, label FROM migrated_items")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        let total_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
+        assert_eq!(total_rows, 1);
+
+        let rollback_result = manager.rollback_with_engine(1, &engine).await;
+        assert!(matches!(rollback_result, MigrationResult::Applied(1)));
+        assert_eq!(manager.current_version().await, None);
+
+        let query_after_rollback = engine.query("SELECT id FROM migrated_items").await;
+        assert!(
+            query_after_rollback.is_err(),
+            "expected table migrated_items to be dropped after rollback"
+        );
     }
 }

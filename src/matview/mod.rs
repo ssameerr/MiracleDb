@@ -206,6 +206,50 @@ impl MaterializedViewManager {
         })
     }
 
+    /// Refresh a materialized view by executing its SQL query against the engine
+    /// and recording real row count and memory size metrics.
+    pub async fn refresh_with_engine(
+        &self,
+        schema: &str,
+        name: &str,
+        engine: &crate::engine::MiracleEngine,
+    ) -> Result<MaterializedView, String> {
+        let key = format!("{}.{}", schema, name);
+
+        let query = {
+            let mviews = self.mviews.read().await;
+            mviews
+                .get(&key)
+                .map(|mv| mv.query.clone())
+                .ok_or_else(|| format!("Materialized view {} not found", key))?
+        };
+
+        let batches = engine
+            .query(&query)
+            .await
+            .map_err(|e| e.to_string())?
+            .collect()
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let row_count: u64 = batches.iter().map(|b| b.num_rows() as u64).sum();
+        let size_bytes: u64 = batches
+            .iter()
+            .map(|b| b.get_array_memory_size() as u64)
+            .sum();
+
+        let mut mviews = self.mviews.write().await;
+        let mview = mviews
+            .get_mut(&key)
+            .ok_or_else(|| format!("Materialized view {} not found", key))?;
+
+        mview.last_refresh = Some(chrono::Utc::now().timestamp());
+        mview.row_count = row_count;
+        mview.size_bytes = size_bytes;
+
+        Ok(mview.clone())
+    }
+
     /// Get views that need refresh
     pub async fn get_needing_refresh(&self) -> Vec<MaterializedView> {
         let mviews = self.mviews.read().await;
@@ -246,3 +290,56 @@ pub struct RefreshResult {
 /// Convenience alias – shorter name used by the Wave 2 OLAP task and external
 /// callers that prefer the abbreviated form.
 pub type MatViewManager = MaterializedViewManager;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arrow::array::{Int32Array, StringArray};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use datafusion::datasource::MemTable;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn test_refresh_with_engine_records_real_row_count_and_size() {
+        let engine = crate::engine::MiracleEngine::new().await.unwrap();
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("name", DataType::Utf8, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int32Array::from(vec![1, 2, 3])),
+                Arc::new(StringArray::from(vec!["alpha", "beta", "gamma"])),
+            ],
+        )
+        .unwrap();
+        let table = MemTable::try_new(schema, vec![vec![batch]]).unwrap();
+        engine
+            .ctx
+            .register_table("mv_items", Arc::new(table))
+            .unwrap();
+
+        let manager = MaterializedViewManager::new();
+        let mv = MaterializedView::new("public", "mv_items_view", "SELECT id, name FROM mv_items");
+        manager.create(mv).await.unwrap();
+
+        let refreshed = manager
+            .refresh_with_engine("public", "mv_items_view", &engine)
+            .await
+            .unwrap();
+
+        assert_eq!(refreshed.row_count, 3);
+        assert!(refreshed.size_bytes > 0);
+        assert_ne!(refreshed.row_count, 1000);
+        assert_ne!(refreshed.size_bytes, 50000);
+        assert!(refreshed.last_refresh.is_some());
+
+        let stored = manager.get("public", "mv_items_view").await.unwrap();
+        assert_eq!(stored.row_count, 3);
+        assert_eq!(stored.size_bytes, refreshed.size_bytes);
+        assert_eq!(stored.last_refresh, refreshed.last_refresh);
+    }
+}
