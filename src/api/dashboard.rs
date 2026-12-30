@@ -79,10 +79,21 @@ impl Default for SslConfig {
 // Dashboard State
 // =============================================================================
 
+const MAX_SLOW_QUERIES: usize = 500;
+const MAX_RETURNED_SLOW_QUERIES: usize = 100;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SlowQueryEntry {
+    pub query: String,
+    pub duration_ms: u64,
+    pub timestamp: String,
+}
+
 pub struct DashboardState {
     pub config: RwLock<DashboardConfig>,
     pub ssl_config: RwLock<SslConfig>,
     pub sessions: RwLock<Vec<Session>>,
+    pub slow_queries: RwLock<Vec<SlowQueryEntry>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -99,6 +110,20 @@ impl DashboardState {
             config: RwLock::new(DashboardConfig::default()),
             ssl_config: RwLock::new(SslConfig::default()),
             sessions: RwLock::new(Vec::new()),
+            slow_queries: RwLock::new(Vec::new()),
+        }
+    }
+
+    pub async fn record_slow_query(&self, query: String, duration_ms: u64) {
+        let mut entries = self.slow_queries.write().await;
+        entries.push(SlowQueryEntry {
+            query,
+            duration_ms,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+        });
+        if entries.len() > MAX_SLOW_QUERIES {
+            let excess = entries.len() - MAX_SLOW_QUERIES;
+            entries.drain(0..excess);
         }
     }
 }
@@ -759,16 +784,15 @@ async fn get_metrics() -> impl IntoResponse {
     }))
 }
 
-async fn get_connections() -> impl IntoResponse {
-    Json(serde_json::json!([
-        { "id": 1, "user": "app", "database": "main", "state": "active", "query": "SELECT ..." },
-    ]))
+async fn get_connections(Extension(state): Extension<Arc<DashboardState>>) -> impl IntoResponse {
+    let sessions = state.sessions.read().await;
+    Json(sessions.clone())
 }
 
-async fn get_slow_queries() -> impl IntoResponse {
-    Json(serde_json::json!([
-        { "query": "SELECT * FROM large_table", "duration_ms": 5000, "timestamp": "2026-01-18T12:00:00Z" },
-    ]))
+async fn get_slow_queries(Extension(state): Extension<Arc<DashboardState>>) -> impl IntoResponse {
+    let entries = state.slow_queries.read().await;
+    let start = entries.len().saturating_sub(MAX_RETURNED_SLOW_QUERIES);
+    Json(entries[start..].to_vec())
 }
 
 async fn generate_cert() -> impl IntoResponse {
@@ -792,6 +816,51 @@ mod tests {
         let config = SslConfig::default();
         assert!(!config.enabled);
         assert_eq!(config.min_tls_version, "1.3");
+    }
+
+    #[tokio::test]
+    async fn test_connections_and_slow_queries_start_empty_and_record() {
+        let state = Arc::new(DashboardState::new());
+
+        let conn_resp = get_connections(Extension(state.clone()))
+            .await
+            .into_response();
+        let conn_bytes = axum::body::to_bytes(conn_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let conn_json: serde_json::Value = serde_json::from_slice(&conn_bytes).unwrap();
+        assert_eq!(conn_json, serde_json::json!([]));
+
+        let slow_resp = get_slow_queries(Extension(state.clone()))
+            .await
+            .into_response();
+        let slow_bytes = axum::body::to_bytes(slow_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let slow_json: serde_json::Value = serde_json::from_slice(&slow_bytes).unwrap();
+        assert_eq!(slow_json, serde_json::json!([]));
+
+        state
+            .record_slow_query("SELECT * FROM events".to_string(), 1234)
+            .await;
+        let recorded = state.slow_queries.read().await;
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].query, "SELECT * FROM events");
+        assert_eq!(recorded[0].duration_ms, 1234);
+        assert!(!recorded[0].timestamp.is_empty());
+        drop(recorded);
+
+        let slow_resp = get_slow_queries(Extension(state.clone()))
+            .await
+            .into_response();
+        let slow_bytes = axum::body::to_bytes(slow_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let slow_json: serde_json::Value = serde_json::from_slice(&slow_bytes).unwrap();
+        let arr = slow_json.as_array().expect("slow queries array");
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["query"], "SELECT * FROM events");
+        assert_eq!(arr[0]["duration_ms"], 1234);
     }
 }
 

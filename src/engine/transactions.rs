@@ -227,6 +227,14 @@ impl TransactionManager {
             .collect()
     }
 
+    /// Return a snapshot of all currently tracked transactions, sorted by ID.
+    pub async fn list_transactions(&self) -> Vec<Transaction> {
+        let txs = self.transactions.read().await;
+        let mut list: Vec<Transaction> = txs.values().cloned().collect();
+        list.sort_by_key(|tx| tx.id);
+        list
+    }
+
     /// Recover state from WAL
     pub async fn recover(&self) -> Result<()> {
         info!("Starting transaction recovery from WAL");

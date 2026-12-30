@@ -1201,8 +1201,39 @@ struct LockInfo {
     granted: bool,
 }
 
-async fn list_locks(Extension(_engine): Extension<Arc<MiracleEngine>>) -> Json<Vec<LockInfo>> {
-    Json(vec![])
+async fn list_locks(Extension(engine): Extension<Arc<MiracleEngine>>) -> Json<Vec<LockInfo>> {
+    use crate::engine::TransactionState;
+
+    let txs = engine.tx_manager.list_transactions().await;
+    let mut locks = Vec::new();
+
+    for tx in txs {
+        if tx.state != TransactionState::Active {
+            continue;
+        }
+        let pid = tx.id as u32;
+        if tx.modified_tables.is_empty() {
+            locks.push(LockInfo {
+                pid,
+                lock_type: "transactionid".to_string(),
+                relation: tx.id.to_string(),
+                mode: "ExclusiveLock".to_string(),
+                granted: true,
+            });
+        } else {
+            for table in tx.modified_tables {
+                locks.push(LockInfo {
+                    pid,
+                    lock_type: "relation".to_string(),
+                    relation: table,
+                    mode: "RowExclusiveLock".to_string(),
+                    granted: true,
+                });
+            }
+        }
+    }
+
+    Json(locks)
 }
 
 #[derive(Serialize)]
@@ -1219,21 +1250,9 @@ async fn get_stats(Extension(engine): Extension<Arc<MiracleEngine>>) -> Json<Sta
     // Get real statistics from engine
     let session_count = engine.session_manager.session_count().await;
 
-    // Get memory usage (approximate)
-    let memory_mb = {
-        // Use sysinfo if available, otherwise estimate
-        #[cfg(all(feature = "sysinfo", not(feature = "")))]
-        {
-            // Would use sysinfo crate here
-            256
-        }
-        #[cfg(not(all(feature = "sysinfo", not(feature = ""))))]
-        {
-            // Estimate based on table cache size
-            let tables = engine.table_cache.read().await.len();
-            (tables * 10 + 64) as u64 // Rough estimate: 10MB per table + base
-        }
-    };
+    // Estimate memory usage based on table cache size
+    let tables = engine.table_cache.read().await.len();
+    let memory_mb = (tables * 10 + 64) as u64; // Rough estimate: 10MB per table + base
 
     Json(StatsInfo {
         total_queries: engine.stats.get_total_queries(),
@@ -1254,13 +1273,24 @@ struct CacheStats {
     evictions: u64,
 }
 
-async fn get_cache_stats(Extension(_engine): Extension<Arc<MiracleEngine>>) -> Json<CacheStats> {
+async fn get_cache_stats(Extension(engine): Extension<Arc<MiracleEngine>>) -> Json<CacheStats> {
+    let cache_hits = engine
+        .stats
+        .cache_hits
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let cache_misses = engine
+        .stats
+        .cache_misses
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let cached_tables = engine.table_cache.read().await.len() as u64;
+
     Json(CacheStats {
-        buffer_pool_size_mb: 128,
-        cache_hits: 45000,
-        cache_misses: 2500,
-        hit_ratio: 0.947,
-        evictions: 1200,
+        // Estimate derived from cached table entries; evictions are not tracked separately.
+        buffer_pool_size_mb: cached_tables * 10,
+        cache_hits,
+        cache_misses,
+        hit_ratio: engine.stats.get_cache_hit_ratio(),
+        evictions: 0,
     })
 }
 

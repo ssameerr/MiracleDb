@@ -1,7 +1,8 @@
 //! Analyze Module - Table statistics collection
 
+use arrow::array::{Array, Int64Array, UInt64Array};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tokio::sync::RwLock;
 
 /// Column statistics
@@ -110,6 +111,203 @@ impl StatisticsCollector {
         }
     }
 
+    /// Analyze a table using real data from a `MiracleEngine`
+    pub async fn analyze_with_engine(
+        &self,
+        schema: &str,
+        table: &str,
+        options: &AnalyzeOptions,
+        engine: &crate::engine::MiracleEngine,
+    ) -> Result<AnalyzeResult, String> {
+        let start = std::time::Instant::now();
+        let now = chrono::Utc::now().timestamp();
+        let key = format!("{}.{}", schema, table);
+        let escaped = table.replace('"', "\"\"");
+
+        let arrow_schema = engine
+            .get_table_schema(table)
+            .await
+            .ok_or_else(|| format!("Table '{}' not found", table))?;
+
+        let (row_count, batches) = if let Some(limit) = options.sample_size {
+            let count_sql = format!("SELECT COUNT(*) FROM \"{}\"", escaped);
+            let count_batches = engine
+                .query(&count_sql)
+                .await
+                .map_err(|e| e.to_string())?
+                .collect()
+                .await
+                .map_err(|e| e.to_string())?;
+            let exact_count = count_batches
+                .first()
+                .filter(|b| b.num_rows() > 0 && b.num_columns() > 0)
+                .and_then(|b| {
+                    let col = b.column(0);
+                    if let Some(arr) = col.as_any().downcast_ref::<Int64Array>() {
+                        Some(arr.value(0).max(0) as u64)
+                    } else {
+                        col.as_any()
+                            .downcast_ref::<UInt64Array>()
+                            .map(|arr| arr.value(0))
+                    }
+                })
+                .unwrap_or(0);
+
+            let sample_sql = format!("SELECT * FROM \"{}\" LIMIT {}", escaped, limit);
+            let sample_batches = engine
+                .query(&sample_sql)
+                .await
+                .map_err(|e| e.to_string())?
+                .collect()
+                .await
+                .map_err(|e| e.to_string())?;
+            (exact_count, sample_batches)
+        } else {
+            let sql = format!("SELECT * FROM \"{}\"", escaped);
+            let all_batches = engine
+                .query(&sql)
+                .await
+                .map_err(|e| e.to_string())?
+                .collect()
+                .await
+                .map_err(|e| e.to_string())?;
+            let exact_count = all_batches.iter().map(|b| b.num_rows() as u64).sum();
+            (exact_count, all_batches)
+        };
+
+        let sample_rows: u64 = batches.iter().map(|b| b.num_rows() as u64).sum();
+        let sampled_bytes: u64 = batches
+            .iter()
+            .map(|b| b.get_array_memory_size() as u64)
+            .sum();
+        let table_size_bytes = if sample_rows > 0 && row_count > sample_rows {
+            ((sampled_bytes as f64 / sample_rows as f64) * row_count as f64) as u64
+        } else {
+            sampled_bytes
+        };
+
+        let target_columns: Vec<(usize, String)> = arrow_schema
+            .fields()
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| match &options.columns {
+                Some(cols) => cols.iter().any(|c| c == field.name()),
+                None => true,
+            })
+            .map(|(idx, field)| (idx, field.name().clone()))
+            .collect();
+
+        let mut computed_columns = Vec::with_capacity(target_columns.len());
+        for (col_idx, col_name) in target_columns {
+            let mut null_count: u64 = 0;
+            let mut non_null_count: u64 = 0;
+            let mut total_width: u64 = 0;
+            let mut distinct: HashSet<String> = HashSet::new();
+            let mut freq: HashMap<String, u64> = HashMap::new();
+
+            for batch in &batches {
+                let col = batch.column(col_idx);
+                for row_idx in 0..batch.num_rows() {
+                    if col.is_null(row_idx) {
+                        null_count += 1;
+                    } else {
+                        let val = arrow::util::display::array_value_to_string(col, row_idx)
+                            .unwrap_or_default();
+                        non_null_count += 1;
+                        total_width += val.len() as u64;
+                        distinct.insert(val.clone());
+                        *freq.entry(val).or_insert(0) += 1;
+                    }
+                }
+            }
+
+            let null_fraction = if sample_rows > 0 {
+                null_count as f64 / sample_rows as f64
+            } else {
+                0.0
+            };
+            let n_distinct = distinct.len() as f64;
+            let avg_width = if non_null_count > 0 {
+                (total_width / non_null_count) as u32
+            } else {
+                0
+            };
+
+            let mut freq_entries: Vec<(String, u64)> = freq.into_iter().collect();
+            freq_entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            freq_entries.truncate(5);
+
+            let mut most_common_vals = Vec::with_capacity(freq_entries.len());
+            let mut most_common_freqs = Vec::with_capacity(freq_entries.len());
+            for (val, count) in freq_entries {
+                most_common_vals.push(serde_json::Value::String(val));
+                most_common_freqs.push(if sample_rows > 0 {
+                    count as f64 / sample_rows as f64
+                } else {
+                    0.0
+                });
+            }
+
+            computed_columns.push(ColumnStats {
+                column_name: col_name,
+                null_fraction,
+                n_distinct,
+                avg_width,
+                most_common_vals,
+                most_common_freqs,
+                histogram_bounds: Vec::new(),
+                correlation: 0.0,
+            });
+        }
+
+        let columns_analyzed = computed_columns.len() as u32;
+        let mut stats = self.stats.write().await;
+        let table_stats = stats.entry(key.clone()).or_insert_with(|| TableStats {
+            table_name: table.to_string(),
+            schema_name: schema.to_string(),
+            row_count: 0,
+            dead_tuples: 0,
+            table_size_bytes: 0,
+            index_size_bytes: 0,
+            toast_size_bytes: 0,
+            columns: Vec::new(),
+            last_analyze: None,
+            last_autoanalyze: None,
+            analyze_count: 0,
+        });
+
+        table_stats.row_count = row_count;
+        table_stats.table_size_bytes = table_size_bytes;
+        if options.columns.is_some() {
+            for col_stat in computed_columns {
+                if let Some(existing) = table_stats
+                    .columns
+                    .iter_mut()
+                    .find(|c| c.column_name == col_stat.column_name)
+                {
+                    *existing = col_stat;
+                } else {
+                    table_stats.columns.push(col_stat);
+                }
+            }
+        } else {
+            table_stats.columns = computed_columns;
+        }
+        table_stats.last_analyze = Some(now);
+        table_stats.analyze_count += 1;
+
+        let duration_ms = start.elapsed().as_millis() as u64;
+
+        Ok(AnalyzeResult {
+            table: key,
+            row_count,
+            pages_analyzed: row_count / 100 + 1,
+            sample_size: sample_rows,
+            duration_ms,
+            columns_analyzed,
+        })
+    }
+
     /// Update column statistics
     pub async fn update_column_stats(&self, schema: &str, table: &str, column_stats: ColumnStats) {
         let key = format!("{}.{}", schema, table);
@@ -214,5 +412,79 @@ impl StatisticsCollector {
 impl Default for StatisticsCollector {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arrow::array::StringArray;
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use datafusion::datasource::MemTable;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn test_analyze_with_engine_computes_real_stats() {
+        let engine = crate::engine::MiracleEngine::new().await.unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("category", DataType::Utf8, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int64Array::from(vec![1, 2, 3, 4, 5, 6])),
+                Arc::new(StringArray::from(vec![
+                    Some("a"),
+                    Some("a"),
+                    Some("a"),
+                    Some("b"),
+                    Some("b"),
+                    None,
+                ])),
+            ],
+        )
+        .unwrap();
+        let table = MemTable::try_new(schema, vec![vec![batch]]).unwrap();
+        engine
+            .ctx
+            .register_table("events", Arc::new(table))
+            .unwrap();
+
+        let collector = StatisticsCollector::new();
+        let result = collector
+            .analyze_with_engine("public", "events", &AnalyzeOptions::default(), &engine)
+            .await
+            .unwrap();
+
+        assert_eq!(result.table, "public.events");
+        assert_eq!(result.row_count, 6);
+        assert_eq!(result.sample_size, 6);
+        assert_eq!(result.columns_analyzed, 2);
+
+        let cat_stats = collector
+            .get_column_stats("public", "events", "category")
+            .await
+            .unwrap();
+        assert!((cat_stats.null_fraction - (1.0 / 6.0)).abs() < 1e-9);
+        assert_eq!(cat_stats.n_distinct, 2.0);
+        assert_eq!(cat_stats.avg_width, 1);
+        assert_eq!(cat_stats.most_common_vals[0], serde_json::json!("a"));
+        assert_eq!(cat_stats.most_common_vals[1], serde_json::json!("b"));
+        assert!((cat_stats.most_common_freqs[0] - (3.0 / 6.0)).abs() < 1e-9);
+        assert!((cat_stats.most_common_freqs[1] - (2.0 / 6.0)).abs() < 1e-9);
+
+        let id_stats = collector
+            .get_column_stats("public", "events", "id")
+            .await
+            .unwrap();
+        assert_eq!(id_stats.null_fraction, 0.0);
+        assert_eq!(id_stats.n_distinct, 6.0);
+
+        let table_stats = collector.get_stats("public", "events").await.unwrap();
+        assert_eq!(table_stats.row_count, 6);
+        assert_eq!(table_stats.analyze_count, 1);
+        assert!(table_stats.table_size_bytes > 0);
     }
 }
