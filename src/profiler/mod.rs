@@ -233,6 +233,81 @@ impl Profiler {
         root
     }
 
+    /// Generate a real EXPLAIN plan by executing `EXPLAIN <sql>` via DataFusion
+    pub async fn explain_with_engine(
+        &self,
+        sql: &str,
+        engine: &crate::engine::MiracleEngine,
+    ) -> Result<ExplainNode, String> {
+        let trimmed = sql.trim().trim_end_matches(';').trim();
+        if trimmed.is_empty() {
+            return Err("SQL query is empty".to_string());
+        }
+
+        let explain_sql = if trimmed
+            .split_whitespace()
+            .next()
+            .map(|kw| kw.eq_ignore_ascii_case("EXPLAIN"))
+            .unwrap_or(false)
+        {
+            trimmed.to_string()
+        } else {
+            format!("EXPLAIN {}", trimmed)
+        };
+
+        let batches = engine
+            .query(&explain_sql)
+            .await
+            .map_err(|e| e.to_string())?
+            .collect()
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let mut physical_plan: Option<String> = None;
+        let mut logical_plan: Option<String> = None;
+
+        for batch in &batches {
+            let schema = batch.schema();
+            let type_idx = schema
+                .index_of("plan_type")
+                .ok()
+                .or_else(|| (batch.num_columns() >= 2).then_some(0));
+            let plan_idx = schema
+                .index_of("plan")
+                .ok()
+                .or_else(|| (batch.num_columns() >= 2).then_some(1));
+
+            let (Some(type_idx), Some(plan_idx)) = (type_idx, plan_idx) else {
+                continue;
+            };
+
+            let type_col = batch.column(type_idx).as_ref();
+            let plan_col = batch.column(plan_idx).as_ref();
+
+            for row in 0..batch.num_rows() {
+                let (Some(plan_type), Some(plan_text)) =
+                    (string_value_at(type_col, row), string_value_at(plan_col, row))
+                else {
+                    continue;
+                };
+                if plan_text.trim().is_empty() {
+                    continue;
+                }
+                match plan_type.trim() {
+                    "physical_plan" => physical_plan = Some(plan_text.to_string()),
+                    "logical_plan" => logical_plan = Some(plan_text.to_string()),
+                    _ => {}
+                }
+            }
+        }
+
+        let plan_text = physical_plan
+            .or(logical_plan)
+            .ok_or_else(|| "EXPLAIN output did not contain physical_plan or logical_plan".to_string())?;
+
+        parse_explain_plan(&plan_text)
+    }
+
     /// Analyze query for optimization suggestions
     pub fn analyze(&self, sql: &str) -> Vec<String> {
         let sql_lower = sql.to_lowercase();
@@ -262,5 +337,156 @@ impl Profiler {
 impl Default for Profiler {
     fn default() -> Self {
         Self::new(10000)
+    }
+}
+
+fn string_value_at(col: &dyn arrow::array::Array, row: usize) -> Option<&str> {
+    if col.is_null(row) {
+        return None;
+    }
+    if let Some(arr) = col.as_any().downcast_ref::<arrow::array::StringArray>() {
+        Some(arr.value(row))
+    } else if let Some(arr) = col
+        .as_any()
+        .downcast_ref::<arrow::array::LargeStringArray>()
+    {
+        Some(arr.value(row))
+    } else {
+        None
+    }
+}
+
+fn parse_explain_plan(plan_text: &str) -> Result<ExplainNode, String> {
+    let mut stack: Vec<(usize, ExplainNode)> = Vec::new();
+
+    for line in plan_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        let (node_type, description) = match trimmed.split_once(':') {
+            Some((ty, desc)) => (ty.trim().to_string(), desc.trim().to_string()),
+            None => (trimmed.to_string(), trimmed.to_string()),
+        };
+        let node = ExplainNode {
+            node_type,
+            description,
+            estimated_rows: 0,
+            estimated_cost: 0.0,
+            children: Vec::new(),
+        };
+
+        while let Some((top_indent, _)) = stack.last() {
+            if *top_indent >= indent && stack.len() > 1 {
+                let (_, finished) = stack.pop().unwrap();
+                if let Some((_, parent)) = stack.last_mut() {
+                    parent.children.push(finished);
+                }
+            } else {
+                break;
+            }
+        }
+
+        stack.push((indent, node));
+    }
+
+    if stack.is_empty() {
+        return Err("EXPLAIN plan text was empty".to_string());
+    }
+
+    while stack.len() > 1 {
+        let (_, finished) = stack.pop().unwrap();
+        if let Some((_, parent)) = stack.last_mut() {
+            parent.children.push(finished);
+        }
+    }
+
+    Ok(stack.pop().unwrap().1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arrow::array::{Int64Array, StringArray};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use datafusion::datasource::MemTable;
+
+    fn collect_node_types(node: &ExplainNode, out: &mut Vec<String>) {
+        out.push(node.node_type.clone());
+        for child in &node.children {
+            collect_node_types(child, out);
+        }
+    }
+
+    #[test]
+    fn test_parse_explain_plan_tree_structure() {
+        let plan = "\
+HashJoinExec: mode=Partitioned, join_type=Inner, on=[(id@0, id@0)]
+  FilterExec: id@0 > 1
+    MemoryExec: partitions=1, partition_sizes=[1]
+  MemoryExec: partitions=1, partition_sizes=[2]";
+
+        let root = parse_explain_plan(plan).unwrap();
+        assert_eq!(root.node_type, "HashJoinExec");
+        assert_eq!(root.children.len(), 2);
+        assert_eq!(root.children[0].node_type, "FilterExec");
+        assert_eq!(root.children[0].children.len(), 1);
+        assert_eq!(root.children[0].children[0].node_type, "MemoryExec");
+        assert_eq!(root.children[1].node_type, "MemoryExec");
+    }
+
+    #[tokio::test]
+    async fn test_explain_with_engine_returns_real_datafusion_plan() {
+        let engine = crate::engine::MiracleEngine::new().await.unwrap();
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("name", DataType::Utf8, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int64Array::from(vec![1, 2, 3])),
+                Arc::new(StringArray::from(vec!["alice", "bob", "carol"])),
+            ],
+        )
+        .unwrap();
+        let table = MemTable::try_new(schema, vec![vec![batch]]).unwrap();
+        engine
+            .ctx
+            .register_table("users", Arc::new(table))
+            .unwrap();
+
+        let profiler = Profiler::new(100);
+        let root = profiler
+            .explain_with_engine("SELECT id, name FROM users WHERE id > 1", &engine)
+            .await
+            .unwrap();
+
+        assert_ne!(root.node_type, "Query");
+        assert_ne!(root.estimated_rows, 1000);
+        assert!(!root.children.is_empty());
+
+        let mut node_types = Vec::new();
+        collect_node_types(&root, &mut node_types);
+        assert!(
+            node_types
+                .iter()
+                .any(|t| t.contains("MemoryExec") || t.contains("TableScan")),
+            "expected scan node in plan, got: {:?}",
+            node_types
+        );
+        assert!(
+            node_types.iter().any(|t| t.contains("Filter")),
+            "expected filter node in plan, got: {:?}",
+            node_types
+        );
+
+        let err = profiler
+            .explain_with_engine("SELECT * FROM nonexistent_table_xyz", &engine)
+            .await;
+        assert!(err.is_err());
     }
 }

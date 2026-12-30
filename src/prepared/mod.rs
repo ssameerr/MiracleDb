@@ -192,6 +192,90 @@ impl PreparedManager {
         })
     }
 
+    /// Execute portal against a real MiracleEngine, safely substituting `$1`, `$2`, ... placeholders.
+    pub async fn execute_with_engine(
+        &self,
+        portal_name: &str,
+        max_rows: Option<u64>,
+        engine: &crate::engine::MiracleEngine,
+    ) -> Result<(ExecuteResult, Vec<arrow::record_batch::RecordBatch>), String> {
+        let (stmt_name, sql, parameters) = {
+            let portals = self.portals.read().await;
+            let portal = portals
+                .get(portal_name)
+                .ok_or_else(|| format!("Portal {} not found", portal_name))?;
+
+            if portal.completed {
+                return Err("Portal already completed".to_string());
+            }
+
+            (
+                portal.statement.name.clone(),
+                portal.statement.sql.clone(),
+                portal.parameters.clone(),
+            )
+        };
+
+        let rendered_sql = substitute_parameters(&sql, &parameters)?;
+
+        let started = std::time::Instant::now();
+        let batches = engine
+            .query(&rendered_sql)
+            .await
+            .map_err(|e| format!("Query failed: {}", e))?
+            .collect()
+            .await
+            .map_err(|e| format!("Collect failed: {}", e))?;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+
+        let total_rows: u64 = batches.iter().map(|b| b.num_rows() as u64).sum();
+        let (out_batches, returned_rows, portal_suspended) = match max_rows {
+            Some(limit) if total_rows > limit => {
+                let mut remaining = limit as usize;
+                let mut sliced = Vec::new();
+                for batch in batches {
+                    if remaining == 0 {
+                        break;
+                    }
+                    if batch.num_rows() <= remaining {
+                        remaining -= batch.num_rows();
+                        sliced.push(batch);
+                    } else {
+                        sliced.push(batch.slice(0, remaining));
+                        remaining = 0;
+                    }
+                }
+                (sliced, limit, true)
+            }
+            _ => (batches, total_rows, false),
+        };
+
+        {
+            let mut statements = self.statements.write().await;
+            if let Some(stmt) = statements.get_mut(&stmt_name) {
+                stmt.execution_count += 1;
+                stmt.total_time_ms += elapsed_ms;
+                stmt.last_used = chrono::Utc::now().timestamp();
+            }
+        }
+
+        {
+            let mut portals = self.portals.write().await;
+            if let Some(portal) = portals.get_mut(portal_name) {
+                portal.rows_returned += returned_rows;
+                portal.completed = !portal_suspended;
+            }
+        }
+
+        Ok((
+            ExecuteResult {
+                rows_affected: returned_rows,
+                portal_suspended,
+            },
+            out_batches,
+        ))
+    }
+
     /// Close portal
     pub async fn close_portal(&self, name: &str) {
         let mut portals = self.portals.write().await;
@@ -243,4 +327,221 @@ pub struct StatementStats {
     pub sql: String,
     pub execution_count: u64,
     pub avg_time_ms: u64,
+}
+
+fn format_sql_literal(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Null => "NULL".to_string(),
+        serde_json::Value::Bool(b) => {
+            if *b {
+                "TRUE".to_string()
+            } else {
+                "FALSE".to_string()
+            }
+        }
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::String(s) => format!("'{}'", s.replace('\'', "''")),
+        other => format!("'{}'", other.to_string().replace('\'', "''")),
+    }
+}
+
+fn substitute_parameters(sql: &str, params: &[serde_json::Value]) -> Result<String, String> {
+    let mut out = String::with_capacity(sql.len());
+    let mut chars = sql.char_indices().peekable();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut prev_char: Option<char> = None;
+
+    while let Some((idx, ch)) = chars.next() {
+        if in_single {
+            out.push(ch);
+            if ch == '\'' {
+                if let Some(&(_, '\'')) = chars.peek() {
+                    out.push('\'');
+                    chars.next();
+                } else {
+                    in_single = false;
+                }
+            }
+            prev_char = Some(ch);
+            continue;
+        }
+        if in_double {
+            out.push(ch);
+            if ch == '"' {
+                if let Some(&(_, '"')) = chars.peek() {
+                    out.push('"');
+                    chars.next();
+                } else {
+                    in_double = false;
+                }
+            }
+            prev_char = Some(ch);
+            continue;
+        }
+
+        match ch {
+            '\'' => {
+                in_single = true;
+                out.push(ch);
+                prev_char = Some(ch);
+            }
+            '"' => {
+                in_double = true;
+                out.push(ch);
+                prev_char = Some(ch);
+            }
+            '$' => {
+                let prev_ok = prev_char
+                    .map(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '$')
+                    .unwrap_or(true);
+                if prev_ok {
+                    let digit_start = idx + 1;
+                    let mut digit_end = digit_start;
+                    for (j, c) in sql[digit_start..].char_indices() {
+                        if c.is_ascii_digit() {
+                            digit_end = digit_start + j + c.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+
+                    let next_ok = digit_end == sql.len()
+                        || sql[digit_end..]
+                            .chars()
+                            .next()
+                            .map(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '$')
+                            .unwrap_or(true);
+
+                    if digit_end > digit_start && next_ok {
+                        let param_num: usize = sql[digit_start..digit_end]
+                            .parse()
+                            .map_err(|_| format!("Invalid parameter index: ${}", &sql[digit_start..digit_end]))?;
+                        if param_num == 0 || param_num > params.len() {
+                            return Err(format!("Parameter ${} out of range", param_num));
+                        }
+                        out.push_str(&format_sql_literal(&params[param_num - 1]));
+                        while let Some(&(j, _)) = chars.peek() {
+                            if j < digit_end {
+                                chars.next();
+                            } else {
+                                break;
+                            }
+                        }
+                        prev_char = Some(' ');
+                        continue;
+                    }
+                }
+                out.push(ch);
+                prev_char = Some(ch);
+            }
+            _ => {
+                out.push(ch);
+                prev_char = Some(ch);
+            }
+        }
+    }
+
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arrow::array::{Int32Array, StringArray};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use datafusion::datasource::MemTable;
+    use serde_json::json;
+
+    #[test]
+    fn test_substitute_parameters_safe_and_no_prefix_collision() {
+        let params: Vec<serde_json::Value> = (1..=10)
+            .map(|i| {
+                if i == 1 {
+                    json!("a'$2")
+                } else if i == 10 {
+                    json!(100)
+                } else {
+                    json!(i)
+                }
+            })
+            .collect();
+
+        let sql = "SELECT '$1' AS lit, $1 AS p1, $10 AS p10, $2 AS p2, $3 AS p3";
+        let rendered = substitute_parameters(sql, &params).unwrap();
+        assert_eq!(
+            rendered,
+            "SELECT '$1' AS lit, 'a''$2' AS p1, 100 AS p10, 2 AS p2, 3 AS p3"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_execute_with_engine_parameterized_select() {
+        let engine = crate::engine::MiracleEngine::new().await.unwrap();
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("name", DataType::Utf8, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int32Array::from(vec![1, 2, 3])),
+                Arc::new(StringArray::from(vec!["alice", "o'brien", "charlie"])),
+            ],
+        )
+        .unwrap();
+        let table = MemTable::try_new(schema, vec![vec![batch]]).unwrap();
+        engine
+            .ctx
+            .register_table("prep_users", Arc::new(table))
+            .unwrap();
+
+        let mgr = PreparedManager::new();
+        mgr.prepare(
+            "find_user",
+            "SELECT id, name FROM prep_users WHERE id >= $1 AND name = $2",
+            vec!["int4".to_string(), "text".to_string()],
+        )
+        .await
+        .unwrap();
+
+        let portal = mgr
+            .bind(BoundParameters {
+                statement_name: "find_user".to_string(),
+                portal_name: Some("p1".to_string()),
+                parameters: vec![json!(2), json!("o'brien")],
+                result_formats: vec![],
+            })
+            .await
+            .unwrap();
+
+        let (result, batches) = mgr.execute_with_engine(&portal, None, &engine).await.unwrap();
+        assert_eq!(result.rows_affected, 1);
+        assert!(!result.portal_suspended);
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].num_rows(), 1);
+
+        let ids = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .unwrap();
+        let names = batches[0]
+            .column(1)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(ids.value(0), 2);
+        assert_eq!(names.value(0), "o'brien");
+
+        let stmt = mgr.get("find_user").await.unwrap();
+        assert_eq!(stmt.execution_count, 1);
+
+        let portals = mgr.portals.read().await;
+        let stored_portal = portals.get("p1").unwrap();
+        assert_eq!(stored_portal.rows_returned, 1);
+        assert!(stored_portal.completed);
+    }
 }

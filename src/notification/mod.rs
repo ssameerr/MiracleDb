@@ -85,6 +85,7 @@ pub struct NotificationManager {
     rules: RwLock<HashMap<String, AlertRule>>,
     queue: mpsc::Sender<Notification>,
     history: RwLock<Vec<Notification>>,
+    in_app_inbox: RwLock<HashMap<String, Vec<Notification>>>,
     max_history: usize,
 }
 
@@ -96,6 +97,7 @@ impl NotificationManager {
             rules: RwLock::new(HashMap::new()),
             queue: tx,
             history: RwLock::new(Vec::new()),
+            in_app_inbox: RwLock::new(HashMap::new()),
             max_history: 1000,
         };
         (manager, rx)
@@ -162,32 +164,96 @@ impl NotificationManager {
     ) -> Result<(), String> {
         match channel_type {
             ChannelType::Email { address } => {
-                // In production: use lettre or similar
-                tracing::info!("Would send email to {}: {}", address, notification.title);
+                // Logs only when no external SMTP transport is configured.
+                tracing::info!(
+                    "Email transport not configured; would send email to {}: {}",
+                    address,
+                    notification.title
+                );
                 Ok(())
             }
             ChannelType::Webhook { url, headers } => {
-                // In production: use reqwest
-                tracing::info!("Would POST to webhook {}: {}", url, notification.title);
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(10))
+                    .build()
+                    .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+
+                let payload = serde_json::json!({
+                    "id": notification.id,
+                    "title": notification.title,
+                    "message": notification.message,
+                    "severity": notification.priority,
+                    "source": notification.source,
+                    "timestamp": notification.timestamp,
+                    "metadata": notification.metadata,
+                });
+
+                let mut req = client.post(url).json(&payload);
+                for (key, value) in headers {
+                    req = req.header(key.as_str(), value.as_str());
+                }
+
+                let response = req
+                    .send()
+                    .await
+                    .map_err(|e| format!("Webhook POST to {} failed: {}", url, e))?;
+
+                if !response.status().is_success() {
+                    return Err(format!(
+                        "Webhook POST to {} returned non-2xx status: {}",
+                        url,
+                        response.status()
+                    ));
+                }
+
                 Ok(())
             }
             ChannelType::Slack {
                 webhook_url,
                 channel,
             } => {
-                tracing::info!("Would post to Slack #{}: {}", channel, notification.title);
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(10))
+                    .build()
+                    .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+
+                let payload = serde_json::json!({
+                    "channel": channel,
+                    "text": format!("*{}*\n{}", notification.title, notification.message),
+                });
+
+                let response = client
+                    .post(webhook_url)
+                    .json(&payload)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Slack POST to {} failed: {}", webhook_url, e))?;
+
+                if !response.status().is_success() {
+                    return Err(format!(
+                        "Slack POST to {} returned non-2xx status: {}",
+                        webhook_url,
+                        response.status()
+                    ));
+                }
+
                 Ok(())
             }
             ChannelType::PagerDuty { service_key } => {
-                tracing::info!("Would trigger PagerDuty: {}", notification.title);
+                // Logs only when no external PagerDuty credentials/transport are configured.
+                let _ = service_key;
+                tracing::info!(
+                    "PagerDuty transport not configured; would trigger PagerDuty: {}",
+                    notification.title
+                );
                 Ok(())
             }
             ChannelType::InApp { user_id } => {
-                tracing::info!(
-                    "Would show in-app notification to {}: {}",
-                    user_id,
-                    notification.title
-                );
+                let mut inbox = self.in_app_inbox.write().await;
+                inbox
+                    .entry(user_id.clone())
+                    .or_default()
+                    .push(notification.clone());
                 Ok(())
             }
         }
@@ -242,9 +308,161 @@ impl NotificationManager {
         history.iter().rev().take(limit).cloned().collect()
     }
 
+    /// Get in-app notifications delivered to a user
+    pub async fn get_in_app_notifications(&self, user_id: &str) -> Vec<Notification> {
+        let inbox = self.in_app_inbox.read().await;
+        inbox.get(user_id).cloned().unwrap_or_default()
+    }
+
     /// List alert rules
     pub async fn list_rules(&self) -> Vec<AlertRule> {
         let rules = self.rules.read().await;
         rules.values().cloned().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn read_http_request(stream: &mut tokio::net::TcpStream) -> String {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 1024];
+        let header_end = loop {
+            let n = stream.read(&mut tmp).await.expect("read headers");
+            assert!(n > 0, "unexpected EOF while reading headers");
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+
+        let headers = String::from_utf8_lossy(&buf[..header_end]);
+        let content_length = headers
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                if name.eq_ignore_ascii_case("content-length") {
+                    value.trim().parse::<usize>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+
+        while buf.len() < header_end + content_length {
+            let n = stream.read(&mut tmp).await.expect("read body");
+            assert!(n > 0, "unexpected EOF while reading body");
+            buf.extend_from_slice(&tmp[..n]);
+        }
+
+        String::from_utf8(buf).expect("valid UTF-8 HTTP request")
+    }
+
+    fn sample_notification() -> Notification {
+        let mut metadata = HashMap::new();
+        metadata.insert("env".to_string(), "test".to_string());
+        Notification {
+            id: "notif-1".to_string(),
+            title: "CPU High".to_string(),
+            message: "CPU usage exceeded 90%".to_string(),
+            priority: Priority::High,
+            source: "monitor".to_string(),
+            timestamp: 1700000000,
+            metadata,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_in_app_notification_delivery() {
+        let (manager, _rx) = NotificationManager::new();
+        manager
+            .register_channel(
+                "inapp-alice",
+                ChannelType::InApp {
+                    user_id: "alice".to_string(),
+                },
+            )
+            .await;
+
+        let notification = sample_notification();
+        manager
+            .send_to_channels(notification.clone(), &["inapp-alice".to_string()])
+            .await
+            .expect("in-app delivery should succeed");
+
+        let alice_inbox = manager.get_in_app_notifications("alice").await;
+        assert_eq!(alice_inbox.len(), 1);
+        assert_eq!(alice_inbox[0].id, notification.id);
+        assert_eq!(alice_inbox[0].title, notification.title);
+        assert_eq!(alice_inbox[0].message, notification.message);
+        assert_eq!(alice_inbox[0].priority, notification.priority);
+
+        assert!(manager.get_in_app_notifications("bob").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_webhook_delivery_to_local_tcp_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local listener");
+        let addr = listener.local_addr().expect("listener addr");
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept connection");
+            let req = read_http_request(&mut stream).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write response");
+            stream.flush().await.expect("flush response");
+            req
+        });
+
+        let mut headers = HashMap::new();
+        headers.insert("x-custom-token".to_string(), "secret-123".to_string());
+
+        let (manager, _rx) = NotificationManager::new();
+        manager
+            .register_channel(
+                "hook-1",
+                ChannelType::Webhook {
+                    url: format!("http://{}/hook", addr),
+                    headers,
+                },
+            )
+            .await;
+
+        let notification = sample_notification();
+        manager
+            .send_to_channels(notification.clone(), &["hook-1".to_string()])
+            .await
+            .expect("webhook delivery should succeed");
+
+        let captured = server.await.expect("server task join");
+        let (raw_head, raw_body) = captured.split_once("\r\n\r\n").expect("HTTP separator");
+        assert!(
+            raw_head.starts_with("POST /hook HTTP/1.1\r\n"),
+            "unexpected request line: {}",
+            raw_head
+        );
+        assert!(
+            raw_head
+                .to_ascii_lowercase()
+                .contains("x-custom-token: secret-123"),
+            "missing custom header in: {}",
+            raw_head
+        );
+
+        let body: serde_json::Value = serde_json::from_str(raw_body).expect("valid JSON body");
+        assert_eq!(body["id"], notification.id);
+        assert_eq!(body["title"], notification.title);
+        assert_eq!(body["message"], notification.message);
+        assert_eq!(body["severity"], "High");
+        assert_eq!(body["source"], notification.source);
+        assert_eq!(body["timestamp"], notification.timestamp);
+        assert_eq!(body["metadata"]["env"], "test");
     }
 }

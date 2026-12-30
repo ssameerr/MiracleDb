@@ -1,18 +1,24 @@
 //! API Middleware - Authentication, rate limiting, tracing, etc.
 
 use axum::{
+    body::{to_bytes, Body},
     extract::Request,
-    http::{header, StatusCode},
+    http::{header, HeaderValue, StatusCode},
     middleware::Next,
     response::Response,
     Extension,
 };
+use flate2::{write::GzEncoder, Compression};
 use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
+
+const MIN_COMPRESS_BYTES: usize = 1024;
+const MAX_COMPRESS_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Claims {
@@ -228,18 +234,110 @@ pub async fn cors_middleware(request: Request, next: Next) -> Result<Response, S
 
 /// Compression middleware
 pub async fn compression_middleware(request: Request, next: Next) -> Result<Response, StatusCode> {
-    let accept_encoding = request
+    let wants_gzip = request
         .headers()
         .get(header::ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
+        .map(|v| v.to_ascii_lowercase().contains("gzip"))
+        .unwrap_or(false);
 
     let response = next.run(request).await;
 
-    // In production: compress response if accept_encoding contains gzip/deflate
-    // and response body is large enough
+    if !wants_gzip {
+        return Ok(response);
+    }
 
-    Ok(response)
+    if response.headers().contains_key(header::CONTENT_ENCODING) {
+        return Ok(response);
+    }
+
+    let is_sse = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| {
+            v.split(';')
+                .next()
+                .map(|media| media.trim().eq_ignore_ascii_case("text/event-stream"))
+                .unwrap_or(false)
+        })
+        .unwrap_or(false);
+    if is_sse {
+        return Ok(response);
+    }
+
+    let status = response.status();
+    if status == StatusCode::NO_CONTENT
+        || status == StatusCode::NOT_MODIFIED
+        || status.is_informational()
+    {
+        return Ok(response);
+    }
+
+    let content_length_too_small = response
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .map(|len| len < MIN_COMPRESS_BYTES)
+        .unwrap_or(false);
+    if content_length_too_small {
+        return Ok(response);
+    }
+
+    let (mut parts, body) = response.into_parts();
+    let bytes = to_bytes(body, MAX_COMPRESS_BUFFER_BYTES)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    if bytes.len() >= MIN_COMPRESS_BYTES {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder
+            .write_all(&bytes)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let compressed = encoder
+            .finish()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+        if compressed.len() < bytes.len() {
+            parts
+                .headers
+                .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            match parts.headers.get(header::VARY) {
+                Some(existing) => {
+                    if let Ok(existing_str) = existing.to_str() {
+                        let already_has = existing_str.split(',').any(|v| {
+                            let trimmed = v.trim();
+                            trimmed.eq_ignore_ascii_case("accept-encoding") || trimmed == "*"
+                        });
+                        if !already_has {
+                            let combined = if existing_str.trim().is_empty() {
+                                "accept-encoding".to_string()
+                            } else {
+                                format!("{}, accept-encoding", existing_str.trim())
+                            };
+                            if let Ok(val) = HeaderValue::from_str(&combined) {
+                                parts.headers.insert(header::VARY, val);
+                            }
+                        }
+                    }
+                }
+                None => {
+                    parts
+                        .headers
+                        .insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+                }
+            }
+            if let Ok(len_val) = HeaderValue::from_str(&compressed.len().to_string()) {
+                parts.headers.insert(header::CONTENT_LENGTH, len_val);
+            } else {
+                parts.headers.remove(header::CONTENT_LENGTH);
+            }
+            return Ok(Response::from_parts(parts, Body::from(compressed)));
+        }
+    }
+
+    Ok(Response::from_parts(parts, Body::from(bytes)))
 }
 
 /// Timeout middleware
@@ -270,4 +368,157 @@ pub async fn request_id_middleware(
         .insert("X-Request-ID", request_id.parse().unwrap());
 
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{middleware, routing::get, Router};
+    use flate2::read::GzDecoder;
+    use std::io::Read;
+    use tower::ServiceExt;
+
+    fn test_router() -> Router {
+        Router::new()
+            .route(
+                "/large",
+                get(|| async { "hello miracledb compression test! ".repeat(100) }),
+            )
+            .route("/small", get(|| async { "small payload" }))
+            .route(
+                "/sse",
+                get(|| async {
+                    let payload = "data: event payload line\n\n".repeat(100);
+                    axum::http::Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
+                        .body(Body::from(payload))
+                        .unwrap()
+                }),
+            )
+            .layer(middleware::from_fn(compression_middleware))
+    }
+
+    #[tokio::test]
+    async fn compression_compresses_large_gzip_response() {
+        let expected = "hello miracledb compression test! ".repeat(100);
+        let response = test_router()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/large")
+                    .header(header::ACCEPT_ENCODING, "gzip, deflate")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_ENCODING)
+                .and_then(|v| v.to_str().ok()),
+            Some("gzip")
+        );
+        assert!(response
+            .headers()
+            .get(header::VARY)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.to_ascii_lowercase().contains("accept-encoding"))
+            .unwrap_or(false));
+
+        let content_length_header = response
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+
+        let compressed = to_bytes(response.into_body(), MAX_COMPRESS_BUFFER_BYTES)
+            .await
+            .unwrap();
+        assert!(compressed.len() >= 2);
+        assert_eq!(compressed[0], 0x1f);
+        assert_eq!(compressed[1], 0x8b);
+        assert!(compressed.len() < expected.len());
+        let compressed_len = compressed.len().to_string();
+        assert_eq!(
+            content_length_header.as_deref(),
+            Some(compressed_len.as_str())
+        );
+
+        let mut decoder = GzDecoder::new(&compressed[..]);
+        let mut decompressed = Vec::new();
+        decoder.read_to_end(&mut decompressed).unwrap();
+        assert_eq!(decompressed, expected.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn compression_skips_small_response() {
+        let response = test_router()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/small")
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
+
+        let body = to_bytes(response.into_body(), MAX_COMPRESS_BUFFER_BYTES)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"small payload");
+    }
+
+    #[tokio::test]
+    async fn compression_skips_sse_response() {
+        let expected = "data: event payload line\n\n".repeat(100);
+        let response = test_router()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/sse")
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
+
+        let body = to_bytes(response.into_body(), MAX_COMPRESS_BUFFER_BYTES)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], expected.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn compression_skips_without_accept_encoding_gzip() {
+        let expected = "hello miracledb compression test! ".repeat(100);
+
+        for accept in [None, Some("deflate")] {
+            let mut builder = axum::http::Request::builder().uri("/large");
+            if let Some(enc) = accept {
+                builder = builder.header(header::ACCEPT_ENCODING, enc);
+            }
+            let response = test_router()
+                .oneshot(builder.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
+
+            let body = to_bytes(response.into_body(), MAX_COMPRESS_BUFFER_BYTES)
+                .await
+                .unwrap();
+            assert_eq!(&body[..], expected.as_bytes());
+        }
+    }
 }

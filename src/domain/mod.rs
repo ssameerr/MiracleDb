@@ -70,20 +70,308 @@ impl Domain {
             errors.push(format!("Domain {} does not allow NULL", self.name));
         }
 
-        // In production: evaluate check constraints
         for constraint in &self.constraints {
-            // Placeholder for constraint evaluation
-            if constraint.check_expression.contains("VALUE > 0") {
-                if let Some(n) = value.as_f64() {
-                    if n <= 0.0 {
-                        errors.push(format!("Constraint {} violated", constraint.name));
-                    }
-                }
+            if matches!(
+                eval_check_expression(&constraint.check_expression, value),
+                Some(false)
+            ) {
+                errors.push(format!("Constraint {} violated", constraint.name));
             }
         }
 
         errors
     }
+}
+
+/// Evaluate a simple SQL domain CHECK expression referencing `VALUE`.
+/// Supports case-insensitive `AND`/`OR`, `VALUE IS [NOT] NULL`, and
+/// `VALUE <op> <literal>` comparisons (`=`, `==`, `!=`, `<>`, `<=`, `>=`, `<`, `>`).
+/// Returns `None` for SQL UNKNOWN (e.g., comparing `NULL` with a non-null literal).
+fn eval_check_expression(expr: &str, value: &serde_json::Value) -> Option<bool> {
+    let trimmed = strip_outer_parens(expr.trim());
+    if trimmed.is_empty() {
+        return Some(true);
+    }
+
+    let or_parts = split_top_level_keyword(trimmed, "OR");
+    if or_parts.len() > 1 {
+        let mut saw_unknown = false;
+        for part in or_parts {
+            match eval_check_expression(part, value) {
+                Some(true) => return Some(true),
+                Some(false) => {}
+                None => saw_unknown = true,
+            }
+        }
+        return if saw_unknown { None } else { Some(false) };
+    }
+
+    let and_parts = split_top_level_keyword(trimmed, "AND");
+    if and_parts.len() > 1 {
+        let mut saw_unknown = false;
+        for part in and_parts {
+            match eval_check_expression(part, value) {
+                Some(false) => return Some(false),
+                Some(true) => {}
+                None => saw_unknown = true,
+            }
+        }
+        return if saw_unknown { None } else { Some(true) };
+    }
+
+    eval_atom(trimmed, value)
+}
+
+fn strip_outer_parens(mut s: &str) -> &str {
+    loop {
+        s = s.trim();
+        if !(s.starts_with('(') && s.ends_with(')')) {
+            return s;
+        }
+        let mut depth = 0usize;
+        let mut in_single = false;
+        let mut in_double = false;
+        let mut wraps_all = true;
+        let mut chars = s.char_indices().peekable();
+        while let Some((idx, ch)) = chars.next() {
+            if in_single {
+                if ch == '\'' {
+                    if let Some(&(_, '\'')) = chars.peek() {
+                        chars.next();
+                    } else {
+                        in_single = false;
+                    }
+                }
+            } else if in_double {
+                if ch == '\\' {
+                    chars.next();
+                } else if ch == '"' {
+                    in_double = false;
+                }
+            } else {
+                match ch {
+                    '\'' => in_single = true,
+                    '"' => in_double = true,
+                    '(' => depth += 1,
+                    ')' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 && idx + ch.len_utf8() < s.len() {
+                            wraps_all = false;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if wraps_all && depth == 0 {
+            s = &s[1..s.len() - 1];
+        } else {
+            return s;
+        }
+    }
+}
+
+fn split_top_level_keyword<'a>(expr: &'a str, keyword: &str) -> Vec<&'a str> {
+    let mut parts = Vec::new();
+    let kw_len = keyword.len();
+    let mut last = 0usize;
+    let mut depth = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = expr.char_indices().peekable();
+
+    while let Some((i, ch)) = chars.next() {
+        if in_single {
+            if ch == '\'' {
+                if let Some(&(_, '\'')) = chars.peek() {
+                    chars.next();
+                } else {
+                    in_single = false;
+                }
+            }
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                chars.next();
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+
+        match ch {
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => {
+                let after = i + kw_len;
+                if after <= expr.len()
+                    && expr.is_char_boundary(after)
+                    && expr[i..after].eq_ignore_ascii_case(keyword)
+                {
+                    let prev_ok = i == 0
+                        || expr[..i]
+                            .chars()
+                            .next_back()
+                            .map(|c| !c.is_ascii_alphanumeric() && c != '_')
+                            .unwrap_or(true);
+                    let next_ok = after == expr.len()
+                        || expr[after..]
+                            .chars()
+                            .next()
+                            .map(|c| !c.is_ascii_alphanumeric() && c != '_')
+                            .unwrap_or(true);
+                    if prev_ok && next_ok {
+                        parts.push(expr[last..i].trim());
+                        last = after;
+                        while let Some(&(j, _)) = chars.peek() {
+                            if j < after {
+                                chars.next();
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    parts.push(expr[last..].trim());
+    parts
+}
+
+fn eval_atom(expr: &str, value: &serde_json::Value) -> Option<bool> {
+    let s = strip_outer_parens(expr.trim());
+    if s.len() < 5 || !s.is_char_boundary(5) || !s[..5].eq_ignore_ascii_case("VALUE") {
+        return Some(false);
+    }
+    if s.len() > 5 {
+        let next = s[5..].chars().next().unwrap();
+        if next.is_ascii_alphanumeric() || next == '_' {
+            return Some(false);
+        }
+    }
+
+    let rest = s[5..].trim();
+    let tokens: Vec<&str> = rest.split_ascii_whitespace().collect();
+    if tokens.len() == 2
+        && tokens[0].eq_ignore_ascii_case("IS")
+        && tokens[1].eq_ignore_ascii_case("NULL")
+    {
+        return Some(value.is_null());
+    }
+    if tokens.len() == 3
+        && tokens[0].eq_ignore_ascii_case("IS")
+        && tokens[1].eq_ignore_ascii_case("NOT")
+        && tokens[2].eq_ignore_ascii_case("NULL")
+    {
+        return Some(!value.is_null());
+    }
+
+    for op in ["==", "!=", "<>", "<=", ">=", "=", "<", ">"] {
+        if let Some(rhs_raw) = rest.strip_prefix(op) {
+            let rhs = parse_literal(rhs_raw.trim())?;
+            return compare_json_values(value, &rhs, op);
+        }
+    }
+
+    Some(false)
+}
+
+fn parse_literal(raw: &str) -> Option<serde_json::Value> {
+    if raw.len() >= 2 && raw.starts_with('\'') && raw.ends_with('\'') {
+        let inner = &raw[1..raw.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\'' {
+                if let Some(&'\'') = chars.peek() {
+                    chars.next();
+                    out.push('\'');
+                } else {
+                    return None;
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        return Some(serde_json::Value::String(out));
+    }
+
+    if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
+        let inner = &raw[1..raw.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                out.push(chars.next()?);
+            } else if ch == '"' {
+                return None;
+            } else {
+                out.push(ch);
+            }
+        }
+        return Some(serde_json::Value::String(out));
+    }
+
+    if raw.eq_ignore_ascii_case("null") {
+        return Some(serde_json::Value::Null);
+    }
+    if raw.eq_ignore_ascii_case("true") {
+        return Some(serde_json::Value::Bool(true));
+    }
+    if raw.eq_ignore_ascii_case("false") {
+        return Some(serde_json::Value::Bool(false));
+    }
+    if let Ok(i) = raw.parse::<i64>() {
+        return Some(serde_json::Value::Number(i.into()));
+    }
+    if let Ok(f) = raw.parse::<f64>() {
+        return serde_json::Number::from_f64(f).map(serde_json::Value::Number);
+    }
+    None
+}
+
+fn compare_json_values(lhs: &serde_json::Value, rhs: &serde_json::Value, op: &str) -> Option<bool> {
+    if rhs.is_null() {
+        return match op {
+            "=" | "==" => Some(lhs.is_null()),
+            "!=" | "<>" => Some(!lhs.is_null()),
+            _ => None,
+        };
+    }
+
+    if lhs.is_null() {
+        return None;
+    }
+
+    let ord = match (lhs, rhs) {
+        (serde_json::Value::Number(a), serde_json::Value::Number(b)) => {
+            if let (Some(ai), Some(bi)) = (a.as_i64(), b.as_i64()) {
+                ai.cmp(&bi)
+            } else {
+                a.as_f64()?.partial_cmp(&b.as_f64()?)?
+            }
+        }
+        (serde_json::Value::String(a), serde_json::Value::String(b)) => a.cmp(b),
+        (serde_json::Value::Bool(a), serde_json::Value::Bool(b)) => a.cmp(b),
+        _ => return Some(false),
+    };
+
+    Some(match op {
+        "=" | "==" => ord == std::cmp::Ordering::Equal,
+        "!=" | "<>" => ord != std::cmp::Ordering::Equal,
+        "<" => ord == std::cmp::Ordering::Less,
+        "<=" => ord != std::cmp::Ordering::Greater,
+        ">" => ord == std::cmp::Ordering::Greater,
+        ">=" => ord != std::cmp::Ordering::Less,
+        _ => return Some(false),
+    })
 }
 
 /// Domain manager
@@ -197,5 +485,78 @@ impl DomainManager {
 impl Default for DomainManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_numeric_range_constraint() {
+        let domain = Domain::new("public", "percentage", "INT")
+            .add_constraint("pct_range", "VALUE >= 0 AND VALUE <= 100");
+
+        assert!(domain.validate(&json!(0)).is_empty());
+        assert!(domain.validate(&json!(50)).is_empty());
+        assert!(domain.validate(&json!(100)).is_empty());
+        assert_eq!(domain.validate(&json!(-1)).len(), 1);
+        assert_eq!(domain.validate(&json!(101)).len(), 1);
+        // NULL is UNKNOWN for numeric comparisons unless NOT NULL / IS NOT NULL is set
+        assert!(domain.validate(&json!(null)).is_empty());
+    }
+
+    #[test]
+    fn test_string_inequality_constraint() {
+        let domain = Domain::new("public", "username", "TEXT")
+            .add_constraint("not_forbidden", "VALUE != 'forbidden'");
+
+        assert!(domain.validate(&json!("alice")).is_empty());
+        assert_eq!(domain.validate(&json!("forbidden")).len(), 1);
+
+        let quoted = Domain::new("public", "label", "TEXT")
+            .add_constraint("no_kw_split", "VALUE != 'a and b'");
+        assert!(quoted.validate(&json!("a")).is_empty());
+        assert_eq!(quoted.validate(&json!("a and b")).len(), 1);
+
+        let escaped = Domain::new("public", "word", "TEXT")
+            .add_constraint("not_contraction", "VALUE <> 'it''s'");
+        assert!(escaped.validate(&json!("fine")).is_empty());
+        assert_eq!(escaped.validate(&json!("it's")).len(), 1);
+    }
+
+    #[test]
+    fn test_is_not_null_and_is_null() {
+        let required = Domain::new("public", "req_text", "TEXT")
+            .add_constraint("must_exist", "value is not null");
+        assert_eq!(required.validate(&json!(null)).len(), 1);
+        assert!(required.validate(&json!("ok")).is_empty());
+        assert!(required.validate(&json!("")).is_empty());
+
+        let always_null = Domain::new("public", "empty_only", "TEXT")
+            .add_constraint("must_be_null", "VALUE IS NULL");
+        assert!(always_null.validate(&json!(null)).is_empty());
+        assert_eq!(always_null.validate(&json!("nope")).len(), 1);
+    }
+
+    #[test]
+    fn test_or_and_precedence_and_literals() {
+        let domain = Domain::new("public", "band", "INT")
+            .add_constraint("band_check", "VALUE < 0 OR VALUE >= 10 AND VALUE <= 20");
+        assert!(domain.validate(&json!(-5)).is_empty());
+        assert!(domain.validate(&json!(15)).is_empty());
+        assert_eq!(domain.validate(&json!(5)).len(), 1);
+        assert_eq!(domain.validate(&json!(25)).len(), 1);
+
+        let flag = Domain::new("public", "only_true", "BOOL")
+            .add_constraint("is_true", "VALUE = true");
+        assert!(flag.validate(&json!(true)).is_empty());
+        assert_eq!(flag.validate(&json!(false)).len(), 1);
+
+        let null_eq = Domain::new("public", "null_eq", "TEXT")
+            .add_constraint("eq_null", "VALUE == null");
+        assert!(null_eq.validate(&json!(null)).is_empty());
+        assert_eq!(null_eq.validate(&json!("x")).len(), 1);
     }
 }
