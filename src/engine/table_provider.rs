@@ -118,13 +118,48 @@ impl LanceTableProvider {
             .await
             .map_err(|e| DataFusionError::Execution(e.to_string()))?;
 
+        use arrow::array::{Array, Float32Array, Int32Array, Int64Array, UInt64Array};
+
         let mut results = Vec::new();
         for batch in batches {
-            results.push(VectorSearchResult {
-                id: 0,
-                score: 0.0,
-                metadata: Some(format!("Batch rows: {}", batch.num_rows())),
-            });
+            let schema = batch.schema();
+            let id_col = schema.index_of("id").ok().map(|idx| batch.column(idx));
+            let dist_col = schema
+                .fields()
+                .iter()
+                .position(|f| f.name() == "_distance" || f.name() == "vector_distance")
+                .map(|idx| batch.column(idx));
+
+            for row_idx in 0..batch.num_rows() {
+                let id = match id_col {
+                    Some(col) => {
+                        if col.is_null(row_idx) {
+                            row_idx as i64
+                        } else if let Some(arr) = col.as_any().downcast_ref::<Int64Array>() {
+                            arr.value(row_idx)
+                        } else if let Some(arr) = col.as_any().downcast_ref::<Int32Array>() {
+                            arr.value(row_idx) as i64
+                        } else if let Some(arr) = col.as_any().downcast_ref::<UInt64Array>() {
+                            arr.value(row_idx) as i64
+                        } else {
+                            row_idx as i64
+                        }
+                    }
+                    None => row_idx as i64,
+                };
+
+                let dist = dist_col
+                    .and_then(|col| col.as_any().downcast_ref::<Float32Array>())
+                    .filter(|arr| !arr.is_null(row_idx))
+                    .map(|arr| arr.value(row_idx))
+                    .unwrap_or(0.0);
+
+                results.push(VectorSearchResult {
+                    id,
+                    score: 1.0 / (1.0 + dist),
+                    metadata: Some(format!("distance={dist}")),
+                });
+            }
         }
 
         Ok(results)
@@ -267,25 +302,71 @@ pub struct AvroTableProvider {
     schema: SchemaRef,
 }
 
+fn avro_schema_to_arrow_field(field: &apache_avro::schema::RecordField) -> arrow::datatypes::Field {
+    use apache_avro::schema::Schema as AvroSchema;
+    use arrow::datatypes::{DataType, Field};
+
+    fn map_type(schema: &AvroSchema) -> (DataType, bool) {
+        match schema {
+            AvroSchema::Null => (DataType::Utf8, true),
+            AvroSchema::Boolean => (DataType::Boolean, false),
+            AvroSchema::Int => (DataType::Int32, false),
+            AvroSchema::Long => (DataType::Int64, false),
+            AvroSchema::Float => (DataType::Float32, false),
+            AvroSchema::Double => (DataType::Float64, false),
+            AvroSchema::Bytes => (DataType::Binary, false),
+            AvroSchema::String => (DataType::Utf8, false),
+            AvroSchema::Union(union_schema) => {
+                let variants = union_schema.variants();
+                let is_nullable = variants.iter().any(|s| matches!(s, AvroSchema::Null));
+                let non_null: Vec<&AvroSchema> = variants
+                    .iter()
+                    .filter(|s| !matches!(s, AvroSchema::Null))
+                    .collect();
+                if is_nullable && non_null.len() == 1 {
+                    let (dt, _) = map_type(non_null[0]);
+                    (dt, true)
+                } else {
+                    (DataType::Utf8, is_nullable)
+                }
+            }
+            _ => (DataType::Utf8, false),
+        }
+    }
+
+    let (data_type, nullable) = map_type(&field.schema);
+    Field::new(&field.name, data_type, nullable)
+}
+
+fn unwrap_avro_value(value: &apache_avro::types::Value) -> &apache_avro::types::Value {
+    let mut current = value;
+    while let apache_avro::types::Value::Union(_, inner) = current {
+        current = inner.as_ref();
+    }
+    current
+}
+
 impl AvroTableProvider {
     pub async fn new(path: &str) -> Result<Self> {
-        // Use apache-avro to read schema
         let file =
             std::fs::File::open(path).map_err(|e| DataFusionError::Execution(e.to_string()))?;
         let reader = apache_avro::Reader::new(file)
             .map_err(|e| DataFusionError::Execution(e.to_string()))?;
 
-        // Convert Avro schema to Arrow schema
-        // This is non-trivial without a helper. For MVP, we will try to infer or fallback.
-        // NOTE: apache-avro doesn't have direct to-arrow schema conversion in 0.16
-        // We will define a basic schema or rely on user provided schema in real app.
-        // Verification MVP: Use schema from first record or hardcode if testing
-
-        // Fallback schema for testing
-        let schema = Arc::new(arrow::datatypes::Schema::new(vec![
-            arrow::datatypes::Field::new("id", arrow::datatypes::DataType::Int64, true),
-            arrow::datatypes::Field::new("data", arrow::datatypes::DataType::Utf8, true),
-        ]));
+        let schema = match reader.writer_schema() {
+            apache_avro::schema::Schema::Record(record_schema) => {
+                let fields: Vec<arrow::datatypes::Field> = record_schema
+                    .fields
+                    .iter()
+                    .map(avro_schema_to_arrow_field)
+                    .collect();
+                Arc::new(arrow::datatypes::Schema::new(fields))
+            }
+            _ => Arc::new(arrow::datatypes::Schema::new(vec![
+                arrow::datatypes::Field::new("id", arrow::datatypes::DataType::Int64, true),
+                arrow::datatypes::Field::new("data", arrow::datatypes::DataType::Utf8, true),
+            ])),
+        };
 
         Ok(Self {
             path: path.to_string(),
@@ -313,23 +394,203 @@ impl TableProvider for AvroTableProvider {
         _state: &dyn datafusion::catalog::Session,
         projection: Option<&Vec<usize>>,
         _filters: &[Expr],
-        _limit: Option<usize>,
+        limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
+        use apache_avro::types::Value as AvroValue;
+        use arrow::array::{
+            ArrayRef, BinaryBuilder, BooleanBuilder, Float32Builder, Float64Builder, Int32Builder,
+            Int64Builder, StringBuilder,
+        };
+        use arrow::datatypes::DataType;
+        use datafusion::physical_plan::memory::MemoryExec;
+
         info!("Avro scan on {}", self.path);
 
-        // Read Avro file and convert to RecordBatch
-        // Simplified for MVP: Read and manual conversion
         let file = std::fs::File::open(&self.path)
             .map_err(|e| DataFusionError::Execution(e.to_string()))?;
         let reader = apache_avro::Reader::new(file)
             .map_err(|e| DataFusionError::Execution(e.to_string()))?;
 
-        // TODO: iterate reader, build arrays, create generic batch
-        // Leaving as MemoryExec with empty data for now unless we implement full avro-to-arrow conversion logic which is bulky
+        if matches!(limit, Some(0)) {
+            return Ok(Arc::new(MemoryExec::try_new(
+                &[],
+                self.schema.clone(),
+                projection.cloned(),
+            )?));
+        }
 
-        use datafusion::physical_plan::memory::MemoryExec;
+        let mut records: Vec<std::collections::HashMap<String, AvroValue>> = Vec::new();
+        for value_res in reader {
+            let value = value_res.map_err(|e| DataFusionError::Execution(e.to_string()))?;
+            match value {
+                AvroValue::Record(fields) => {
+                    records.push(fields.into_iter().collect());
+                }
+                other => {
+                    let mut row = std::collections::HashMap::new();
+                    row.insert("data".to_string(), other);
+                    records.push(row);
+                }
+            }
+            if let Some(l) = limit {
+                if records.len() >= l {
+                    break;
+                }
+            }
+        }
+
+        if records.is_empty() {
+            return Ok(Arc::new(MemoryExec::try_new(
+                &[],
+                self.schema.clone(),
+                projection.cloned(),
+            )?));
+        }
+
+        let mut columns: Vec<ArrayRef> = Vec::with_capacity(self.schema.fields().len());
+        for field in self.schema.fields() {
+            let field_name = field.name();
+            let col: ArrayRef = match field.data_type() {
+                DataType::Boolean => {
+                    let mut builder = BooleanBuilder::with_capacity(records.len());
+                    for row in &records {
+                        match row.get(field_name).map(unwrap_avro_value) {
+                            Some(AvroValue::Boolean(v)) => builder.append_value(*v),
+                            _ => {
+                                if field.is_nullable() {
+                                    builder.append_null();
+                                } else {
+                                    builder.append_value(false);
+                                }
+                            }
+                        }
+                    }
+                    Arc::new(builder.finish())
+                }
+                DataType::Int32 => {
+                    let mut builder = Int32Builder::with_capacity(records.len());
+                    for row in &records {
+                        match row.get(field_name).map(unwrap_avro_value) {
+                            Some(AvroValue::Int(v)) => builder.append_value(*v),
+                            Some(AvroValue::Date(v)) | Some(AvroValue::TimeMillis(v)) => {
+                                builder.append_value(*v)
+                            }
+                            Some(AvroValue::Long(v)) => builder.append_value(*v as i32),
+                            _ => {
+                                if field.is_nullable() {
+                                    builder.append_null();
+                                } else {
+                                    builder.append_value(0);
+                                }
+                            }
+                        }
+                    }
+                    Arc::new(builder.finish())
+                }
+                DataType::Int64 => {
+                    let mut builder = Int64Builder::with_capacity(records.len());
+                    for row in &records {
+                        match row.get(field_name).map(unwrap_avro_value) {
+                            Some(AvroValue::Long(v)) => builder.append_value(*v),
+                            Some(AvroValue::Int(v)) => builder.append_value(*v as i64),
+                            Some(AvroValue::TimeMicros(v))
+                            | Some(AvroValue::TimestampMillis(v))
+                            | Some(AvroValue::TimestampMicros(v))
+                            | Some(AvroValue::LocalTimestampMillis(v))
+                            | Some(AvroValue::LocalTimestampMicros(v)) => builder.append_value(*v),
+                            _ => {
+                                if field.is_nullable() {
+                                    builder.append_null();
+                                } else {
+                                    builder.append_value(0);
+                                }
+                            }
+                        }
+                    }
+                    Arc::new(builder.finish())
+                }
+                DataType::Float32 => {
+                    let mut builder = Float32Builder::with_capacity(records.len());
+                    for row in &records {
+                        match row.get(field_name).map(unwrap_avro_value) {
+                            Some(AvroValue::Float(v)) => builder.append_value(*v),
+                            Some(AvroValue::Double(v)) => builder.append_value(*v as f32),
+                            _ => {
+                                if field.is_nullable() {
+                                    builder.append_null();
+                                } else {
+                                    builder.append_value(0.0);
+                                }
+                            }
+                        }
+                    }
+                    Arc::new(builder.finish())
+                }
+                DataType::Float64 => {
+                    let mut builder = Float64Builder::with_capacity(records.len());
+                    for row in &records {
+                        match row.get(field_name).map(unwrap_avro_value) {
+                            Some(AvroValue::Double(v)) => builder.append_value(*v),
+                            Some(AvroValue::Float(v)) => builder.append_value(*v as f64),
+                            _ => {
+                                if field.is_nullable() {
+                                    builder.append_null();
+                                } else {
+                                    builder.append_value(0.0);
+                                }
+                            }
+                        }
+                    }
+                    Arc::new(builder.finish())
+                }
+                DataType::Binary => {
+                    let mut builder = BinaryBuilder::with_capacity(records.len(), 0);
+                    for row in &records {
+                        match row.get(field_name).map(unwrap_avro_value) {
+                            Some(AvroValue::Bytes(v)) => builder.append_value(v),
+                            Some(AvroValue::Fixed(_, v)) => builder.append_value(v),
+                            _ => {
+                                if field.is_nullable() {
+                                    builder.append_null();
+                                } else {
+                                    builder.append_value(b"");
+                                }
+                            }
+                        }
+                    }
+                    Arc::new(builder.finish())
+                }
+                _ => {
+                    let mut builder = StringBuilder::with_capacity(records.len(), 0);
+                    for row in &records {
+                        match row.get(field_name).map(unwrap_avro_value) {
+                            Some(AvroValue::String(s)) => builder.append_value(s),
+                            Some(AvroValue::Enum(_, s)) => builder.append_value(s),
+                            Some(AvroValue::Uuid(u)) => builder.append_value(u.to_string()),
+                            Some(AvroValue::Boolean(v)) => builder.append_value(v.to_string()),
+                            Some(AvroValue::Int(v)) => builder.append_value(v.to_string()),
+                            Some(AvroValue::Long(v)) => builder.append_value(v.to_string()),
+                            Some(AvroValue::Float(v)) => builder.append_value(v.to_string()),
+                            Some(AvroValue::Double(v)) => builder.append_value(v.to_string()),
+                            Some(AvroValue::Null) | None => {
+                                if field.is_nullable() {
+                                    builder.append_null();
+                                } else {
+                                    builder.append_value("");
+                                }
+                            }
+                            Some(other) => builder.append_value(format!("{:?}", other)),
+                        }
+                    }
+                    Arc::new(builder.finish())
+                }
+            };
+            columns.push(col);
+        }
+
+        let batch = RecordBatch::try_new(self.schema.clone(), columns)?;
         Ok(Arc::new(MemoryExec::try_new(
-            &[],
+            &[vec![batch]],
             self.schema.clone(),
             projection.cloned(),
         )?))
@@ -638,5 +899,119 @@ mod tests {
         create_test_lance_dataset(path).await;
         let provider = LanceTableProvider::new(path).await.unwrap();
         assert_eq!(provider.schema().fields().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn test_avro_table_provider_scans_real_records() {
+        let dir = TempDir::new().unwrap();
+        let file_path = dir.path().join("records.avro");
+        let raw_schema = r#"
+            {
+                "type": "record",
+                "name": "test_record",
+                "fields": [
+                    {"name": "id", "type": "long"},
+                    {"name": "name", "type": "string"}
+                ]
+            }
+        "#;
+        let avro_schema = apache_avro::Schema::parse_str(raw_schema).unwrap();
+        let file = std::fs::File::create(&file_path).unwrap();
+        let mut writer = apache_avro::Writer::new(&avro_schema, file);
+
+        let mut row1 = apache_avro::types::Record::new(writer.schema()).unwrap();
+        row1.put("id", 10i64);
+        row1.put("name", "alpha");
+        writer.append(row1).unwrap();
+
+        let mut row2 = apache_avro::types::Record::new(writer.schema()).unwrap();
+        row2.put("id", 20i64);
+        row2.put("name", "beta");
+        writer.append(row2).unwrap();
+
+        writer.flush().unwrap();
+        drop(writer);
+
+        let provider = AvroTableProvider::new(file_path.to_str().unwrap())
+            .await
+            .unwrap();
+        let ctx = datafusion::prelude::SessionContext::new();
+        ctx.register_table("avro_test", Arc::new(provider)).unwrap();
+
+        let df = ctx
+            .sql("SELECT id, name FROM avro_test ORDER BY id")
+            .await
+            .unwrap();
+        let batches = df.collect().await.unwrap();
+
+        let mut rows = Vec::new();
+        for batch in batches {
+            let ids = batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap();
+            let names = batch
+                .column(1)
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap();
+            for i in 0..batch.num_rows() {
+                rows.push((ids.value(i), names.value(i).to_string()));
+            }
+        }
+
+        assert_eq!(
+            rows,
+            vec![(10, "alpha".to_string()), (20, "beta".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_lance_provider_vector_search_returns_real_ids_and_scores() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().to_str().unwrap();
+
+        let vec_field = Arc::new(Field::new("item", DataType::Float32, true));
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("vector", DataType::FixedSizeList(vec_field.clone(), 3), true),
+        ]));
+        let ids = Arc::new(Int64Array::from(vec![10i64, 20, 30]));
+        let vec_values = Arc::new(Float32Array::from(vec![
+            1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0,
+        ]));
+        let vectors =
+            Arc::new(arrow::array::FixedSizeListArray::try_new(vec_field, 3, vec_values, None).unwrap());
+        let batch = RecordBatch::try_new(schema.clone(), vec![ids, vectors]).unwrap();
+        let reader =
+            arrow::record_batch::RecordBatchIterator::new(vec![Ok(batch)].into_iter(), schema);
+        Dataset::write(
+            reader,
+            path,
+            Some(WriteParams {
+                mode: lance::dataset::WriteMode::Create,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+
+        let provider = LanceTableProvider::new(path).await.unwrap();
+        let results = provider
+            .vector_search(vec![0.9, 0.1, 0.0], 2, VectorMetric::L2)
+            .await
+            .unwrap();
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].id, 10);
+        assert_eq!(results[1].id, 20);
+        assert!(results[0].score > 0.0);
+        assert!(results[0].score > results[1].score);
+        assert!(results[0]
+            .metadata
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("distance="));
     }
 }

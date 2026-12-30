@@ -4,6 +4,7 @@ pub mod proto {
     tonic::include_proto!("cluster");
 }
 pub mod coordinator;
+pub mod edge_sync;
 pub mod node;
 pub mod registry;
 pub mod sharding;

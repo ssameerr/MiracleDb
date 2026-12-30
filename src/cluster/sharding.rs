@@ -2,24 +2,105 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 
-/// Consistent hash ring for shard assignment
+const DEFAULT_VNODES_PER_NODE: usize = 64;
+
+fn hash_key(value: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Consistent hash ring with virtual nodes for shard and node assignment
+#[derive(Debug, Clone)]
 pub struct ConsistentHashRing {
-    num_shards: usize,
+    ring: BTreeMap<u64, String>,
+    nodes: Vec<String>,
+    vnodes_per_node: usize,
 }
 
 impl ConsistentHashRing {
     pub fn new(num_shards: usize) -> Self {
+        let mut ring = Self::with_vnodes(DEFAULT_VNODES_PER_NODE);
+        for i in 0..num_shards.max(1) {
+            ring.add_node(&format!("shard-{}", i));
+        }
+        ring
+    }
+
+    pub fn with_vnodes(vnodes_per_node: usize) -> Self {
         Self {
-            num_shards: num_shards.max(1),
+            ring: BTreeMap::new(),
+            nodes: Vec::new(),
+            vnodes_per_node: vnodes_per_node.max(1),
         }
     }
 
+    pub fn add_node(&mut self, node_id: &str) {
+        if self.nodes.iter().any(|n| n == node_id) {
+            return;
+        }
+        self.nodes.push(node_id.to_string());
+        for vnode in 0..self.vnodes_per_node {
+            let vnode_key = format!("{}#{}", node_id, vnode);
+            self.ring.insert(hash_key(&vnode_key), node_id.to_string());
+        }
+    }
+
+    pub fn remove_node(&mut self, node_id: &str) -> bool {
+        let Some(pos) = self.nodes.iter().position(|n| n == node_id) else {
+            return false;
+        };
+        self.nodes.remove(pos);
+        self.ring.retain(|_, v| v != node_id);
+        true
+    }
+
+    pub fn get_node(&self, key: &str) -> Option<&str> {
+        if self.ring.is_empty() {
+            return None;
+        }
+        let hash = hash_key(key);
+        self.ring
+            .range(hash..)
+            .next()
+            .map(|(_, node)| node.as_str())
+            .or_else(|| self.ring.values().next().map(|node| node.as_str()))
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn rebalance_plan<'a>(
+        &self,
+        keys: &[&'a str],
+        new_ring: &ConsistentHashRing,
+    ) -> Vec<(&'a str, String, String)> {
+        let mut moves = Vec::new();
+        for &key in keys {
+            if let (Some(old_node), Some(new_node)) = (self.get_node(key), new_ring.get_node(key)) {
+                if old_node != new_node {
+                    moves.push((key, old_node.to_string(), new_node.to_string()));
+                }
+            }
+        }
+        moves
+    }
+
     pub fn get_shard(&self, key: &str) -> usize {
-        let mut hasher = DefaultHasher::new();
-        key.hash(&mut hasher);
-        (hasher.finish() as usize) % self.num_shards
+        let Some(node) = self.get_node(key) else {
+            return 0;
+        };
+        if let Some(idx) = node
+            .strip_prefix("shard-")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            return idx;
+        }
+        self.nodes.iter().position(|n| n == node).unwrap_or(0)
     }
 }
 
@@ -135,5 +216,70 @@ mod tests {
             3,
             "aggregate without shard key should broadcast"
         );
+    }
+
+    #[test]
+    fn test_consistent_hash_minimal_key_movement() {
+        let mut ring = ConsistentHashRing::with_vnodes(64);
+        ring.add_node("node-0");
+        ring.add_node("node-1");
+        ring.add_node("node-2");
+        assert_eq!(ring.node_count(), 3);
+
+        let keys: Vec<String> = (0..1000).map(|i| format!("key_{}", i)).collect();
+        let before: Vec<String> = keys
+            .iter()
+            .map(|k| ring.get_node(k).expect("non-empty ring").to_string())
+            .collect();
+
+        ring.add_node("node-3");
+        assert_eq!(ring.node_count(), 4);
+
+        let moved = keys
+            .iter()
+            .zip(before.iter())
+            .filter(|(k, old)| ring.get_node(k) != Some(old.as_str()))
+            .count();
+
+        assert!(moved > 0, "adding a 4th node should move some keys");
+        assert!(
+            moved < 500,
+            "expected far fewer than 75% (750) of keys to move, got {}/1000",
+            moved
+        );
+    }
+
+    #[test]
+    fn test_rebalance_plan_reports_only_moved_keys() {
+        let old_ring = ConsistentHashRing::new(3);
+        let mut new_ring = old_ring.clone();
+        new_ring.add_node("shard-3");
+
+        let key_strings: Vec<String> = (0..200).map(|i| format!("item_{}", i)).collect();
+        let keys: Vec<&str> = key_strings.iter().map(|s| s.as_str()).collect();
+
+        let no_op_plan = old_ring.rebalance_plan(&keys, &old_ring);
+        assert!(no_op_plan.is_empty(), "identical rings must have no moves");
+
+        let plan = old_ring.rebalance_plan(&keys, &new_ring);
+        let expected_moves = keys
+            .iter()
+            .filter(|k| old_ring.get_node(k) != new_ring.get_node(k))
+            .count();
+
+        assert_eq!(plan.len(), expected_moves);
+        assert!(!plan.is_empty());
+        assert!(plan.len() < keys.len());
+
+        for (key, old_owner, new_owner) in &plan {
+            assert_ne!(old_owner, new_owner);
+            assert_eq!(old_ring.get_node(key), Some(old_owner.as_str()));
+            assert_eq!(new_ring.get_node(key), Some(new_owner.as_str()));
+        }
+
+        assert!(new_ring.remove_node("shard-3"));
+        assert!(!new_ring.remove_node("shard-3"));
+        assert_eq!(new_ring.node_count(), 3);
+        assert!(old_ring.rebalance_plan(&keys, &new_ring).is_empty());
     }
 }

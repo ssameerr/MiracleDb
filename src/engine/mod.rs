@@ -1059,6 +1059,15 @@ impl MiracleEngine {
         Ok(())
     }
 
+    /// Register an Avro table
+    pub async fn register_avro(&self, name: &str, path: &str) -> Result<()> {
+        let provider = AvroTableProvider::new(path).await?;
+        self.ctx.register_table(name, Arc::new(provider))?;
+        self.cache_table_metadata(name, TableType::Avro).await;
+        info!("Registered Avro table: {}", name);
+        Ok(())
+    }
+
     /// Register a Lance vector table
     pub async fn register_lance(&self, name: &str, path: &str) -> Result<()> {
         self.register_lance_with_params(name, path, None, None)

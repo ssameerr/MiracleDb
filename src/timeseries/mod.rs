@@ -75,10 +75,21 @@ impl TimePartitioner {
     }
 
     pub fn get_partition(&self, check_time: chrono::DateTime<Utc>) -> String {
-        // Example: partition_2023_01_01
-        let ts = check_time.timestamp();
-        // ... logic
-        format!("partition_{}", ts)
+        if self.interval >= Duration::days(1) {
+            let step = self.interval.num_seconds().max(86_400);
+            let bucket = check_time.timestamp().div_euclid(step) * step;
+            let aligned = Utc.timestamp_opt(bucket, 0).single().unwrap_or(check_time);
+            aligned.format("partition_%Y_%m_%d").to_string()
+        } else if self.interval >= Duration::hours(1) {
+            let step = self.interval.num_seconds().max(3_600);
+            let bucket = check_time.timestamp().div_euclid(step) * step;
+            let aligned = Utc.timestamp_opt(bucket, 0).single().unwrap_or(check_time);
+            aligned.format("partition_%Y_%m_%d_%H").to_string()
+        } else {
+            let step = self.interval.num_seconds().max(1);
+            let bucket = check_time.timestamp().div_euclid(step) * step;
+            format!("partition_{}", bucket)
+        }
     }
 }
 
@@ -318,5 +329,36 @@ mod tests {
         assert_eq!(led[0], Some(2.0));
         assert_eq!(led[2], Some(4.0));
         assert!(led[3].is_none());
+    }
+
+    #[test]
+    fn test_time_partitioner_bucketing() {
+        let t1 = Utc.with_ymd_and_hms(2026, 3, 15, 14, 2, 10).unwrap();
+        let t2 = Utc.with_ymd_and_hms(2026, 3, 15, 14, 4, 59).unwrap();
+        let t3 = Utc.with_ymd_and_hms(2026, 3, 15, 14, 5, 0).unwrap();
+        let t_later_day = Utc.with_ymd_and_hms(2026, 3, 15, 23, 59, 59).unwrap();
+        let t_next_day = Utc.with_ymd_and_hms(2026, 3, 16, 0, 0, 0).unwrap();
+
+        let daily = TimePartitioner::new(Duration::days(1));
+        assert_eq!(daily.get_partition(t1), "partition_2026_03_15");
+        assert_eq!(daily.get_partition(t_later_day), "partition_2026_03_15");
+        assert_eq!(daily.get_partition(t_next_day), "partition_2026_03_16");
+
+        let hourly = TimePartitioner::new(Duration::hours(1));
+        assert_eq!(hourly.get_partition(t1), "partition_2026_03_15_14");
+        assert_eq!(hourly.get_partition(t2), "partition_2026_03_15_14");
+        assert_eq!(hourly.get_partition(t_later_day), "partition_2026_03_15_23");
+
+        let five_min = TimePartitioner::new(Duration::minutes(5));
+        let p1 = five_min.get_partition(t1);
+        let p2 = five_min.get_partition(t2);
+        let p3 = five_min.get_partition(t3);
+        assert_eq!(p1, p2);
+        assert_ne!(p1, p3);
+        assert_eq!(
+            p1,
+            format!("partition_{}", t1.timestamp().div_euclid(300) * 300)
+        );
+        assert_eq!(p3, format!("partition_{}", t3.timestamp()));
     }
 }
