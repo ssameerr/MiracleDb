@@ -815,6 +815,242 @@ fn add_mcp_endpoints(gen: &mut DocGenerator) {
     });
 }
 
+fn add_lineage_export_and_realtime_endpoints(gen: &mut DocGenerator) {
+    gen.add_endpoint(EndpointDoc {
+        path: "/api/v1/lineage".to_string(),
+        method: "GET".to_string(),
+        summary: "Get Data Lineage Graph".to_string(),
+        description: "Returns the full data lineage graph tracked by the attached LineageManager."
+            .to_string(),
+        parameters: vec![],
+        request_body: None,
+        responses: vec![
+            ResponseDoc {
+                status_code: 200,
+                description: "Lineage graph".to_string(),
+                body: Some(json_body(
+                    SchemaDoc {
+                        schema_type: "object".to_string(),
+                        properties: vec![],
+                        required: vec![],
+                    },
+                    None,
+                )),
+            },
+            ResponseDoc {
+                status_code: 503,
+                description: "Lineage manager not attached".to_string(),
+                body: None,
+            },
+        ],
+        tags: vec!["Lineage".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/api/v1/lineage/{node_id}".to_string(),
+        method: "GET".to_string(),
+        summary: "Get Node Lineage & Impact".to_string(),
+        description:
+            "Returns upstream dependencies, downstream dependents, and impact analysis for a lineage node."
+                .to_string(),
+        parameters: vec![path_param("node_id", "string", "Lineage node identifier")],
+        request_body: None,
+        responses: vec![
+            ResponseDoc {
+                status_code: 200,
+                description: "Node lineage and impact analysis".to_string(),
+                body: Some(json_body(
+                    SchemaDoc {
+                        schema_type: "object".to_string(),
+                        properties: vec![
+                            prop("node_id", "string", "Requested lineage node identifier", false, None),
+                            prop("upstream", "array", "Upstream lineage nodes", false, None),
+                            prop("downstream", "array", "Downstream lineage nodes", false, None),
+                            prop("impact", "object", "Impact analysis summary", false, None),
+                        ],
+                        required: vec![
+                            "node_id".to_string(),
+                            "upstream".to_string(),
+                            "downstream".to_string(),
+                            "impact".to_string(),
+                        ],
+                    },
+                    None,
+                )),
+            },
+            ResponseDoc {
+                status_code: 503,
+                description: "Lineage manager not attached".to_string(),
+                body: None,
+            },
+        ],
+        tags: vec!["Lineage".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/api/v1/export/{table}".to_string(),
+        method: "GET".to_string(),
+        summary: "Export Table Data".to_string(),
+        description: "Exports all rows from a table in csv, json, or jsonl format.".to_string(),
+        parameters: vec![
+            path_param("table", "string", "Target table name"),
+            query_param(
+                "format",
+                "string",
+                "Export format: csv, json, or jsonl",
+                false,
+                Some("json"),
+            ),
+        ],
+        request_body: None,
+        responses: vec![
+            ResponseDoc {
+                status_code: 200,
+                description: "Exported table payload (application/json, text/csv, or application/x-ndjson)".to_string(),
+                body: None,
+            },
+            ResponseDoc {
+                status_code: 400,
+                description: "Unsupported export format".to_string(),
+                body: None,
+            },
+            ResponseDoc {
+                status_code: 404,
+                description: "Table not found".to_string(),
+                body: None,
+            },
+        ],
+        tags: vec!["Export".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/api/v1/presence".to_string(),
+        method: "GET".to_string(),
+        summary: "List Online Users".to_string(),
+        description: "Evicts expired entries and returns currently online users.".to_string(),
+        parameters: vec![],
+        request_body: None,
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Online users list".to_string(),
+            body: Some(json_body(
+                SchemaDoc {
+                    schema_type: "object".to_string(),
+                    properties: vec![
+                        prop("online_users", "array", "Active user ids", false, None),
+                        prop("count", "integer", "Number of active users", false, Some(serde_json::json!(0))),
+                    ],
+                    required: vec!["online_users".to_string(), "count".to_string()],
+                },
+                None,
+            )),
+        }],
+        tags: vec!["Realtime".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/api/v1/presence".to_string(),
+        method: "POST".to_string(),
+        summary: "Update Presence Heartbeat".to_string(),
+        description: "Records a presence heartbeat for a user with optional metadata and TTL.".to_string(),
+        parameters: vec![],
+        request_body: Some(json_body(
+            SchemaDoc {
+                schema_type: "object".to_string(),
+                properties: vec![
+                    prop("user_id", "string", "User identifier", false, Some(serde_json::json!("alice"))),
+                    prop("metadata", "object", "Optional user metadata", true, None),
+                    prop("ttl_secs", "integer", "Presence TTL in seconds", true, Some(serde_json::json!(60))),
+                ],
+                required: vec!["user_id".to_string()],
+            },
+            None,
+        )),
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Presence updated".to_string(),
+            body: Some(json_body(
+                SchemaDoc {
+                    schema_type: "object".to_string(),
+                    properties: vec![
+                        prop("user_id", "string", "User identifier", false, None),
+                        prop("online", "boolean", "Whether user is marked online", false, Some(serde_json::json!(true))),
+                        prop("ttl_secs", "integer", "Applied TTL in seconds", false, Some(serde_json::json!(60))),
+                    ],
+                    required: vec!["user_id".to_string(), "online".to_string(), "ttl_secs".to_string()],
+                },
+                None,
+            )),
+        }],
+        tags: vec!["Realtime".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/api/v1/pubsub/{channel}".to_string(),
+        method: "POST".to_string(),
+        summary: "Publish Pub/Sub Message".to_string(),
+        description: "Publishes a JSON message to a named Pub/Sub broadcast channel.".to_string(),
+        parameters: vec![path_param("channel", "string", "Pub/Sub channel name")],
+        request_body: Some(json_body(
+            SchemaDoc {
+                schema_type: "object".to_string(),
+                properties: vec![
+                    prop("payload", "object", "Message payload JSON", false, None),
+                    prop("sender", "string", "Optional sender identifier", true, None),
+                ],
+                required: vec!["payload".to_string()],
+            },
+            None,
+        )),
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "Message published".to_string(),
+            body: Some(json_body(
+                SchemaDoc {
+                    schema_type: "object".to_string(),
+                    properties: vec![
+                        prop("channel", "string", "Target channel name", false, None),
+                        prop("delivered", "integer", "Subscriber count notified", false, Some(serde_json::json!(0))),
+                    ],
+                    required: vec!["channel".to_string(), "delivered".to_string()],
+                },
+                None,
+            )),
+        }],
+        tags: vec!["Realtime".to_string()],
+        deprecated: false,
+    });
+
+    gen.add_endpoint(EndpointDoc {
+        path: "/events/table/{name}".to_string(),
+        method: "GET".to_string(),
+        summary: "Stream Table Mutations (SSE)".to_string(),
+        description: "Streams live table mutation events over Server-Sent Events (text/event-stream).".to_string(),
+        parameters: vec![path_param("name", "string", "Table name to subscribe to")],
+        request_body: None,
+        responses: vec![ResponseDoc {
+            status_code: 200,
+            description: "SSE stream of table mutations".to_string(),
+            body: Some(BodyDoc {
+                content_type: "text/event-stream".to_string(),
+                schema: SchemaDoc {
+                    schema_type: "string".to_string(),
+                    properties: vec![],
+                    required: vec![],
+                },
+                example: None,
+            }),
+        }],
+        tags: vec!["Realtime".to_string()],
+        deprecated: false,
+    });
+}
+
 fn add_auto_table_endpoints(gen: &mut DocGenerator, table_name: &str, table_schema: &TableSchema) {
     let base_path = format!("/api/v1/auto/tables/{}", table_name);
     let row_schema = table_row_schema_doc(table_schema);
@@ -932,6 +1168,7 @@ pub async fn build_openapi_spec(engine: &crate::engine::MiracleEngine) -> Value 
     add_why_endpoints(&mut gen);
     add_nucleus_endpoints(&mut gen);
     add_mcp_endpoints(&mut gen);
+    add_lineage_export_and_realtime_endpoints(&mut gen);
 
     let tables = engine.list_tables().await;
     for table_name in tables {
@@ -1088,6 +1325,12 @@ mod tests {
             "/nucleus/topology",
             "/mcp/tools",
             "/mcp/execute",
+            "/api/v1/lineage",
+            "/api/v1/lineage/{node_id}",
+            "/api/v1/export/{table}",
+            "/api/v1/presence",
+            "/api/v1/pubsub/{channel}",
+            "/events/table/{name}",
             "/api/v1/auto/tables/orders",
             "/api/v1/auto/tables/orders/schema",
             "/api/v1/auto/tables/orders/search",

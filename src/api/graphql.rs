@@ -5,6 +5,8 @@
 //! - `schema` resolver: returns column metadata for a given table
 //! - `query` resolver: executes a SELECT against any table with optional limit
 //! - `sql` resolver: executes arbitrary SQL and returns JSON rows
+//! - Mutations: `executeSql`, `createAtom`, `updateSpin`
+//! - Subscriptions: `tableMutations`, `atomChanges`
 //! - GraphQL Playground UI  (GET /graphql)
 //! - POST endpoint for GraphQL queries  (POST /graphql)
 //!
@@ -18,7 +20,7 @@ use std::sync::Arc;
 
 use async_graphql::{
     http::{playground_source, GraphQLPlaygroundConfig},
-    Context, EmptyMutation, EmptySubscription, Object, Schema, SimpleObject,
+    Context, Object, Schema, SimpleObject, Subscription,
 };
 use axum::{
     body::Bytes,
@@ -27,8 +29,12 @@ use axum::{
     routing::post,
     Extension, Router,
 };
+use futures::stream::BoxStream;
+use futures::{Stream, StreamExt};
+use tokio_stream::wrappers::BroadcastStream;
 
 use crate::engine::MiracleEngine;
+use crate::nucleus::{Cause, CauseSource, NucleusSystem};
 
 // ---------------------------------------------------------------------------
 // GraphQL data types
@@ -123,15 +129,141 @@ impl QueryRoot {
 }
 
 // ---------------------------------------------------------------------------
+// Mutation root
+// ---------------------------------------------------------------------------
+
+pub struct MutationRoot;
+
+#[Object]
+impl MutationRoot {
+    /// Execute a SQL statement (DDL/DML/query) and return resulting rows as JSON.
+    async fn execute_sql(&self, ctx: &Context<'_>, query: String) -> Vec<TableRow> {
+        let engine = ctx.data_unchecked::<Arc<MiracleEngine>>();
+        execute_sql_to_rows(engine, &query).await
+    }
+
+    /// Create a Nucleus atom with an external cause and optional initial spin.
+    ///
+    /// When `spin` is provided, `update_spin_with_cause(..., None)` is called so
+    /// the atom keeps the cause established at creation.
+    async fn create_atom(
+        &self,
+        ctx: &Context<'_>,
+        id: String,
+        nucleus_json: String,
+        spin: Option<f64>,
+        reason: Option<String>,
+    ) -> async_graphql::Result<String> {
+        let payload: serde_json::Value = serde_json::from_str(&nucleus_json)
+            .map_err(|e| async_graphql::Error::new(format!("Invalid nucleus_json: {}", e)))?;
+
+        let nucleus = ctx.data_opt::<Arc<NucleusSystem>>().ok_or_else(|| {
+            async_graphql::Error::new("NucleusSystem is not attached to GraphQL schema")
+        })?;
+
+        let cause_reason = reason.unwrap_or_else(|| "atom created via GraphQL".to_string());
+        let cause = Cause::new(CauseSource::External, cause_reason);
+        nucleus
+            .create_atom_with_cause(&id, payload, Some(cause))
+            .await;
+
+        if let Some(spin_val) = spin {
+            nucleus.update_spin_with_cause(&id, spin_val, None).await;
+        }
+
+        Ok(id)
+    }
+
+    /// Update an atom's spin value.
+    ///
+    /// When `reason` is omitted (`None`), the atom's existing `last_cause` is
+    /// preserved unchanged.
+    async fn update_spin(
+        &self,
+        ctx: &Context<'_>,
+        id: String,
+        spin: f64,
+        reason: Option<String>,
+    ) -> async_graphql::Result<bool> {
+        let nucleus = ctx.data_opt::<Arc<NucleusSystem>>().ok_or_else(|| {
+            async_graphql::Error::new("NucleusSystem is not attached to GraphQL schema")
+        })?;
+
+        let cause = reason.map(|r| Cause::new(CauseSource::External, r));
+        Ok(nucleus.update_spin_with_cause(&id, spin, cause).await)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Subscription root
+// ---------------------------------------------------------------------------
+
+pub struct SubscriptionRoot;
+
+#[Subscription]
+impl SubscriptionRoot {
+    /// Stream SQL table mutation notifications, optionally filtered to a single table.
+    async fn table_mutations(
+        &self,
+        ctx: &Context<'_>,
+        table: Option<String>,
+    ) -> impl Stream<Item = String> {
+        let rx = ctx
+            .data_unchecked::<Arc<MiracleEngine>>()
+            .subscribe_mutations();
+
+        BroadcastStream::new(rx).filter_map(move |item| {
+            let table_filter = table.clone();
+            async move {
+                match item {
+                    Ok(mutated_table) => match table_filter {
+                        Some(ref filter) if &mutated_table != filter => None,
+                        _ => Some(mutated_table),
+                    },
+                    Err(_) => None,
+                }
+            }
+        })
+    }
+
+    /// Stream JSON-encoded Nucleus `AtomChange` events (empty if Nucleus is unattached).
+    async fn atom_changes(&self, ctx: &Context<'_>) -> impl Stream<Item = String> {
+        let stream: BoxStream<'static, String> = match ctx.data_opt::<Arc<NucleusSystem>>() {
+            Some(nucleus) => BroadcastStream::new(nucleus.subscribe())
+                .filter_map(|item| async move {
+                    match item {
+                        Ok(change) => serde_json::to_string(&change).ok(),
+                        Err(_) => None,
+                    }
+                })
+                .boxed(),
+            None => futures::stream::empty().boxed(),
+        };
+        stream
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Schema type alias & builder
 // ---------------------------------------------------------------------------
 
-pub type MiracleSchema = Schema<QueryRoot, EmptyMutation, EmptySubscription>;
+pub type MiracleSchema = Schema<QueryRoot, MutationRoot, SubscriptionRoot>;
 
 /// Build the `MiracleSchema`, injecting the engine as shared context data.
 pub fn build_schema(engine: Arc<MiracleEngine>) -> MiracleSchema {
-    Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
+    Schema::build(QueryRoot, MutationRoot, SubscriptionRoot)
         .data(engine)
+        .finish()
+}
+
+/// Build the `MiracleSchema`, injecting both the engine and Nucleus system.
+pub fn build_schema_with_nucleus(
+    engine: Arc<MiracleEngine>,
+    nucleus: Arc<NucleusSystem>,
+) -> MiracleSchema {
+    Schema::build(QueryRoot, MutationRoot, SubscriptionRoot)
+        .data(engine)
+        .data(nucleus)
         .finish()
 }
 
@@ -226,6 +358,18 @@ pub async fn graphql_playground() -> impl IntoResponse {
 /// handlers can resolve it.
 pub fn routes(engine: Arc<MiracleEngine>) -> Router {
     let schema = build_schema(engine);
+    Router::new()
+        .route("/", post(graphql_handler).get(graphql_playground))
+        .layer(Extension(schema))
+}
+
+/// Build an Axum [`Router`] for the GraphQL API with a shared [`NucleusSystem`]
+/// attached for Nucleus mutations and subscriptions.
+pub fn routes_with_nucleus(
+    engine: Arc<MiracleEngine>,
+    nucleus: Arc<NucleusSystem>,
+) -> Router {
+    let schema = build_schema_with_nucleus(engine, nucleus);
     Router::new()
         .route("/", post(graphql_handler).get(graphql_playground))
         .layer(Extension(schema))
@@ -357,5 +501,225 @@ fn arrow_scalar_to_json(col: &dyn arrow::array::Array, row: usize) -> serde_json
             // Generic fallback: debug the column slice.
             serde_json::Value::String(format!("{:?}", col.slice(row, 1)))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::EngineConfig;
+    use tempfile::TempDir;
+
+    async fn test_engine() -> (TempDir, Arc<MiracleEngine>) {
+        let temp_dir = TempDir::new().unwrap();
+        let engine = MiracleEngine::with_config(EngineConfig {
+            data_dir: temp_dir.path().to_string_lossy().to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        (temp_dir, Arc::new(engine))
+    }
+
+    #[tokio::test]
+    async fn test_execute_sql_mutation() {
+        let (_dir, engine) = test_engine().await;
+        let schema = build_schema(engine);
+
+        let create_resp = schema
+            .execute(
+                r#"mutation { executeSql(query: "CREATE TABLE gql_items (id INT, name VARCHAR)") { id data } }"#,
+            )
+            .await;
+        assert!(create_resp.is_ok(), "create failed: {:?}", create_resp.errors);
+
+        let insert_resp = schema
+            .execute(
+                r#"mutation { executeSql(query: "INSERT INTO gql_items VALUES (1, 'alpha')") { id data } }"#,
+            )
+            .await;
+        assert!(insert_resp.is_ok(), "insert failed: {:?}", insert_resp.errors);
+
+        let select_resp = schema
+            .execute(
+                r#"mutation { executeSql(query: "SELECT id, name FROM gql_items") { id data } }"#,
+            )
+            .await;
+        assert!(select_resp.is_ok(), "select failed: {:?}", select_resp.errors);
+
+        let data = select_resp.data.into_json().unwrap();
+        let rows = data["executeSql"].as_array().expect("executeSql array");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], "1");
+        let row_json: serde_json::Value =
+            serde_json::from_str(rows[0]["data"].as_str().unwrap()).unwrap();
+        assert_eq!(row_json["name"], "alpha");
+    }
+
+    #[tokio::test]
+    async fn test_create_atom_and_update_spin_preserves_last_cause() {
+        let (_dir, engine) = test_engine().await;
+        let nucleus = Arc::new(NucleusSystem::new());
+        let schema = build_schema_with_nucleus(engine, nucleus.clone());
+
+        let create_resp = schema
+            .execute(
+                r#"mutation {
+                    createAtom(
+                        id: "gql-atom-1",
+                        nucleusJson: "{\"kind\":\"alert\"}",
+                        spin: 0.4,
+                        reason: "initial external alert"
+                    )
+                }"#,
+            )
+            .await;
+        assert!(create_resp.is_ok(), "createAtom failed: {:?}", create_resp.errors);
+        assert_eq!(
+            create_resp.data.into_json().unwrap()["createAtom"],
+            "gql-atom-1"
+        );
+
+        let atom = nucleus.get_atom("gql-atom-1").await.unwrap();
+        assert_eq!(atom.spin, 0.4);
+        assert_eq!(atom.nucleus["kind"], "alert");
+        let cause = atom.last_cause.expect("initial last_cause should be set");
+        assert_eq!(cause.source, CauseSource::External);
+        assert_eq!(cause.reason, "initial external alert");
+
+        // Update spin with reason omitted (None) -> previous last_cause preserved.
+        let update_keep_resp = schema
+            .execute(r#"mutation { updateSpin(id: "gql-atom-1", spin: 0.9) }"#)
+            .await;
+        assert!(
+            update_keep_resp.is_ok(),
+            "updateSpin (keep) failed: {:?}",
+            update_keep_resp.errors
+        );
+        assert_eq!(
+            update_keep_resp.data.into_json().unwrap()["updateSpin"],
+            true
+        );
+
+        let atom = nucleus.get_atom("gql-atom-1").await.unwrap();
+        assert_eq!(atom.spin, 0.9);
+        let kept = atom
+            .last_cause
+            .expect("last_cause should be preserved when reason is None");
+        assert_eq!(kept.source, CauseSource::External);
+        assert_eq!(kept.reason, "initial external alert");
+
+        // Update spin with explicit reason -> last_cause replaced.
+        let update_new_resp = schema
+            .execute(
+                r#"mutation { updateSpin(id: "gql-atom-1", spin: 0.2, reason: "cooled down") }"#,
+            )
+            .await;
+        assert!(
+            update_new_resp.is_ok(),
+            "updateSpin (new) failed: {:?}",
+            update_new_resp.errors
+        );
+        let atom = nucleus.get_atom("gql-atom-1").await.unwrap();
+        assert_eq!(atom.spin, 0.2);
+        let updated = atom.last_cause.expect("updated last_cause should be set");
+        assert_eq!(updated.source, CauseSource::External);
+        assert_eq!(updated.reason, "cooled down");
+    }
+
+    #[tokio::test]
+    async fn test_atom_mutations_error_without_nucleus() {
+        let (_dir, engine) = test_engine().await;
+        let schema = build_schema(engine);
+
+        let resp = schema
+            .execute(r#"mutation { createAtom(id: "missing", nucleusJson: "{}") }"#)
+            .await;
+        assert!(!resp.errors.is_empty());
+        assert!(resp.errors[0]
+            .message
+            .contains("NucleusSystem is not attached"));
+
+        let resp = schema
+            .execute(r#"mutation { updateSpin(id: "missing", spin: 0.5) }"#)
+            .await;
+        assert!(!resp.errors.is_empty());
+        assert!(resp.errors[0]
+            .message
+            .contains("NucleusSystem is not attached"));
+    }
+
+    #[tokio::test]
+    async fn test_subscriptions_table_mutations_and_atom_changes() {
+        let (_dir, engine) = test_engine().await;
+        let nucleus = Arc::new(NucleusSystem::new());
+        let schema = build_schema_with_nucleus(engine.clone(), nucleus.clone());
+
+        let mut mut_stream = Box::pin(schema.execute_stream(
+            r#"subscription { tableMutations(table: "sub_items") }"#,
+        ));
+        let mut atom_stream =
+            Box::pin(schema.execute_stream(r#"subscription { atomChanges }"#));
+
+        // Trigger mutations after the subscription future begins polling and subscribes.
+        let engine_for_task = engine.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let _ = engine_for_task
+                .query("CREATE TABLE other_items (id INT)")
+                .await
+                .unwrap();
+            let _ = engine_for_task
+                .query("CREATE TABLE sub_items (id INT)")
+                .await
+                .unwrap();
+        });
+        let mut_msg = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            mut_stream.next(),
+        )
+        .await
+        .expect("timed out waiting for tableMutations")
+        .expect("tableMutations stream ended");
+        assert!(mut_msg.is_ok(), "subscription error: {:?}", mut_msg.errors);
+        assert_eq!(
+            mut_msg.data.into_json().unwrap()["tableMutations"],
+            "sub_items"
+        );
+
+        // Trigger an atom change after the subscription future begins polling and subscribes.
+        let nucleus_for_task = nucleus.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            nucleus_for_task
+                .create_atom("sub-atom-1", serde_json::json!({"ok": true}))
+                .await;
+        });
+        let atom_msg = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            atom_stream.next(),
+        )
+        .await
+        .expect("timed out waiting for atomChanges")
+        .expect("atomChanges stream ended");
+        assert!(atom_msg.is_ok(), "subscription error: {:?}", atom_msg.errors);
+        let change_str = atom_msg.data.into_json().unwrap()["atomChanges"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let change_json: serde_json::Value = serde_json::from_str(&change_str).unwrap();
+        assert_eq!(change_json["atom_id"], "sub-atom-1");
+
+        // Without Nucleus attached, atomChanges returns an empty stream.
+        let no_nucleus_schema = build_schema(engine);
+        let mut empty_stream =
+            Box::pin(no_nucleus_schema.execute_stream(r#"subscription { atomChanges }"#));
+        let next = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            empty_stream.next(),
+        )
+        .await
+        .expect("empty stream should finish immediately");
+        assert!(next.is_none());
     }
 }

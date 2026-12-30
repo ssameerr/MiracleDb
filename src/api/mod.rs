@@ -61,6 +61,8 @@ pub fn router(
     notification_manager: Arc<crate::notification::NotificationManager>,
 ) -> Router {
     let quality_engine = Arc::new(QualityEngine::new());
+    let presence = Arc::new(crate::realtime::presence::PresenceSystem::new());
+    let pubsub = Arc::new(crate::realtime::pubsub::PubSubBroker::new());
     let rate_limiter = Arc::new(middleware::RateLimiter::new(100, 60)); // 100 req per minute
     let dashboard_state = Arc::new(dashboard::DashboardState::new());
 
@@ -170,12 +172,32 @@ pub fn router(
         // Data Lineage API
         .route("/api/v1/lineage", get(lineage_graph_handler))
         .route("/api/v1/lineage/:node_id", get(lineage_node_handler))
+        // Presence API
+        .route(
+            "/api/v1/presence",
+            get(presence_list_handler).post(presence_update_handler),
+        )
+        .route(
+            "/api/v1/presence/:user_id",
+            get(presence_get_handler).delete(presence_remove_handler),
+        )
+        // Pub/Sub API
+        .route(
+            "/api/v1/pubsub/:channel",
+            post(pubsub_publish_handler).get(pubsub_info_handler),
+        )
+        // Export API
+        .route("/api/v1/export/:table", get(export_table_handler))
         // GraphQL
-        .nest("/graphql", graphql::routes(engine.clone()))
+        .nest(
+            "/graphql",
+            graphql::routes_with_nucleus(engine.clone(), nucleus_system.clone()),
+        )
         // WebSocket for CDC
         .route("/ws/events", get(websocket::handler))
         // Server-Sent Events
         .route("/events/stream", get(sse::handler))
+        .route("/events/table/:name", get(sse::table_mutations))
         // Model Context Protocol (backed by live MiracleEngine + WhyWalk)
         .nest("/mcp", mcp::routes_with_state(mcp_state))
         // Admin Dashboard
@@ -204,6 +226,8 @@ pub fn router(
         .layer(Extension(engine))
         .layer(Extension(sse_manager))
         .layer(Extension(nucleus_system))
+        .layer(Extension(presence))
+        .layer(Extension(pubsub))
         .layer(Extension(log_engine))
         .layer(Extension(quality_engine))
         .layer(Extension(rlm_agent))
@@ -527,6 +551,295 @@ async fn lineage_node_handler(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             axum::Json(serde_json::json!({"error": "lineage manager not attached"})),
         ),
+    }
+}
+
+// --- Presence Endpoints ---
+
+#[derive(serde::Deserialize)]
+struct PresenceUpdateRequest {
+    user_id: String,
+    #[serde(default = "default_presence_metadata")]
+    metadata: serde_json::Value,
+    #[serde(default = "default_presence_ttl_secs")]
+    ttl_secs: u64,
+}
+
+fn default_presence_metadata() -> serde_json::Value {
+    serde_json::json!({})
+}
+
+fn default_presence_ttl_secs() -> u64 {
+    60
+}
+
+async fn presence_list_handler(
+    Extension(presence): Extension<Arc<crate::realtime::presence::PresenceSystem>>,
+) -> axum::Json<serde_json::Value> {
+    presence.evict_expired();
+    let users = presence.online_users();
+    axum::Json(serde_json::json!({
+        "online_users": users,
+        "count": users.len(),
+    }))
+}
+
+async fn presence_update_handler(
+    Extension(presence): Extension<Arc<crate::realtime::presence::PresenceSystem>>,
+    axum::Json(req): axum::Json<PresenceUpdateRequest>,
+) -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
+    presence.heartbeat(&req.user_id, req.metadata, req.ttl_secs);
+    (
+        axum::http::StatusCode::OK,
+        axum::Json(serde_json::json!({
+            "user_id": req.user_id,
+            "online": true,
+            "ttl_secs": req.ttl_secs,
+        })),
+    )
+}
+
+async fn presence_get_handler(
+    Extension(presence): Extension<Arc<crate::realtime::presence::PresenceSystem>>,
+    axum::extract::Path(user_id): axum::extract::Path<String>,
+) -> axum::Json<serde_json::Value> {
+    let online = presence.is_online(&user_id);
+    axum::Json(serde_json::json!({
+        "user_id": user_id,
+        "online": online,
+    }))
+}
+
+async fn presence_remove_handler(
+    Extension(presence): Extension<Arc<crate::realtime::presence::PresenceSystem>>,
+    axum::extract::Path(user_id): axum::extract::Path<String>,
+) -> axum::Json<serde_json::Value> {
+    let was_online = presence.is_online(&user_id);
+    // PresenceSystem does not expose a direct remove method; expire immediately and evict.
+    presence.heartbeat(&user_id, serde_json::json!({}), 0);
+    presence.evict_expired();
+    axum::Json(serde_json::json!({
+        "user_id": user_id,
+        "removed": was_online,
+    }))
+}
+
+// --- Pub/Sub Endpoints ---
+
+#[derive(serde::Deserialize)]
+struct PubSubPublishRequest {
+    payload: serde_json::Value,
+    #[serde(default)]
+    sender: Option<String>,
+}
+
+async fn pubsub_publish_handler(
+    Extension(pubsub): Extension<Arc<crate::realtime::pubsub::PubSubBroker>>,
+    axum::extract::Path(channel): axum::extract::Path<String>,
+    axum::Json(req): axum::Json<PubSubPublishRequest>,
+) -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
+    match pubsub.publish(&channel, req.payload, req.sender) {
+        Ok(delivered) => (
+            axum::http::StatusCode::OK,
+            axum::Json(serde_json::json!({
+                "channel": channel,
+                "delivered": delivered,
+            })),
+        ),
+        Err(err) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            axum::Json(serde_json::json!({
+                "channel": channel,
+                "error": err,
+            })),
+        ),
+    }
+}
+
+async fn pubsub_info_handler(
+    Extension(pubsub): Extension<Arc<crate::realtime::pubsub::PubSubBroker>>,
+    axum::extract::Path(channel): axum::extract::Path<String>,
+) -> axum::Json<serde_json::Value> {
+    axum::Json(serde_json::json!({
+        "channel": channel,
+        "channel_count": pubsub.channel_count(),
+    }))
+}
+
+// --- Table Export Endpoint ---
+
+#[derive(serde::Deserialize)]
+struct ExportQueryParams {
+    #[serde(default = "default_export_format")]
+    format: String,
+}
+
+fn default_export_format() -> String {
+    "json".to_string()
+}
+
+fn arrow_batches_to_json_rows(
+    batches: &[arrow::record_batch::RecordBatch],
+) -> Vec<serde_json::Value> {
+    use arrow::array::{
+        BooleanArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array, Int8Array,
+        LargeStringArray, StringArray, UInt16Array, UInt32Array, UInt64Array, UInt8Array,
+    };
+    use arrow::datatypes::DataType;
+
+    let mut rows = Vec::new();
+    for batch in batches {
+        let schema = batch.schema();
+        for row_idx in 0..batch.num_rows() {
+            let mut row = serde_json::Map::with_capacity(batch.num_columns());
+            for col_idx in 0..batch.num_columns() {
+                let col_name = schema.field(col_idx).name().clone();
+                let col = batch.column(col_idx).as_ref();
+                let value = if col.is_null(row_idx) {
+                    serde_json::Value::Null
+                } else {
+                    match col.data_type() {
+                        DataType::Boolean => col
+                            .as_any()
+                            .downcast_ref::<BooleanArray>()
+                            .map(|a| serde_json::Value::Bool(a.value(row_idx)))
+                            .unwrap_or(serde_json::Value::Null),
+                        DataType::Int8 => col
+                            .as_any()
+                            .downcast_ref::<Int8Array>()
+                            .map(|a| serde_json::json!(a.value(row_idx)))
+                            .unwrap_or(serde_json::Value::Null),
+                        DataType::Int16 => col
+                            .as_any()
+                            .downcast_ref::<Int16Array>()
+                            .map(|a| serde_json::json!(a.value(row_idx)))
+                            .unwrap_or(serde_json::Value::Null),
+                        DataType::Int32 => col
+                            .as_any()
+                            .downcast_ref::<Int32Array>()
+                            .map(|a| serde_json::json!(a.value(row_idx)))
+                            .unwrap_or(serde_json::Value::Null),
+                        DataType::Int64 => col
+                            .as_any()
+                            .downcast_ref::<Int64Array>()
+                            .map(|a| serde_json::json!(a.value(row_idx)))
+                            .unwrap_or(serde_json::Value::Null),
+                        DataType::UInt8 => col
+                            .as_any()
+                            .downcast_ref::<UInt8Array>()
+                            .map(|a| serde_json::json!(a.value(row_idx)))
+                            .unwrap_or(serde_json::Value::Null),
+                        DataType::UInt16 => col
+                            .as_any()
+                            .downcast_ref::<UInt16Array>()
+                            .map(|a| serde_json::json!(a.value(row_idx)))
+                            .unwrap_or(serde_json::Value::Null),
+                        DataType::UInt32 => col
+                            .as_any()
+                            .downcast_ref::<UInt32Array>()
+                            .map(|a| serde_json::json!(a.value(row_idx)))
+                            .unwrap_or(serde_json::Value::Null),
+                        DataType::UInt64 => col
+                            .as_any()
+                            .downcast_ref::<UInt64Array>()
+                            .map(|a| serde_json::json!(a.value(row_idx)))
+                            .unwrap_or(serde_json::Value::Null),
+                        DataType::Float32 => col
+                            .as_any()
+                            .downcast_ref::<Float32Array>()
+                            .and_then(|a| serde_json::Number::from_f64(a.value(row_idx) as f64))
+                            .map(serde_json::Value::Number)
+                            .unwrap_or(serde_json::Value::Null),
+                        DataType::Float64 => col
+                            .as_any()
+                            .downcast_ref::<Float64Array>()
+                            .and_then(|a| serde_json::Number::from_f64(a.value(row_idx)))
+                            .map(serde_json::Value::Number)
+                            .unwrap_or(serde_json::Value::Null),
+                        DataType::Utf8 => col
+                            .as_any()
+                            .downcast_ref::<StringArray>()
+                            .map(|a| serde_json::Value::String(a.value(row_idx).to_string()))
+                            .unwrap_or(serde_json::Value::Null),
+                        DataType::LargeUtf8 => col
+                            .as_any()
+                            .downcast_ref::<LargeStringArray>()
+                            .map(|a| serde_json::Value::String(a.value(row_idx).to_string()))
+                            .unwrap_or(serde_json::Value::Null),
+                        _ => serde_json::Value::String(format!("{:?}", col.slice(row_idx, 1))),
+                    }
+                };
+                row.insert(col_name, value);
+            }
+            rows.push(serde_json::Value::Object(row));
+        }
+    }
+    rows
+}
+
+async fn export_table_handler(
+    Extension(engine): Extension<Arc<MiracleEngine>>,
+    axum::extract::Path(table): axum::extract::Path<String>,
+    axum::extract::Query(params): axum::extract::Query<ExportQueryParams>,
+) -> axum::response::Response<axum::body::Body> {
+    use crate::export::{ExportFormat, ExportOptions, Exporter};
+    use axum::http::{header, StatusCode};
+    use axum::response::IntoResponse;
+
+    let (format, content_type) = match params.format.to_ascii_lowercase().as_str() {
+        "csv" => (ExportFormat::Csv, "text/csv; charset=utf-8"),
+        "json" => (ExportFormat::Json, "application/json"),
+        "jsonl" | "jsonlines" | "ndjson" => (ExportFormat::JsonLines, "application/x-ndjson"),
+        other => {
+            return (
+                StatusCode::BAD_REQUEST,
+                [(header::CONTENT_TYPE, "application/json")],
+                serde_json::json!({
+                    "error": format!("Unsupported export format '{}'; expected csv, json, or jsonl", other)
+                })
+                .to_string(),
+            )
+                .into_response();
+        }
+    };
+
+    let tables = engine.list_tables().await;
+    if !tables.iter().any(|t| t == &table) {
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, "application/json")],
+            serde_json::json!({"error": format!("Table '{}' not found", table)}).to_string(),
+        )
+            .into_response();
+    }
+
+    let safe_table = table.replace('"', "\"\"");
+    let sql = format!("SELECT * FROM \"{}\"", safe_table);
+
+    match engine.query(&sql).await {
+        Ok(df) => match df.collect().await {
+            Ok(batches) => {
+                let rows = arrow_batches_to_json_rows(&batches);
+                let options = ExportOptions {
+                    format,
+                    ..Default::default()
+                };
+                let body = Exporter::export(&rows, &options, &table);
+                (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], body).into_response()
+            }
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                [(header::CONTENT_TYPE, "application/json")],
+                serde_json::json!({"error": format!("Export execution failed: {}", e)}).to_string(),
+            )
+                .into_response(),
+        },
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            [(header::CONTENT_TYPE, "application/json")],
+            serde_json::json!({"error": format!("Export query error: {}", e)}).to_string(),
+        )
+            .into_response(),
     }
 }
 

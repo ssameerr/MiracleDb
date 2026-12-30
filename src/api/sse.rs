@@ -156,6 +156,33 @@ pub async fn table_changes(
     )
 }
 
+/// Table mutations stream handler backed by the engine mutation broadcast channel.
+pub async fn table_mutations(
+    Path(table_name): Path<String>,
+    Extension(engine): Extension<Arc<MiracleEngine>>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = engine.subscribe_mutations();
+
+    let stream = BroadcastStream::new(rx).filter_map(move |result| match result {
+        Ok(t) if table_name == "*" || t == table_name => Some(Ok(Event::default()
+            .event("mutation")
+            .data(
+                serde_json::json!({
+                    "table": t,
+                    "timestamp": chrono::Utc::now().timestamp()
+                })
+                .to_string(),
+            ))),
+        _ => None,
+    });
+
+    Sse::new(stream).keep_alive(
+        axum::response::sse::KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("ping"),
+    )
+}
+
 /// Query results stream handler
 pub async fn query_stream(
     Extension(engine): Extension<Arc<MiracleEngine>>,

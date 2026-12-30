@@ -372,31 +372,77 @@ async fn initialize_test_tables(
         .query(
             "CREATE TABLE users (id INTEGER, name VARCHAR(100), email VARCHAR(100), age INTEGER)",
         )
+        .await?
+        .collect()
         .await?;
     info!("Created 'users' table");
 
     // Create products table
-    engine.query("CREATE TABLE products (id INTEGER, name VARCHAR(200), description VARCHAR(500), price DOUBLE, stock INTEGER, category VARCHAR(50))").await?;
+    engine
+        .query("CREATE TABLE products (id INTEGER, name VARCHAR(200), description VARCHAR(500), price DOUBLE, stock INTEGER, category VARCHAR(50))")
+        .await?
+        .collect()
+        .await?;
     info!("Created 'products' table");
 
     // Create orders table
-    engine.query("CREATE TABLE orders (id INTEGER, user_id INTEGER, product_id INTEGER, quantity INTEGER, total_price DOUBLE, status VARCHAR(20))").await?;
+    engine
+        .query("CREATE TABLE orders (id INTEGER, user_id INTEGER, product_id INTEGER, quantity INTEGER, total_price DOUBLE, status VARCHAR(20))")
+        .await?
+        .collect()
+        .await?;
     info!("Created 'orders' table");
 
     // Insert sample data - users
-    engine.query("INSERT INTO users (id, name, email, age) VALUES (1, 'Alice Johnson', 'alice@example.com', 28)").await?;
-    engine.query("INSERT INTO users (id, name, email, age) VALUES (2, 'Bob Smith', 'bob@example.com', 34)").await?;
-    engine.query("INSERT INTO users (id, name, email, age) VALUES (3, 'Carol Williams', 'carol@example.com', 42)").await?;
+    engine
+        .query("INSERT INTO users (id, name, email, age) VALUES (1, 'Alice Johnson', 'alice@example.com', 28)")
+        .await?
+        .collect()
+        .await?;
+    engine
+        .query("INSERT INTO users (id, name, email, age) VALUES (2, 'Bob Smith', 'bob@example.com', 34)")
+        .await?
+        .collect()
+        .await?;
+    engine
+        .query("INSERT INTO users (id, name, email, age) VALUES (3, 'Carol Williams', 'carol@example.com', 42)")
+        .await?
+        .collect()
+        .await?;
 
     // Insert sample data - products
-    engine.query("INSERT INTO products (id, name, description, price, stock, category) VALUES (1, 'Laptop Pro', 'High-performance laptop', 1299.99, 50, 'Electronics')").await?;
-    engine.query("INSERT INTO products (id, name, description, price, stock, category) VALUES (2, 'Wireless Mouse', 'Ergonomic wireless mouse', 29.99, 200, 'Accessories')").await?;
-    engine.query("INSERT INTO products (id, name, description, price, stock, category) VALUES (3, 'USB-C Cable', '6ft USB-C charging cable', 15.99, 500, 'Accessories')").await?;
+    engine
+        .query("INSERT INTO products (id, name, description, price, stock, category) VALUES (1, 'Laptop Pro', 'High-performance laptop', 1299.99, 50, 'Electronics')")
+        .await?
+        .collect()
+        .await?;
+    engine
+        .query("INSERT INTO products (id, name, description, price, stock, category) VALUES (2, 'Wireless Mouse', 'Ergonomic wireless mouse', 29.99, 200, 'Accessories')")
+        .await?
+        .collect()
+        .await?;
+    engine
+        .query("INSERT INTO products (id, name, description, price, stock, category) VALUES (3, 'USB-C Cable', '6ft USB-C charging cable', 15.99, 500, 'Accessories')")
+        .await?
+        .collect()
+        .await?;
 
     // Insert sample data - orders
-    engine.query("INSERT INTO orders (id, user_id, product_id, quantity, total_price, status) VALUES (1, 1, 1, 1, 1299.99, 'completed')").await?;
-    engine.query("INSERT INTO orders (id, user_id, product_id, quantity, total_price, status) VALUES (2, 2, 2, 2, 59.98, 'shipped')").await?;
-    engine.query("INSERT INTO orders (id, user_id, product_id, quantity, total_price, status) VALUES (3, 1, 3, 3, 47.97, 'pending')").await?;
+    engine
+        .query("INSERT INTO orders (id, user_id, product_id, quantity, total_price, status) VALUES (1, 1, 1, 1, 1299.99, 'completed')")
+        .await?
+        .collect()
+        .await?;
+    engine
+        .query("INSERT INTO orders (id, user_id, product_id, quantity, total_price, status) VALUES (2, 2, 2, 2, 59.98, 'shipped')")
+        .await?
+        .collect()
+        .await?;
+    engine
+        .query("INSERT INTO orders (id, user_id, product_id, quantity, total_price, status) VALUES (3, 1, 3, 3, 47.97, 'pending')")
+        .await?
+        .collect()
+        .await?;
 
     info!("Test tables and data created successfully (3 tables, 9 total rows)");
 

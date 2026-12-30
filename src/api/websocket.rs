@@ -23,11 +23,20 @@ pub struct CdcEvent {
 pub async fn handler(
     ws: WebSocketUpgrade,
     Extension(engine): Extension<Arc<MiracleEngine>>,
+    Extension(nucleus): Extension<Arc<crate::nucleus::NucleusSystem>>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(|socket| handle_socket(socket, engine))
+    ws.on_upgrade(|socket| handle_socket(socket, engine, nucleus))
 }
 
-async fn handle_socket(mut socket: WebSocket, engine: Arc<MiracleEngine>) {
+async fn handle_socket(
+    mut socket: WebSocket,
+    engine: Arc<MiracleEngine>,
+    nucleus: Arc<crate::nucleus::NucleusSystem>,
+) {
+    let mut mutation_rx = engine.subscribe_mutations();
+    let mut nucleus_rx = nucleus.subscribe();
+    let mut subscriptions: Vec<WsSubscription> = Vec::new();
+
     // Send welcome message
     let _ = socket
         .send(Message::Text(
@@ -39,24 +48,114 @@ async fn handle_socket(mut socket: WebSocket, engine: Arc<MiracleEngine>) {
         ))
         .await;
 
-    // Handle incoming messages
-    while let Some(msg) = socket.recv().await {
-        match msg {
-            Ok(Message::Text(text)) => {
-                if let Ok(cmd) = serde_json::from_str::<SubscribeCommand>(&text) {
-                    let _ = socket
-                        .send(Message::Text(
-                            serde_json::json!({
-                                "type": "subscribed",
-                                "table": cmd.table
+    // Multiplex incoming client messages with SQL mutation and Nucleus change streams.
+    loop {
+        tokio::select! {
+            maybe_msg = socket.recv() => {
+                match maybe_msg {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(cmd) = serde_json::from_str::<SubscribeCommand>(&text) {
+                            let sub = WsSubscription {
+                                table: cmd.table.clone(),
+                                operations: cmd.operations.unwrap_or_default(),
+                            };
+                            if let Some(existing) =
+                                subscriptions.iter_mut().find(|s| s.table == sub.table)
+                            {
+                                *existing = sub;
+                            } else {
+                                subscriptions.push(sub);
+                            }
+                            if socket
+                                .send(Message::Text(
+                                    serde_json::json!({
+                                        "type": "subscribed",
+                                        "table": cmd.table
+                                    })
+                                    .to_string(),
+                                ))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        } else if text == "ping" {
+                            if socket.send(Message::Text("pong".to_string())).await.is_err() {
+                                break;
+                            }
+                        } else if serde_json::from_str::<serde_json::Value>(&text)
+                            .ok()
+                            .and_then(|v| {
+                                v.get("type").and_then(|t| t.as_str()).map(|s| s == "ping")
                             })
-                            .to_string(),
-                        ))
-                        .await;
+                            .unwrap_or(false)
+                        {
+                            let pong = serde_json::to_string(&WsMessage::Pong)
+                                .unwrap_or_else(|_| r#"{"type":"pong"}"#.to_string());
+                            if socket.send(Message::Text(pong)).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(_)) => {}
                 }
             }
-            Ok(Message::Close(_)) => break,
-            _ => {}
+            res = mutation_rx.recv() => {
+                match res {
+                    Ok(table) => {
+                        let interested = subscriptions.is_empty()
+                            || subscriptions.iter().any(|s| s.matches_table(&table));
+                        if interested {
+                            let msg = WsMessage::Event(CdcEvent {
+                                table,
+                                operation: "MUTATION".to_string(),
+                                timestamp: chrono::Utc::now().timestamp(),
+                                data: serde_json::json!({ "source": "sql" }),
+                            });
+                            if let Ok(payload) = serde_json::to_string(&msg) {
+                                if socket.send(Message::Text(payload)).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(
+                            "WebSocket CDC mutation stream lagged by {} messages",
+                            skipped
+                        );
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            res = nucleus_rx.recv() => {
+                match res {
+                    Ok(change) => {
+                        let interested = subscriptions.is_empty()
+                            || subscriptions.iter().any(|s| {
+                                s.matches_table("nucleus") || s.matches_table(&change.atom_id)
+                            });
+                        if interested {
+                            let payload = serde_json::json!({
+                                "type": "nucleus_change",
+                                "event": change
+                            })
+                            .to_string();
+                            if socket.send(Message::Text(payload)).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(
+                            "WebSocket nucleus change stream lagged by {} messages",
+                            skipped
+                        );
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
         }
     }
 }
@@ -107,6 +206,10 @@ impl WsSubscription {
     pub fn matches_operation(&self, op: &str) -> bool {
         self.operations.is_empty() || self.operations.iter().any(|o| o == op)
     }
+
+    pub fn matches_table(&self, table: &str) -> bool {
+        self.table == "*" || self.table == table
+    }
 }
 
 #[cfg(test)]
@@ -132,6 +235,18 @@ mod tests {
         let sub = WsSubscription::new("users").with_operations(vec!["INSERT"]);
         assert!(sub.matches_operation("INSERT"));
         assert!(!sub.matches_operation("DELETE"));
+    }
+
+    #[test]
+    fn test_ws_subscription_matches_table() {
+        let exact = WsSubscription::new("orders");
+        assert!(exact.matches_table("orders"));
+        assert!(!exact.matches_table("users"));
+
+        let wildcard = WsSubscription::new("*");
+        assert!(wildcard.matches_table("orders"));
+        assert!(wildcard.matches_table("nucleus"));
+        assert!(wildcard.matches_table("atom_1"));
     }
 
     #[test]
