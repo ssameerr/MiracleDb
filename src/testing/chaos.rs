@@ -1,5 +1,6 @@
 //! Chaos Testing - Fault injection for resilience testing
 
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -77,7 +78,13 @@ impl ChaosInjector {
     pub fn should_fail(&self, target: &str) -> bool {
         let faults = self.faults.read().unwrap();
         if let Some(fault) = faults.get(target) {
-            fault.enabled && fault.probability >= 1.0
+            if !fault.enabled || fault.probability <= 0.0 {
+                false
+            } else if fault.probability >= 1.0 {
+                true
+            } else {
+                rand::thread_rng().gen::<f64>() < fault.probability
+            }
         } else {
             false
         }
@@ -142,5 +149,25 @@ mod tests {
         injector.clear_all();
         assert!(!injector.should_fail("svc_a"));
         assert!(!injector.should_fail("svc_b"));
+    }
+
+    #[test]
+    fn test_chaos_injector_probability_sampling() {
+        let injector = ChaosInjector::new();
+
+        injector.inject("never", Fault::new(FaultType::Drop, 0.0));
+        injector.inject("always", Fault::new(FaultType::Drop, 1.0));
+        injector.inject("half", Fault::new(FaultType::Drop, 0.5));
+
+        for _ in 0..1000 {
+            assert!(!injector.should_fail("never"));
+            assert!(injector.should_fail("always"));
+        }
+
+        let fires = (0..1000).filter(|_| injector.should_fail("half")).count();
+        assert!(
+            (350..=650).contains(&fires),
+            "expected ~500 failures out of 1000 at p=0.5, got {fires}"
+        );
     }
 }

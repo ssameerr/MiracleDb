@@ -1,10 +1,12 @@
 use crate::engine::table_provider::{HeapTableProvider, LanceTableProvider};
 use arrow::datatypes::SchemaRef;
+use arrow::record_batch::RecordBatchIterator;
 use async_trait::async_trait;
 use datafusion::datasource::{TableProvider, TableType};
-use datafusion::error::Result;
+use datafusion::error::{DataFusionError, Result};
 use datafusion::logical_expr::Expr;
 use datafusion::physical_plan::ExecutionPlan;
+use lance::dataset::{Dataset, WriteMode, WriteParams};
 use std::any::Any;
 use std::sync::Arc; // Or generic providers
 
@@ -160,18 +162,42 @@ impl HTAPSyncManager {
         }
     }
 
-    /// Replicate new rows from Row Store to Column Store
+    /// Replicate rows from Row Store to Column Store via a snapshot overwrite.
     /// In a real system, this would track WAL LSN or XID watermarks.
-    /// For now, it does a full dump -> append (MVP).
     pub async fn replicate(&self) -> Result<usize> {
         tracing::info!("Starting HTAP replication to {}", self.col_store_path);
-        tracing::info!("HTAP Replication: Scanned Row Store (Simulated)");
+
+        let ctx = datafusion::prelude::SessionContext::new();
+        let state = ctx.state();
+        let plan = self.row_store.scan(&state, None, &[], None).await?;
+        let batches = datafusion::physical_plan::collect(plan, ctx.task_ctx()).await?;
+        let total_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
+
+        if total_rows == 0 {
+            tracing::info!(
+                "HTAP Replication: Row Store is empty; skipping Lance write to {}",
+                self.col_store_path
+            );
+            return Ok(0);
+        }
+
+        let schema = self.row_store.schema();
+        let reader = RecordBatchIterator::new(batches.into_iter().map(Ok), schema);
+        let params = WriteParams {
+            mode: WriteMode::Overwrite,
+            ..Default::default()
+        };
+        Dataset::write(reader, &self.col_store_path, Some(params))
+            .await
+            .map_err(|e| DataFusionError::Execution(format!("HTAP Lance write failed: {}", e)))?;
+
         tracing::info!(
-            "HTAP Replication: Appended to Lance Dataset at {}",
+            "HTAP Replication: Wrote {} rows to Lance Dataset at {}",
+            total_rows,
             self.col_store_path
         );
 
-        Ok(100) // Simulated 100 rows synced
+        Ok(total_rows)
     }
 }
 
@@ -209,5 +235,56 @@ mod tests {
     fn test_empty_schema_uses_row_store() {
         let router = HtapRouter::new();
         assert_eq!(router.route_read(0, 0), ReadSource::RowStore);
+    }
+
+    #[tokio::test]
+    async fn test_htap_sync_replicates_real_rows_to_lance() {
+        use crate::buffer::BufferPool;
+        use crate::common::SimpleValue;
+        use crate::smgr::{ForkNum, StorageManagerInterface};
+        use arrow::datatypes::{DataType, Field, Schema};
+
+        let dir = tempfile::tempdir().unwrap();
+        let col_store_path = dir.path().join("col_store.lance");
+        let col_store_str = col_store_path.to_str().unwrap();
+
+        let smgr = Arc::new(StorageManagerInterface::new(dir.path().to_path_buf()));
+        let buffer_pool = Arc::new(BufferPool::new(100, smgr.clone()));
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("name", DataType::Utf8, true),
+        ]));
+
+        let provider = Arc::new(HeapTableProvider::new(
+            "htap_sync_test",
+            schema,
+            buffer_pool.clone(),
+            None,
+        ));
+        let heap = provider.heap();
+
+        // Pre-allocate block 0 for the heap (Storage Manager limitation workaround)
+        let empty_page = [0u8; 8192];
+        smgr.extend(&heap.rel_file_node, ForkNum::Main, &empty_page)
+            .await
+            .unwrap();
+
+        // Insert 2 real rows directly into the HeapRelation (visible when tx_manager is None)
+        for (id, name) in [(1i64, "alpha"), (2i64, "beta")] {
+            let encoded = bincode::serialize(&vec![
+                SimpleValue::Int(id),
+                SimpleValue::String(name.to_string()),
+            ])
+            .unwrap();
+            heap.insert(1, encoded).await.unwrap();
+        }
+        buffer_pool.flush().await;
+
+        let sync_mgr = HTAPSyncManager::new(provider, col_store_str);
+        let synced = sync_mgr.replicate().await.unwrap();
+        assert_eq!(synced, 2);
+
+        let dataset = Dataset::open(col_store_str).await.unwrap();
+        assert_eq!(dataset.count_rows(None).await.unwrap(), 2);
     }
 }

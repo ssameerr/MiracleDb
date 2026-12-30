@@ -101,7 +101,7 @@ pub struct CollationManager {
 
 impl CollationManager {
     pub fn new() -> Self {
-        let mut manager = Self {
+        let manager = Self {
             collations: RwLock::new(HashMap::new()),
         };
 
@@ -110,7 +110,7 @@ impl CollationManager {
         manager
     }
 
-    fn register_builtins(&mut self) {
+    fn register_builtins(&self) {
         let builtins = vec![
             Collation::new("pg_catalog", "default", CollationProvider::Default),
             Collation::new("pg_catalog", "C", CollationProvider::Libc).with_locale("C"),
@@ -122,7 +122,13 @@ impl CollationManager {
                 .non_deterministic(),
         ];
 
-        // Would be populated async in actual use
+        let mut collations = self
+            .collations
+            .try_write()
+            .expect("collations lock should be uncontended during builtin registration");
+        for collation in builtins {
+            collations.insert(collation.full_name(), collation);
+        }
     }
 
     /// Create a collation
@@ -199,5 +205,63 @@ impl CollationManager {
 impl Default for CollationManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cmp::Ordering;
+
+    #[tokio::test]
+    async fn test_collation_manager_registers_builtins_and_compares() {
+        let manager = CollationManager::new();
+
+        for (schema, name) in [
+            ("pg_catalog", "default"),
+            ("pg_catalog", "C"),
+            ("pg_catalog", "POSIX"),
+            ("pg_catalog", "ucs_basic"),
+            ("public", "en_US"),
+            ("public", "en_US_ci"),
+        ] {
+            assert!(
+                manager.get(schema, name).await.is_some(),
+                "expected built-in collation {schema}.{name} to be registered"
+            );
+        }
+
+        let all = manager.list(None).await;
+        assert_eq!(all.len(), 6);
+        assert_eq!(manager.list(Some("pg_catalog")).await.len(), 4);
+        assert_eq!(manager.list(Some("public")).await.len(), 2);
+
+        // Built-in case-insensitive comparison via resolve/compare and equals
+        assert_eq!(
+            manager.compare("en_US_ci", "Hello", "hello").await,
+            Ordering::Equal
+        );
+        let en_us_ci = manager.resolve("en_US_ci").await.unwrap();
+        assert!(!en_us_ci.deterministic);
+        assert!(en_us_ci.equals("MiracleDB", "miracledb"));
+
+        // Built-in deterministic C collation remains case-sensitive
+        assert_eq!(manager.compare("C", "a", "B").await, Ordering::Greater);
+
+        // Accent-insensitive comparison
+        let en_us_ai = Collation::new("public", "en_US_ai", CollationProvider::Icu)
+            .with_locale("en-US_ai")
+            .non_deterministic();
+        manager.create(en_us_ai).await.unwrap();
+        assert_eq!(
+            manager.compare("en_US_ai", "café", "cafe").await,
+            Ordering::Equal
+        );
+        assert_eq!(
+            manager.compare("en_US_ai", "naïve", "naive").await,
+            Ordering::Equal
+        );
+        let ai = manager.resolve("en_US_ai").await.unwrap();
+        assert!(ai.equals("résumé", "resume"));
     }
 }

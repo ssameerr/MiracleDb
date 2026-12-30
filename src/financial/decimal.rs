@@ -64,6 +64,22 @@ impl Mul for Decimal {
     }
 }
 
+impl Div for Decimal {
+    type Output = Self;
+    fn div(self, rhs: Self) -> Self {
+        assert!(rhs.raw != 0, "attempt to divide Decimal by zero");
+        if let Some(raw) = self
+            .raw
+            .checked_mul(SCALE)
+            .and_then(|scaled| scaled.checked_div(rhs.raw))
+        {
+            Self { raw }
+        } else {
+            Self::from_f64(self.to_f64() / rhs.to_f64())
+        }
+    }
+}
+
 impl AddAssign for Decimal {
     fn add_assign(&mut self, rhs: Self) {
         self.raw += rhs.raw;
