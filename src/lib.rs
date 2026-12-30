@@ -627,6 +627,13 @@ fn arrow_scalar_to_json(col: &dyn arrow::array::Array, row: usize) -> serde_json
     }
 }
 
+fn resolve_env_u64(env_name: &str, default_val: u64) -> u64 {
+    std::env::var(env_name)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(default_val)
+}
+
 async fn refresh_startup_knowledge_graph(
     knowledge_graph: &knowledge::SharedKnowledgeGraph,
     engine: &engine::MiracleEngine,
@@ -634,17 +641,26 @@ async fn refresh_startup_knowledge_graph(
     graph_db: &graph::GraphDb,
     fulltext_manager: &fulltext::FullTextIndexManager,
     vector_manager: Option<&vector::VectorIndexManager>,
+    lineage_manager: Option<&lineage::LineageManager>,
 ) -> knowledge::RebuildStats {
     let mut snapshot = build_startup_knowledge_snapshot(engine, fulltext_manager).await;
+    let sample_limit = resolve_env_u64(
+        "MIRACLEDB_SAMPLE_LIMIT",
+        STARTUP_LANCE_EMBEDDING_LIMIT as u64,
+    ) as usize;
     if let Some(vectors) = vector_manager {
         snapshot
             .embeddings
-            .extend(vectors.snapshot_embeddings(STARTUP_LANCE_EMBEDDING_LIMIT).await);
+            .extend(vectors.snapshot_embeddings(sample_limit).await);
+    }
+    if let Some(lineage) = lineage_manager {
+        snapshot.include_lineage(lineage).await;
     }
     let schema_count = snapshot.schemas.len();
     let sql_row_count = snapshot.sql_rows.len();
     let tantivy_doc_count = snapshot.tantivy_docs.len();
     let lance_embedding_count = snapshot.embeddings.len();
+    let lineage_node_count = snapshot.lineage_nodes.len();
     snapshot.include_nucleus(nucleus_system).await;
     snapshot.include_graph(graph_db).await;
 
@@ -659,7 +675,7 @@ async fn refresh_startup_knowledge_graph(
     knowledge_graph.replace(graph).await;
 
     info!(
-        "Startup knowledge graph rebuilt (entities: {}, edges: {}, ontology_types: {}, ontology_relations: {}, schemas: {}, sql_rows: {}, tantivy_docs: {}, lance_embeddings: {})",
+        "Startup knowledge graph rebuilt (entities: {}, edges: {}, ontology_types: {}, ontology_relations: {}, schemas: {}, sql_rows: {}, tantivy_docs: {}, lance_embeddings: {}, lineage_nodes: {})",
         stats.entity_count,
         stats.edge_count,
         stats.ontology_entity_types,
@@ -668,6 +684,7 @@ async fn refresh_startup_knowledge_graph(
         sql_row_count,
         tantivy_doc_count,
         lance_embedding_count,
+        lineage_node_count,
     );
 
     stats
@@ -680,6 +697,7 @@ struct LiveKnowledgeRebuilder {
     graph_db: std::sync::Arc<graph::GraphDb>,
     fulltext_manager: std::sync::Arc<fulltext::FullTextIndexManager>,
     vector_manager: std::sync::Arc<vector::VectorIndexManager>,
+    lineage_manager: std::sync::Arc<lineage::LineageManager>,
 }
 
 #[async_trait::async_trait]
@@ -692,6 +710,7 @@ impl knowledge::KnowledgeRebuilder for LiveKnowledgeRebuilder {
             self.graph_db.as_ref(),
             self.fulltext_manager.as_ref(),
             Some(self.vector_manager.as_ref()),
+            Some(self.lineage_manager.as_ref()),
         )
         .await
     }
@@ -703,6 +722,7 @@ async fn build_startup_knowledge_graph(
     graph_db: &graph::GraphDb,
     fulltext_manager: &fulltext::FullTextIndexManager,
     vector_manager: Option<&vector::VectorIndexManager>,
+    lineage_manager: Option<&lineage::LineageManager>,
 ) -> knowledge::SharedKnowledgeGraph {
     let knowledge_graph = knowledge::SharedKnowledgeGraph::new(knowledge::KnowledgeGraph::new());
     refresh_startup_knowledge_graph(
@@ -712,6 +732,7 @@ async fn build_startup_knowledge_graph(
         graph_db,
         fulltext_manager,
         vector_manager,
+        lineage_manager,
     )
     .await;
     knowledge_graph
@@ -736,11 +757,14 @@ async fn start_server(port: u16, pg_port: u16) -> Result<(), Box<dyn std::error:
     // 4. Initialize Advanced Modules
     let nucleus_system = std::sync::Arc::new(nucleus::NucleusSystem::new());
     engine.attach_nucleus(nucleus_system.clone()).await;
+    let lineage_manager = std::sync::Arc::new(lineage::LineageManager::new());
+    engine.attach_lineage(lineage_manager.clone()).await;
     let graph_db = std::sync::Arc::new(graph::GraphDb::new());
     let rlm_agent = std::sync::Arc::new(rlm::RecursiveAgent::new(
         nucleus_system.clone(),
         graph_db.clone(),
     ));
+    rlm_agent.attach_engine(engine.clone()).await;
 
     // Initialize Log Engine for dashboard integration
     let log_engine: Option<std::sync::Arc<logs::LogEngine>> =
@@ -811,8 +835,39 @@ async fn start_server(port: u16, pg_port: u16) -> Result<(), Box<dyn std::error:
         graph_db.as_ref(),
         fulltext_manager.as_ref(),
         Some(vector_manager.as_ref()),
+        Some(lineage_manager.as_ref()),
     )
     .await;
+    rlm_agent
+        .attach_why(std::sync::Arc::new(api::why::KnowledgeWalk::new(
+            knowledge_graph.clone(),
+        )))
+        .await;
+
+    // Optional periodic log anomaly detection -> Nucleus signals
+    let anomaly_interval_secs = resolve_env_u64("MIRACLEDB_ANOMALY_INTERVAL_SECS", 60);
+    if anomaly_interval_secs > 0 {
+        if let Some(ref le) = log_engine {
+            let le_bg = le.clone();
+            let nuc_bg = nucleus_system.clone();
+            tokio::spawn(async move {
+                let mut ticker =
+                    tokio::time::interval(std::time::Duration::from_secs(anomaly_interval_secs));
+                ticker.tick().await; // skip immediate startup tick
+                loop {
+                    ticker.tick().await;
+                    let anomalies = le_bg.detect_and_signal_anomalies(100, nuc_bg.as_ref()).await;
+                    if !anomalies.is_empty() {
+                        info!(
+                            "Background log anomaly check signaled {} anomalous entries",
+                            anomalies.len()
+                        );
+                    }
+                }
+            });
+        }
+    }
+
     let live_rebuilder: std::sync::Arc<dyn knowledge::KnowledgeRebuilder> =
         std::sync::Arc::new(LiveKnowledgeRebuilder {
             knowledge_graph: knowledge_graph.clone(),
@@ -821,7 +876,10 @@ async fn start_server(port: u16, pg_port: u16) -> Result<(), Box<dyn std::error:
             graph_db: graph_db.clone(),
             fulltext_manager: fulltext_manager.clone(),
             vector_manager: vector_manager.clone(),
+            lineage_manager,
         });
+
+    let debounce_ms = resolve_env_u64("MIRACLEDB_KNOWLEDGE_DEBOUNCE_MS", 50);
 
     // Debounced multi-source refresh pipeline (Nucleus + SQL mutations + Tantivy/Vector writes)
     let (knowledge_refresh_tx, knowledge_refresh_rx) = tokio::sync::mpsc::channel::<()>(64);
@@ -858,7 +916,7 @@ async fn start_server(port: u16, pg_port: u16) -> Result<(), Box<dyn std::error:
         tokio::spawn(async move {
             knowledge::run_debounced_refresh(
                 knowledge_refresh_rx,
-                std::time::Duration::from_millis(50),
+                std::time::Duration::from_millis(debounce_ms),
                 move || {
                     let rebuilder = rebuilder_for_loop.clone();
                     async move {
@@ -1076,6 +1134,8 @@ mod tests {
             vector_dir.path().to_str().unwrap(),
         ));
         let graph_db = Arc::new(graph::GraphDb::new());
+        let lineage_manager = Arc::new(lineage::LineageManager::new());
+        engine.attach_lineage(lineage_manager.clone()).await;
         let knowledge_graph = knowledge::SharedKnowledgeGraph::new(knowledge::KnowledgeGraph::new());
 
         let rebuilder = LiveKnowledgeRebuilder {
@@ -1085,6 +1145,7 @@ mod tests {
             graph_db,
             fulltext_manager,
             vector_manager,
+            lineage_manager,
         };
 
         let stats = rebuilder.rebuild().await;

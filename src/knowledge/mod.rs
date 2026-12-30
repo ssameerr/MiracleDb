@@ -30,6 +30,7 @@ use tokio::sync::RwLock;
 
 use crate::api::auto::schema::{ColumnInfo, IndexType, SpecialColumnType, TableSchema};
 use crate::graph::{EdgeData, GraphDb, NodeData};
+use crate::lineage::{EdgeType, LineageEdge, LineageManager, LineageNode, LineageNodeType};
 use crate::nucleus::{Atom, Cause, NucleusSystem};
 
 /// Model id for deterministic hash embeddings. These are normal embeddings.
@@ -350,6 +351,10 @@ pub struct KnowledgeSnapshot {
     pub graph_nodes: Vec<NodeData>,
     pub graph_edges: Vec<PetgraphEdgeSnapshot>,
     pub embeddings: Vec<EmbeddingSnapshot>,
+    #[serde(default)]
+    pub lineage_nodes: Vec<LineageNode>,
+    #[serde(default)]
+    pub lineage_edges: Vec<LineageEdge>,
 }
 
 impl KnowledgeSnapshot {
@@ -370,6 +375,13 @@ impl KnowledgeSnapshot {
                 data,
             })
             .collect();
+    }
+
+    /// Copy lineage nodes and edges. Does not mutate the lineage manager.
+    pub async fn include_lineage(&mut self, lineage: &LineageManager) {
+        let graph = lineage.get_graph().await;
+        self.lineage_nodes = graph.nodes.into_values().collect();
+        self.lineage_edges = graph.edges;
     }
 }
 
@@ -655,6 +667,7 @@ fn project_entities(snapshot: &KnowledgeSnapshot) -> BTreeMap<String, Entity> {
     project_nucleus(&mut entities, snapshot);
     project_petgraph(&mut entities, snapshot);
     project_embeddings(&mut entities, snapshot);
+    project_lineage(&mut entities, snapshot);
     link_cross_store_edges(&mut entities, snapshot);
     entities
 }
@@ -723,6 +736,25 @@ fn link_cross_store_edges(
                                 ));
                             }
                         }
+                    }
+                }
+            }
+            EntitySource::Sql => {
+                if let Some((table, _row)) = entity_id
+                    .strip_prefix("sql:")
+                    .and_then(|rest| rest.split_once(':'))
+                {
+                    let lineage_id = format!("lineage:{table}");
+                    if entities.contains_key(&lineage_id) {
+                        pending.push((
+                            entity_id.clone(),
+                            EntityEdge {
+                                to: lineage_id,
+                                relation: "in_table_lineage".to_string(),
+                                source: EntitySource::Sql,
+                                properties: serde_json::json!({ "kind": "lineage" }),
+                            },
+                        ));
                     }
                 }
             }
@@ -954,6 +986,95 @@ fn ensure_petgraph_stub(entities: &mut BTreeMap<String, Entity>, node_id: &str) 
     entities.insert(id, entity);
 }
 
+fn lineage_node_type_str(node_type: &LineageNodeType) -> &'static str {
+    match node_type {
+        LineageNodeType::Table => "table",
+        LineageNodeType::Column => "column",
+        LineageNodeType::View => "view",
+        LineageNodeType::Query => "query",
+        LineageNodeType::Pipeline => "pipeline",
+        LineageNodeType::ExternalSource => "external_source",
+    }
+}
+
+fn lineage_edge_type_str(edge_type: &EdgeType) -> &'static str {
+    match edge_type {
+        EdgeType::DependsOn => "depends_on",
+        EdgeType::DerivedFrom => "derived_from",
+        EdgeType::Transforms => "transforms",
+        EdgeType::Joins => "joins",
+        EdgeType::Filters => "filters",
+    }
+}
+
+fn string_map_value(map: &HashMap<String, String>) -> serde_json::Value {
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort();
+    let mut object = serde_json::Map::new();
+    for key in keys {
+        if let Some(value) = map.get(key) {
+            object.insert(key.clone(), serde_json::Value::String(value.clone()));
+        }
+    }
+    serde_json::Value::Object(object)
+}
+
+fn project_lineage(entities: &mut BTreeMap<String, Entity>, snapshot: &KnowledgeSnapshot) {
+    let nodes = last_wins(&snapshot.lineage_nodes, |node| node.id.clone());
+    for node in &nodes {
+        let payload = serde_json::json!({
+            "kind": "lineage",
+            "node_type": lineage_node_type_str(&node.node_type),
+            "metadata": string_map_value(&node.metadata),
+        });
+        let entity = Entity::projected(
+            format!("lineage:{}", node.id),
+            EntitySource::Sql,
+            node.name.clone(),
+            payload,
+            None,
+            None,
+        );
+        entities.insert(entity.id.clone(), entity);
+    }
+    for edge in &snapshot.lineage_edges {
+        ensure_lineage_stub(entities, &edge.source_id);
+        ensure_lineage_stub(entities, &edge.target_id);
+        let from = format!("lineage:{}", edge.source_id);
+        let relation = lineage_edge_type_str(&edge.edge_type).to_string();
+        if let Some(entity) = entities.get_mut(&from) {
+            push_edge(
+                entity,
+                EntityEdge {
+                    to: format!("lineage:{}", edge.target_id),
+                    relation,
+                    source: EntitySource::Sql,
+                    properties: serde_json::json!({
+                        "transformation": edge.transformation,
+                        "kind": "lineage",
+                    }),
+                },
+            );
+        }
+    }
+}
+
+fn ensure_lineage_stub(entities: &mut BTreeMap<String, Entity>, node_id: &str) {
+    let id = format!("lineage:{node_id}");
+    if entities.contains_key(&id) {
+        return;
+    }
+    let entity = Entity::projected(
+        id.clone(),
+        EntitySource::Sql,
+        node_id.to_string(),
+        serde_json::json!({ "kind": "lineage" }),
+        None,
+        None,
+    );
+    entities.insert(id, entity);
+}
+
 fn project_embeddings(entities: &mut BTreeMap<String, Entity>, snapshot: &KnowledgeSnapshot) {
     let records = last_wins(&snapshot.embeddings, |record| record.id.clone());
     for record in records {
@@ -1059,6 +1180,16 @@ fn infer_ontology(snapshot: &KnowledgeSnapshot) -> Ontology {
                 capabilities: Vec::new(),
             });
     }
+    if !snapshot.lineage_nodes.is_empty() || !snapshot.lineage_edges.is_empty() {
+        types
+            .entry("lineage_node".to_string())
+            .or_insert_with(|| OntologyEntityType {
+                name: "lineage_node".to_string(),
+                source: EntitySource::Sql,
+                properties: Vec::new(),
+                capabilities: Vec::new(),
+            });
+    }
 
     let mut relations = Vec::new();
     for schema in &snapshot.schemas {
@@ -1109,6 +1240,17 @@ fn infer_ontology(snapshot: &KnowledgeSnapshot) -> Ontology {
                 from_type: endpoint_type(&snapshot.graph_nodes, &edge.from_id),
                 to_type: endpoint_type(&snapshot.graph_nodes, &edge.to_id),
                 source: EntitySource::Petgraph,
+            },
+        );
+    }
+    for edge in &snapshot.lineage_edges {
+        push_relation(
+            &mut relations,
+            OntologyRelation {
+                name: lineage_edge_type_str(&edge.edge_type).to_string(),
+                from_type: "lineage_node".to_string(),
+                to_type: "lineage_node".to_string(),
+                source: EntitySource::Sql,
             },
         );
     }
@@ -1861,6 +2003,8 @@ mod tests {
                 vector: None,
                 model_id: None,
             }],
+            lineage_nodes: Vec::new(),
+            lineage_edges: Vec::new(),
         }
     }
 
@@ -2074,5 +2218,102 @@ mod tests {
             (1..=2).contains(&total),
             "expected burst of 20 triggers to coalesce into 1-2 refreshes, got {total}"
         );
+    }
+
+    #[tokio::test]
+    async fn lineage_projection_and_sql_links() {
+        let lineage = LineageManager::new();
+        lineage
+            .add_node(LineageNode {
+                id: "orders".to_string(),
+                name: "orders".to_string(),
+                node_type: LineageNodeType::Table,
+                metadata: HashMap::from([("schema".to_string(), "public".to_string())]),
+            })
+            .await;
+        lineage
+            .add_node(LineageNode {
+                id: "revenue_mv".to_string(),
+                name: "revenue_mv".to_string(),
+                node_type: LineageNodeType::View,
+                metadata: HashMap::new(),
+            })
+            .await;
+        lineage
+            .track_query(
+                "q1",
+                "SELECT sum(total) FROM orders",
+                vec!["orders".to_string()],
+                Some("revenue_mv".to_string()),
+            )
+            .await;
+
+        let mut snapshot = KnowledgeSnapshot {
+            sql_rows: vec![SqlRowSnapshot {
+                table: "orders".to_string(),
+                id: "1".to_string(),
+                row: json!({"id": 1, "total": 42}),
+            }],
+            ..KnowledgeSnapshot::default()
+        };
+        snapshot.include_lineage(&lineage).await;
+
+        let graph = KnowledgeGraph::project(&snapshot);
+
+        for node_id in ["lineage:orders", "lineage:revenue_mv", "lineage:q1"] {
+            let entity = graph
+                .entity(node_id)
+                .unwrap_or_else(|| panic!("missing lineage entity {node_id}"));
+            assert_eq!(entity.source, EntitySource::Sql);
+            assert_eq!(entity.payload["kind"], json!("lineage"));
+            let embedding = entity.embedding.as_ref().expect("missing embedding");
+            assert_eq!(embedding.model_id, HASH_MODEL_ID);
+            assert_eq!(embedding.vector.len(), HASH_DIMENSIONS);
+        }
+
+        let orders_node = graph.entity("lineage:orders").unwrap();
+        assert_eq!(orders_node.payload["node_type"], json!("table"));
+        assert!(orders_node.edges.iter().any(|edge| {
+            edge.to == "lineage:q1"
+                && edge.relation == "depends_on"
+                && edge.source == EntitySource::Sql
+                && edge.properties["kind"] == json!("lineage")
+                && edge.properties["transformation"] == json!("SELECT sum(total) FROM orders")
+        }));
+
+        let query_node = graph.entity("lineage:q1").unwrap();
+        assert_eq!(query_node.payload["node_type"], json!("query"));
+        assert!(query_node.edges.iter().any(|edge| {
+            edge.to == "lineage:revenue_mv"
+                && edge.relation == "derived_from"
+                && edge.source == EntitySource::Sql
+                && edge.properties["kind"] == json!("lineage")
+        }));
+
+        let order_row = graph.entity("sql:orders:1").unwrap();
+        assert!(order_row.edges.iter().any(|edge| {
+            edge.to == "lineage:orders"
+                && edge.relation == "in_table_lineage"
+                && edge.source == EntitySource::Sql
+        }));
+
+        let ontology = graph.ontology();
+        assert!(ontology
+            .entity_types
+            .iter()
+            .any(|entity_type| entity_type.name == "lineage_node"
+                && entity_type.source == EntitySource::Sql));
+        assert!(ontology.relations.iter().any(|relation| {
+            relation.name == "depends_on"
+                && relation.from_type == "lineage_node"
+                && relation.to_type == "lineage_node"
+                && relation.source == EntitySource::Sql
+        }));
+        assert!(ontology.relations.iter().any(|relation| {
+            relation.name == "derived_from"
+                && relation.from_type == "lineage_node"
+                && relation.to_type == "lineage_node"
+                && relation.source == EntitySource::Sql
+        }));
     }
 }

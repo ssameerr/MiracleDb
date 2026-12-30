@@ -1,11 +1,11 @@
 //! Graph Module - Graph traversals using petgraph
-use petgraph::algo::{astar, dijkstra};
+use petgraph::algo::astar;
 use petgraph::graph::{EdgeIndex, Graph, NodeIndex};
-use petgraph::visit::{Bfs, EdgeRef};
+use petgraph::visit::EdgeRef;
 use petgraph::Direction;
 use serde::{Deserialize, Serialize};
 ///! Graph Module - Graph database with petgraph backend
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use tokio::sync::RwLock;
 
 /// Node data in the graph
@@ -106,44 +106,52 @@ impl GraphDb {
             .ok_or(format!("Node {} not found", to_id))?;
         drop(index);
 
-        let graph = self.graph.read().await;
-
-        // Use Dijkstra with uniform weights
-        let result = dijkstra(&*graph, from_idx, Some(to_idx), |_| 1);
-
-        if !result.contains_key(&to_idx) {
-            return Err("No path found".to_string());
+        if from_id == to_id {
+            return Ok(vec![from_id.to_string()]);
         }
 
-        // Reconstruct path (simplified - would need proper path reconstruction)
-        let path = vec![from_id.to_string(), to_id.to_string()];
+        let graph = self.graph.read().await;
+        let (_, path_indices) = astar(&*graph, from_idx, |finish| finish == to_idx, |_| 1, |_| 0)
+            .ok_or_else(|| "No path found".to_string())?;
+
+        let path = path_indices
+            .into_iter()
+            .filter_map(|idx| graph.node_weight(idx).map(|node| node.id.clone()))
+            .collect();
+
         Ok(path)
     }
 
-    /// Get neighbors of a node up to a certain depth
+    /// Get neighbors of a node up to a certain depth (excluding the start node)
     pub async fn neighbors(&self, id: &str, depth: usize) -> Result<Vec<NodeData>, String> {
         let index = self.node_index.read().await;
         let start_idx = *index.get(id).ok_or(format!("Node {} not found", id))?;
         drop(index);
 
         let graph = self.graph.read().await;
-        let mut visited = Vec::new();
-        let mut bfs = Bfs::new(&*graph, start_idx);
-        let mut current_depth = 0;
+        let mut visited_nodes = Vec::new();
+        let mut seen = HashSet::new();
+        let mut queue = VecDeque::new();
 
-        while let Some(node_idx) = bfs.next(&*graph) {
-            if current_depth >= depth {
-                break;
+        seen.insert(start_idx);
+        queue.push_back((start_idx, 0));
+
+        while let Some((curr, dist)) = queue.pop_front() {
+            if dist >= depth {
+                continue;
             }
 
-            if let Some(node_data) = graph.node_weight(node_idx) {
-                visited.push(node_data.clone());
+            for next in graph.neighbors_directed(curr, Direction::Outgoing) {
+                if seen.insert(next) {
+                    if let Some(node_data) = graph.node_weight(next) {
+                        visited_nodes.push(node_data.clone());
+                    }
+                    queue.push_back((next, dist + 1));
+                }
             }
-
-            current_depth += 1;
         }
 
-        Ok(visited)
+        Ok(visited_nodes)
     }
 
     /// Traverse outgoing edges from a node
@@ -266,18 +274,276 @@ impl GraphDb {
         result
     }
 
-    /// Execute a Cypher-like query (Stub)
+    /// Execute a Cypher-like query supporting basic MATCH/WHERE and relationship patterns.
     pub async fn execute_cypher(&self, query: &str) -> Result<Vec<NodeData>, String> {
-        // e.g., "MATCH (n:Person)"
-        // Simple regex parsing for MVP
-        if query.starts_with("MATCH (n:") {
-            let label = query.trim_start_matches("MATCH (n:").trim_end_matches(")");
-            let nodes = self.nodes_with_label(label).await;
-            Ok(nodes)
+        let unsupported = || Err(format!("Unsupported query syntax: {}", query));
+        let trimmed = query.trim().trim_end_matches(';').trim();
+
+        let Some(after_match) = strip_ci_prefix(trimmed, "MATCH") else {
+            return unsupported();
+        };
+        if !after_match.starts_with(char::is_whitespace) {
+            return unsupported();
+        }
+        let body = after_match.trim();
+
+        // Relationship pattern: MATCH (a)-[:REL]->(b) or MATCH (a:Label)-[:REL]->(b)
+        if let Some((src, rel_type, dst)) = parse_rel_pattern(body) {
+            let index = self.node_index.read().await;
+            let graph = self.graph.read().await;
+
+            let source_indices: Vec<NodeIndex> = if let Some(ref id_filter) = src.id_filter {
+                index.get(id_filter).copied().into_iter().collect()
+            } else if let Some(label) = src.label {
+                graph
+                    .node_indices()
+                    .filter(|&idx| {
+                        graph
+                            .node_weight(idx)
+                            .map(|n| n.labels.iter().any(|l| l == label))
+                            .unwrap_or(false)
+                    })
+                    .collect()
+            } else if let Some(var) = src.var {
+                if let Some(&idx) = index.get(var) {
+                    vec![idx]
+                } else {
+                    graph.node_indices().collect()
+                }
+            } else {
+                graph.node_indices().collect()
+            };
+
+            let mut seen_targets = HashSet::new();
+            let mut results = Vec::new();
+            for src_idx in source_indices {
+                for edge_ref in graph.edges_directed(src_idx, Direction::Outgoing) {
+                    if edge_ref.weight().relationship_type == rel_type {
+                        let target_idx = edge_ref.target();
+                        if let Some(target_node) = graph.node_weight(target_idx) {
+                            if let Some(dst_label) = dst.label {
+                                if !target_node.labels.iter().any(|l| l == dst_label) {
+                                    continue;
+                                }
+                            }
+                            if seen_targets.insert(target_idx) {
+                                results.push(target_node.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(results);
+        }
+
+        // Node pattern with optional WHERE equality filter
+        if let Some((node_part, where_part)) = split_ci_keyword(body, "WHERE") {
+            let Ok(node) = parse_node_pattern(node_part) else {
+                return unsupported();
+            };
+            let Ok((where_var, prop, val)) = parse_where_eq(where_part) else {
+                return unsupported();
+            };
+            if node.id_filter.is_some() {
+                return unsupported();
+            }
+            if let Some(node_var) = node.var {
+                if node_var != where_var {
+                    return unsupported();
+                }
+            }
+            return if let Some(label) = node.label {
+                let nodes = self.nodes_with_label(label).await;
+                Ok(nodes
+                    .into_iter()
+                    .filter(|n| n.properties.get(prop) == Some(&val))
+                    .collect())
+            } else {
+                Ok(self.nodes_with_property(prop, &val).await)
+            };
+        }
+
+        // Simple node pattern: MATCH (n:Label) or MATCH (n)
+        let Ok(node) = parse_node_pattern(body) else {
+            return unsupported();
+        };
+        if node.id_filter.is_some() {
+            return unsupported();
+        }
+        if let Some(label) = node.label {
+            Ok(self.nodes_with_label(label).await)
         } else {
-            Err("Unsupported query syntax".to_string())
+            let graph = self.graph.read().await;
+            Ok(graph.node_weights().cloned().collect())
         }
     }
+}
+
+struct NodePattern<'a> {
+    var: Option<&'a str>,
+    label: Option<&'a str>,
+    id_filter: Option<String>,
+}
+
+fn strip_ci_prefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    if s.len() >= prefix.len()
+        && s.is_char_boundary(prefix.len())
+        && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+    {
+        Some(&s[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+fn split_ci_keyword<'a>(s: &'a str, keyword: &str) -> Option<(&'a str, &'a str)> {
+    let bytes = s.as_bytes();
+    let kw_len = keyword.len();
+    if bytes.len() < kw_len + 2 {
+        return None;
+    }
+    for i in 0..=bytes.len() - kw_len {
+        if s.is_char_boundary(i)
+            && s.is_char_boundary(i + kw_len)
+            && s[i..i + kw_len].eq_ignore_ascii_case(keyword)
+            && i > 0
+            && bytes[i - 1].is_ascii_whitespace()
+            && i + kw_len < bytes.len()
+            && bytes[i + kw_len].is_ascii_whitespace()
+        {
+            return Some((s[..i].trim(), s[i + kw_len..].trim()));
+        }
+    }
+    None
+}
+
+fn parse_cypher_value(raw: &str) -> Result<serde_json::Value, String> {
+    let s = raw.trim();
+    if s.len() >= 2
+        && ((s.starts_with('\'') && s.ends_with('\''))
+            || (s.starts_with('"') && s.ends_with('"')))
+    {
+        return Ok(serde_json::Value::String(s[1..s.len() - 1].to_string()));
+    }
+    if s.eq_ignore_ascii_case("true") {
+        return Ok(serde_json::Value::Bool(true));
+    }
+    if s.eq_ignore_ascii_case("false") {
+        return Ok(serde_json::Value::Bool(false));
+    }
+    if s.eq_ignore_ascii_case("null") {
+        return Ok(serde_json::Value::Null);
+    }
+    if let Ok(i) = s.parse::<i64>() {
+        return Ok(serde_json::Value::Number(i.into()));
+    }
+    if let Ok(f) = s.parse::<f64>() {
+        if let Some(n) = serde_json::Number::from_f64(f) {
+            return Ok(serde_json::Value::Number(n));
+        }
+    }
+    Err(format!("invalid literal value: {}", s))
+}
+
+fn parse_node_pattern(raw: &str) -> Result<NodePattern<'_>, String> {
+    let inner = raw
+        .trim()
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .ok_or_else(|| "invalid node pattern".to_string())?
+        .trim();
+
+    if inner.contains('(') || inner.contains(')') {
+        return Err("nested or multiple node patterns".to_string());
+    }
+
+    if inner.is_empty() {
+        return Ok(NodePattern {
+            var: None,
+            label: None,
+            id_filter: None,
+        });
+    }
+
+    let (head, id_filter) = if let Some(brace_start) = inner.find('{') {
+        let brace_end = inner
+            .rfind('}')
+            .ok_or_else(|| "unclosed brace".to_string())?;
+        if brace_end <= brace_start || !inner[brace_end + 1..].trim().is_empty() {
+            return Err("invalid braces".to_string());
+        }
+        let props_str = inner[brace_start + 1..brace_end].trim();
+        let (k, v) = props_str
+            .split_once(':')
+            .ok_or_else(|| "invalid property filter".to_string())?;
+        if k.trim() != "id" {
+            return Err("only id property filter supported".to_string());
+        }
+        let parsed = parse_cypher_value(v.trim())?;
+        let id_str = parsed
+            .as_str()
+            .ok_or_else(|| "id filter must be a string".to_string())?
+            .to_string();
+        (inner[..brace_start].trim(), Some(id_str))
+    } else {
+        (inner, None)
+    };
+
+    let (var, label) = if let Some((v, l)) = head.split_once(':') {
+        let v = v.trim();
+        let l = l.trim();
+        if l.is_empty() || l.contains(char::is_whitespace) || v.contains(char::is_whitespace) {
+            return Err("invalid label pattern".to_string());
+        }
+        (if v.is_empty() { None } else { Some(v) }, Some(l))
+    } else if head.is_empty() {
+        (None, None)
+    } else if head.contains(char::is_whitespace) {
+        return Err("invalid variable pattern".to_string());
+    } else {
+        (Some(head), None)
+    };
+
+    Ok(NodePattern {
+        var,
+        label,
+        id_filter,
+    })
+}
+
+fn parse_rel_pattern(pattern: &str) -> Option<(NodePattern<'_>, &str, NodePattern<'_>)> {
+    let (src_part, rest) = pattern.split_once("-[")?;
+    let (rel_part, dst_part) = rest.split_once("]->")?;
+    let src = parse_node_pattern(src_part).ok()?;
+    let dst = parse_node_pattern(dst_part).ok()?;
+    let (_, rel_type) = rel_part.split_once(':')?;
+    let rel_type = rel_type.trim();
+    if rel_type.is_empty() || rel_type.contains(char::is_whitespace) {
+        return None;
+    }
+    Some((src, rel_type, dst))
+}
+
+fn parse_where_eq(where_clause: &str) -> Result<(&str, &str, serde_json::Value), String> {
+    let (lhs, rhs) = where_clause
+        .split_once('=')
+        .ok_or_else(|| "expected '=' in WHERE clause".to_string())?;
+    let lhs = lhs.trim();
+    let (var, prop) = lhs
+        .split_once('.')
+        .ok_or_else(|| "expected var.prop in WHERE clause".to_string())?;
+    let var = var.trim();
+    let prop = prop.trim();
+    if var.is_empty()
+        || prop.is_empty()
+        || var.contains(char::is_whitespace)
+        || prop.contains(char::is_whitespace)
+        || prop.contains('.')
+    {
+        return Err("invalid property reference in WHERE clause".to_string());
+    }
+    let val = parse_cypher_value(rhs)?;
+    Ok((var, prop, val))
 }
 
 impl Default for GraphDb {
@@ -342,5 +608,184 @@ mod tests {
 
         let neighbors = db.neighbors("a", 2).await.unwrap();
         assert!(neighbors.len() >= 1);
+    }
+
+    #[tokio::test]
+    async fn test_shortest_path_reconstructs_all_hops() {
+        let db = GraphDb::new();
+
+        for id in ["a", "b", "c", "d", "isolated"] {
+            db.create_node(id, vec![], HashMap::new()).await;
+        }
+        db.create_edge("a", "b", "NEXT", HashMap::new())
+            .await
+            .unwrap();
+        db.create_edge("b", "c", "NEXT", HashMap::new())
+            .await
+            .unwrap();
+        db.create_edge("c", "d", "NEXT", HashMap::new())
+            .await
+            .unwrap();
+
+        let path = db.shortest_path("a", "d").await.unwrap();
+        assert_eq!(path, vec!["a", "b", "c", "d"]);
+
+        let self_path = db.shortest_path("a", "a").await.unwrap();
+        assert_eq!(self_path, vec!["a"]);
+
+        let err = db.shortest_path("a", "isolated").await;
+        assert_eq!(err, Err("No path found".to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_neighbors_respects_true_bfs_depth() {
+        let db = GraphDb::new();
+
+        for id in ["a", "b1", "b2", "b3", "c1"] {
+            db.create_node(id, vec![], HashMap::new()).await;
+        }
+        db.create_edge("a", "b1", "REL", HashMap::new())
+            .await
+            .unwrap();
+        db.create_edge("a", "b2", "REL", HashMap::new())
+            .await
+            .unwrap();
+        db.create_edge("a", "b3", "REL", HashMap::new())
+            .await
+            .unwrap();
+        db.create_edge("b1", "c1", "REL", HashMap::new())
+            .await
+            .unwrap();
+
+        let depth0 = db.neighbors("a", 0).await.unwrap();
+        assert!(depth0.is_empty());
+
+        let mut depth1: Vec<String> = db
+            .neighbors("a", 1)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|n| n.id)
+            .collect();
+        depth1.sort();
+        assert_eq!(depth1, vec!["b1", "b2", "b3"]);
+
+        let mut depth2: Vec<String> = db
+            .neighbors("a", 2)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|n| n.id)
+            .collect();
+        depth2.sort();
+        assert_eq!(depth2, vec!["b1", "b2", "b3", "c1"]);
+    }
+
+    #[tokio::test]
+    async fn test_execute_cypher_patterns() {
+        let db = GraphDb::new();
+
+        let mut alice_props = HashMap::new();
+        alice_props.insert("name".to_string(), serde_json::json!("Alice"));
+        alice_props.insert("age".to_string(), serde_json::json!(30));
+        alice_props.insert("active".to_string(), serde_json::json!(true));
+        db.create_node("alice", vec!["Person".to_string()], alice_props)
+            .await;
+
+        let mut bob_props = HashMap::new();
+        bob_props.insert("name".to_string(), serde_json::json!("Bob"));
+        bob_props.insert("age".to_string(), serde_json::json!(25));
+        bob_props.insert("active".to_string(), serde_json::json!(false));
+        db.create_node("bob", vec!["Person".to_string()], bob_props)
+            .await;
+
+        let mut acme_props = HashMap::new();
+        acme_props.insert("name".to_string(), serde_json::json!("Acme"));
+        db.create_node("acme", vec!["Company".to_string()], acme_props)
+            .await;
+
+        db.create_edge("alice", "bob", "KNOWS", HashMap::new())
+            .await
+            .unwrap();
+        db.create_edge("bob", "acme", "WORKS_AT", HashMap::new())
+            .await
+            .unwrap();
+
+        // Label match (case-insensitive + trailing semicolon)
+        let mut persons: Vec<String> = db
+            .execute_cypher("match (n:Person);")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|n| n.id)
+            .collect();
+        persons.sort();
+        assert_eq!(persons, vec!["alice", "bob"]);
+
+        // Label + WHERE property equality (string, numeric, bool)
+        let res = db
+            .execute_cypher("MATCH (n:Person) WHERE n.name = 'Alice'")
+            .await
+            .unwrap();
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].id, "alice");
+
+        let res = db
+            .execute_cypher("MATCH (n:Person) where n.age = 25;")
+            .await
+            .unwrap();
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].id, "bob");
+
+        let res = db
+            .execute_cypher("MATCH (n:Person) WHERE n.active = true")
+            .await
+            .unwrap();
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].id, "alice");
+
+        // Unlabeled WHERE property equality
+        let res = db
+            .execute_cypher("MATCH (n) WHERE n.name = 'Acme'")
+            .await
+            .unwrap();
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].id, "acme");
+
+        // Relationship patterns
+        let res = db
+            .execute_cypher("MATCH (a)-[:KNOWS]->(b)")
+            .await
+            .unwrap();
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].id, "bob");
+
+        let res = db
+            .execute_cypher("MATCH (a:Person)-[:WORKS_AT]->(b)")
+            .await
+            .unwrap();
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].id, "acme");
+
+        let res = db
+            .execute_cypher("MATCH (alice)-[:KNOWS]->(b)")
+            .await
+            .unwrap();
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].id, "bob");
+
+        let res = db
+            .execute_cypher("MATCH (bob)-[:KNOWS]->(b)")
+            .await
+            .unwrap();
+        assert!(res.is_empty());
+
+        // Match all
+        let all = db.execute_cypher("MATCH (n)").await.unwrap();
+        assert_eq!(all.len(), 3);
+
+        // Unsupported syntax
+        let err = db.execute_cypher("DELETE (n)").await;
+        assert!(err.unwrap_err().starts_with("Unsupported query syntax:"));
     }
 }

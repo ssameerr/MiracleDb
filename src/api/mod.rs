@@ -167,6 +167,9 @@ pub fn router(
         // Live causal signal endpoints (Logs + Quality -> Nucleus)
         .route("/api/v1/logs/ingest", post(log_ingest_handler))
         .route("/api/v1/quality/check", post(quality_check_handler))
+        // Data Lineage API
+        .route("/api/v1/lineage", get(lineage_graph_handler))
+        .route("/api/v1/lineage/:node_id", get(lineage_node_handler))
         // GraphQL
         .nest("/graphql", graphql::routes(engine.clone()))
         // WebSocket for CDC
@@ -477,6 +480,54 @@ async fn quality_check_handler(
         )
         .await;
     axum::Json(report)
+}
+
+// --- Data Lineage Endpoints ---
+
+async fn lineage_graph_handler(
+    Extension(engine): Extension<Arc<MiracleEngine>>,
+) -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
+    let lineage = engine.lineage.read().await.clone();
+    match lineage {
+        Some(mgr) => {
+            let graph = mgr.get_graph().await;
+            (
+                axum::http::StatusCode::OK,
+                axum::Json(serde_json::json!(graph)),
+            )
+        }
+        None => (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({"error": "lineage manager not attached"})),
+        ),
+    }
+}
+
+async fn lineage_node_handler(
+    Extension(engine): Extension<Arc<MiracleEngine>>,
+    axum::extract::Path(node_id): axum::extract::Path<String>,
+) -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
+    let lineage = engine.lineage.read().await.clone();
+    match lineage {
+        Some(mgr) => {
+            let upstream = mgr.get_upstream(&node_id).await;
+            let downstream = mgr.get_downstream(&node_id).await;
+            let impact = mgr.impact_analysis(&node_id).await;
+            (
+                axum::http::StatusCode::OK,
+                axum::Json(serde_json::json!({
+                    "node_id": node_id,
+                    "upstream": upstream,
+                    "downstream": downstream,
+                    "impact": impact,
+                })),
+            )
+        }
+        None => (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({"error": "lineage manager not attached"})),
+        ),
+    }
 }
 
 #[cfg(test)]

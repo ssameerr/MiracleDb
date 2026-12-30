@@ -243,6 +243,8 @@ pub struct MiracleEngine {
     pub spatial_index_manager: Arc<crate::geospatial::SpatialIndexManager>,
     /// Optional attached Nucleus system for causal Why signals
     pub nucleus: Arc<RwLock<Option<Arc<crate::nucleus::NucleusSystem>>>>,
+    /// Optional attached LineageManager for recording SQL query lineage
+    pub lineage: Arc<RwLock<Option<Arc<crate::lineage::LineageManager>>>>,
     /// Broadcast channel notifying subscribers of SQL table mutations (DML/DDL)
     mutation_tx: tokio::sync::broadcast::Sender<String>,
 }
@@ -430,6 +432,7 @@ impl MiracleEngine {
         crate::observability::metrics::ResourceMetrics::start_periodic_collection(15);
 
         let nucleus = Arc::new(RwLock::new(None));
+        let lineage = Arc::new(RwLock::new(None));
         let (mutation_tx, _) = tokio::sync::broadcast::channel(256);
 
         info!("MiracleDb engine initialized with config: {:?}", config);
@@ -453,6 +456,7 @@ impl MiracleEngine {
             kafka_sinks,
             spatial_index_manager,
             nucleus,
+            lineage,
             mutation_tx,
         })
     }
@@ -463,9 +467,58 @@ impl MiracleEngine {
         *guard = Some(nucleus);
     }
 
+    /// Attach a LineageManager so executed SQL queries record lineage edges
+    pub async fn attach_lineage(&self, lineage: Arc<crate::lineage::LineageManager>) {
+        let mut guard = self.lineage.write().await;
+        *guard = Some(lineage);
+    }
+
+    /// Emit a privacy budget exhaustion signal into Nucleus if attached
+    pub async fn record_privacy_budget_event(
+        &self,
+        user_id: &str,
+        cost: f64,
+        reason: impl Into<String>,
+    ) {
+        let atom_id = format!("signal:privacy_budget:{}", user_id);
+        self.emit_nucleus_signal_with_source(
+            &atom_id,
+            serde_json::json!({
+                "kind": "privacy_budget_exceeded",
+                "user_id": user_id,
+                "cost": cost,
+            }),
+            0.86,
+            crate::nucleus::CauseSource::External,
+            Some(format!("privacy:{}", user_id)),
+            reason.into(),
+        )
+        .await;
+    }
+
     /// Subscribe to SQL table mutation notifications (DML/DDL)
     pub fn subscribe_mutations(&self) -> tokio::sync::broadcast::Receiver<String> {
         self.mutation_tx.subscribe()
+    }
+
+    /// Emit a causal signal atom into Nucleus with an explicit cause source if attached
+    async fn emit_nucleus_signal_with_source(
+        &self,
+        id: &str,
+        payload: serde_json::Value,
+        spin: f64,
+        source: crate::nucleus::CauseSource,
+        source_id: Option<String>,
+        reason: String,
+    ) {
+        let nucleus_opt = self.nucleus.read().await.clone();
+        if let Some(nucleus) = nucleus_opt {
+            let mut cause = crate::nucleus::Cause::new(source, reason);
+            if let Some(src_id) = source_id {
+                cause = cause.with_source_id(src_id);
+            }
+            nucleus.upsert_signal(id, payload, spin, cause).await;
+        }
     }
 
     /// Emit a causal signal atom into Nucleus if attached
@@ -477,14 +530,63 @@ impl MiracleEngine {
         source_id: Option<String>,
         reason: String,
     ) {
-        let nucleus_opt = self.nucleus.read().await.clone();
-        if let Some(nucleus) = nucleus_opt {
-            let mut cause = crate::nucleus::Cause::new(crate::nucleus::CauseSource::Sql, reason);
-            if let Some(src_id) = source_id {
-                cause = cause.with_source_id(src_id);
-            }
-            nucleus.upsert_signal(id, payload, spin, cause).await;
+        self.emit_nucleus_signal_with_source(
+            id,
+            payload,
+            spin,
+            crate::nucleus::CauseSource::Sql,
+            source_id,
+            reason,
+        )
+        .await;
+    }
+
+    /// Record SQL query lineage in the attached LineageManager, if any.
+    async fn record_query_lineage(&self, sql: &str) {
+        let Some(lineage) = self.lineage.read().await.clone() else {
+            return;
+        };
+
+        let tables = compliance::extract_tables_pub(sql);
+        if tables.is_empty() {
+            return;
         }
+
+        let output_table = match sql.split_whitespace().next() {
+            Some(first)
+                if first.eq_ignore_ascii_case("INSERT") || first.eq_ignore_ascii_case("CREATE") =>
+            {
+                Self::detect_mutation_target(sql)
+            }
+            _ => None,
+        };
+
+        for table in &tables {
+            lineage
+                .add_node(crate::lineage::LineageNode {
+                    id: table.clone(),
+                    name: table.clone(),
+                    node_type: crate::lineage::LineageNodeType::Table,
+                    metadata: HashMap::new(),
+                })
+                .await;
+        }
+
+        let input_tables: Vec<String> = match output_table.as_deref() {
+            Some(out) => tables.into_iter().filter(|t| t != out).collect(),
+            None => tables,
+        };
+
+        let query_id = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            sql.trim().hash(&mut hasher);
+            format!("query:{:016x}", hasher.finish())
+        };
+
+        lineage
+            .track_query(&query_id, sql, input_tables, output_table)
+            .await;
     }
 
     /// Run compliance before_query hook and emit a high-spin Nucleus signal on denial.
@@ -805,6 +907,8 @@ impl MiracleEngine {
         if result.is_ok() {
             // After DML triggers
             self.run_after_dml_triggers(&dml_target, None).await;
+            // Record SQL query lineage
+            self.record_query_lineage(&effective_sql).await;
             // Notify subscribers of SQL mutations
             self.notify_if_mutation(sql);
         }
@@ -865,6 +969,8 @@ impl MiracleEngine {
         if result.is_ok() {
             // After DML triggers
             self.run_after_dml_triggers(&dml_target, Some(tx_id)).await;
+            // Record SQL query lineage
+            self.record_query_lineage(&effective_sql).await;
             // Notify subscribers of SQL mutations
             self.notify_if_mutation(sql);
         }
@@ -1901,5 +2007,72 @@ mod tests {
             rx.try_recv().is_err(),
             "read-only SELECT should not emit mutation notification"
         );
+    }
+
+    #[tokio::test]
+    async fn test_query_records_lineage_when_attached() {
+        let engine = MiracleEngine::new().await.unwrap();
+        let lineage = Arc::new(crate::lineage::LineageManager::new());
+        engine.attach_lineage(lineage.clone()).await;
+
+        let schema = Arc::new(arrow::datatypes::Schema::new(vec![
+            arrow::datatypes::Field::new("id", arrow::datatypes::DataType::Int32, false),
+        ]));
+        let batch = arrow::record_batch::RecordBatch::try_new(
+            schema.clone(),
+            vec![Arc::new(arrow::array::Int32Array::from(vec![1]))],
+        )
+        .unwrap();
+        let table = datafusion::datasource::MemTable::try_new(schema, vec![vec![batch]]).unwrap();
+        engine.ctx.register_table("events", Arc::new(table)).unwrap();
+
+        let df = engine.query("SELECT * FROM events").await.unwrap();
+        let _batches = df.collect().await.unwrap();
+
+        let graph = lineage.get_graph().await;
+        let events_node = graph
+            .nodes
+            .get("events")
+            .expect("lineage graph should contain table node 'events'");
+        assert!(matches!(
+            events_node.node_type,
+            crate::lineage::LineageNodeType::Table
+        ));
+
+        let query_node = graph
+            .nodes
+            .values()
+            .find(|n| matches!(n.node_type, crate::lineage::LineageNodeType::Query))
+            .expect("lineage graph should contain a query node");
+        assert!(
+            graph
+                .edges
+                .iter()
+                .any(|e| e.source_id == "events" && e.target_id == query_node.id),
+            "lineage graph should contain an edge from 'events' to query node"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_record_privacy_budget_event_emits_nucleus_signal() {
+        let engine = MiracleEngine::new().await.unwrap();
+        let nucleus = Arc::new(crate::nucleus::NucleusSystem::new());
+        engine.attach_nucleus(nucleus.clone()).await;
+
+        engine
+            .record_privacy_budget_event("alice", 0.5, "epsilon budget exhausted")
+            .await;
+
+        let atom = nucleus
+            .get_atom("signal:privacy_budget:alice")
+            .await
+            .expect("privacy budget signal should be recorded in Nucleus");
+        assert_eq!(atom.spin, 0.86);
+        let cause = atom
+            .last_cause
+            .expect("privacy budget signal atom should carry last_cause");
+        assert_eq!(cause.source, crate::nucleus::CauseSource::External);
+        assert_eq!(cause.source_id.as_deref(), Some("privacy:alice"));
+        assert_eq!(cause.reason, "epsilon budget exhausted");
     }
 }
