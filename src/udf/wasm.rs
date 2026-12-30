@@ -117,8 +117,13 @@ impl WasmModule {
     pub fn detect_param_types(&self, name: &str) -> DataFusionResult<EnhancedFunctionSignature> {
         let sig = self.get_function_signature(name)?;
 
+        // Rust compiles `extern "C" fn(...) -> (i32, i32)` on wasm32-unknown-unknown
+        // using an sret out-pointer as parameter 0 with zero WASM return values.
+        let uses_sret = sig.results.is_empty()
+            && matches!(sig.params.first(), Some(wasmer::Type::I32));
+
         let mut params = Vec::new();
-        let mut i = 0;
+        let mut i = if uses_sret { 1 } else { 0 };
 
         while i < sig.params.len() {
             match sig.params[i] {
@@ -152,7 +157,9 @@ impl WasmModule {
         }
 
         // Detect return type
-        let return_type = if sig.results.is_empty() {
+        let return_type = if uses_sret {
+            WasmParamType::String
+        } else if sig.results.is_empty() {
             return Err(datafusion::error::DataFusionError::Execution(
                 "Function must have a return value".to_string(),
             ));
@@ -942,6 +949,48 @@ impl WasmUdfManager {
         Ok(())
     }
 
+    /// Invoke a WASM function returning `(ptr, len)` using either multi-value
+    /// returns or Rust's wasm32 `sret` out-pointer ABI (`(ret_ptr, ...) -> ()`).
+    fn invoke_string_return(
+        store: &mut Store,
+        instance: &Instance,
+        func: &wasmer::Function,
+        mut wasm_args: Vec<Value>,
+    ) -> Result<(i32, i32), Box<dyn std::error::Error>> {
+        if func.ty(store).results().is_empty() {
+            let alloc_fn = instance
+                .exports
+                .get_function("allocate")
+                .or_else(|_| instance.exports.get_function("__wasm_allocate"))
+                .map_err(|_| "WASM module must export 'allocate' for sret string returns")?;
+            let sret_ptr = alloc_fn.call(store, &[Value::I32(8)])?[0]
+                .i32()
+                .ok_or("allocate(8) did not return an i32 pointer")?;
+
+            wasm_args.insert(0, Value::I32(sret_ptr));
+            func.call(store, &wasm_args)?;
+
+            let memory = instance.exports.get_memory("memory")?;
+            let view = memory.view(store);
+            let mut out = [0u8; 8];
+            view.read(sret_ptr as u64, &mut out)?;
+            let _ = Self::deallocate_wasm_string(store, instance, sret_ptr, 8);
+
+            let result_ptr = i32::from_le_bytes([out[0], out[1], out[2], out[3]]);
+            let result_len = i32::from_le_bytes([out[4], out[5], out[6], out[7]]);
+            Ok((result_ptr, result_len))
+        } else {
+            let result = func.call(store, &wasm_args)?;
+            let result_ptr = result[0]
+                .i32()
+                .ok_or("Expected i32 result pointer")?;
+            let result_len = result[1]
+                .i32()
+                .ok_or("Expected i32 result length")?;
+            Ok((result_ptr, result_len))
+        }
+    }
+
     /// Internal helper for calling string WASM functions
     fn call_string_internal(
         store: &mut Store,
@@ -961,10 +1010,8 @@ impl WasmUdfManager {
             wasm_args.push(Value::I32(len));
         }
 
-        let result = func.call(store, &wasm_args)?;
-
-        let result_ptr = result[0].unwrap_i32();
-        let result_len = result[1].unwrap_i32();
+        let (result_ptr, result_len) =
+            Self::invoke_string_return(store, instance, func, wasm_args)?;
 
         let result_string = Self::read_wasm_string(store, instance, result_ptr, result_len)?;
 
@@ -1133,24 +1180,14 @@ impl WasmUdfManager {
                                 ))
                             })?;
 
-                        let result = func.call(&mut store, &wasm_args).map_err(|e| {
-                            datafusion::error::DataFusionError::Execution(format!(
-                                "WASM execution failed: {}",
-                                e
-                            ))
-                        })?;
-
-                        // Extract result (should be (i32, i32) for string)
-                        let result_ptr = result[0].i32().ok_or_else(|| {
-                            datafusion::error::DataFusionError::Execution(
-                                "Expected i32 result pointer".to_string(),
-                            )
-                        })?;
-                        let result_len = result[1].i32().ok_or_else(|| {
-                            datafusion::error::DataFusionError::Execution(
-                                "Expected i32 result length".to_string(),
-                            )
-                        })?;
+                        let (result_ptr, result_len) =
+                            Self::invoke_string_return(&mut store, &instance, func, wasm_args)
+                                .map_err(|e| {
+                                    datafusion::error::DataFusionError::Execution(format!(
+                                        "WASM execution failed: {}",
+                                        e
+                                    ))
+                                })?;
 
                         let result_string =
                             Self::read_wasm_string(&store, &instance, result_ptr, result_len)

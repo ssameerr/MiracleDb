@@ -103,8 +103,20 @@ mod onnx_tests {
         let engine = MiracleEngine::new().await.expect("Failed to create engine");
 
         // Create test table
-        let _ = engine.query("CREATE TABLE test_features (id INT, feature1 FLOAT)").await;
-        let _ = engine.query("INSERT INTO test_features VALUES (1, 1.0)").await;
+        engine
+            .query("CREATE TABLE test_features (id INT, feature1 FLOAT)")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        engine
+            .query("INSERT INTO test_features VALUES (1, 1.0)")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
 
         // Try prediction with non-existent model
         let result = engine

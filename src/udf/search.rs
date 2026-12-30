@@ -10,7 +10,8 @@
 //! - Creating hybrid search systems
 
 use datafusion::arrow::array::{
-    Array, ArrayRef, Float32Array, Float64Array, Int64Array, StringArray,
+    Array, ArrayRef, Float32Array, Float64Array, Int32Array, Int64Array, StringArray, UInt32Array,
+    UInt64Array,
 };
 use datafusion::arrow::datatypes::DataType;
 use datafusion::error::{DataFusionError, Result};
@@ -23,6 +24,41 @@ use tracing::{debug, info};
 /// Default RRF k constant (typically 60)
 /// This constant controls the impact of rank position
 const DEFAULT_RRF_K: f64 = 60.0;
+
+/// Extract optional integer rank values from any numeric Arrow array.
+fn extract_ranks(rank_array: &ArrayRef, fn_name: &str) -> Result<Vec<Option<i64>>> {
+    let len = rank_array.len();
+    if let Some(arr) = rank_array.as_any().downcast_ref::<Int64Array>() {
+        Ok((0..len)
+            .map(|i| (!arr.is_null(i)).then(|| arr.value(i)))
+            .collect())
+    } else if let Some(arr) = rank_array.as_any().downcast_ref::<Int32Array>() {
+        Ok((0..len)
+            .map(|i| (!arr.is_null(i)).then(|| arr.value(i) as i64))
+            .collect())
+    } else if let Some(arr) = rank_array.as_any().downcast_ref::<UInt64Array>() {
+        Ok((0..len)
+            .map(|i| (!arr.is_null(i)).then(|| arr.value(i) as i64))
+            .collect())
+    } else if let Some(arr) = rank_array.as_any().downcast_ref::<UInt32Array>() {
+        Ok((0..len)
+            .map(|i| (!arr.is_null(i)).then(|| arr.value(i) as i64))
+            .collect())
+    } else if let Some(arr) = rank_array.as_any().downcast_ref::<Float64Array>() {
+        Ok((0..len)
+            .map(|i| (!arr.is_null(i)).then(|| arr.value(i) as i64))
+            .collect())
+    } else if let Some(arr) = rank_array.as_any().downcast_ref::<Float32Array>() {
+        Ok((0..len)
+            .map(|i| (!arr.is_null(i)).then(|| arr.value(i) as i64))
+            .collect())
+    } else {
+        Err(DataFusionError::Execution(format!(
+            "{} rank arguments must be INT or FLOAT",
+            fn_name
+        )))
+    }
+}
 
 /// Return type function for RRF
 fn rrf_return_type(_: &[DataType]) -> Result<Arc<DataType>> {
@@ -72,33 +108,7 @@ pub fn create_rrf_udf() -> ScalarUDF {
 
         // For each rank input
         for rank_array in args {
-            // Support both Int64 and Float64 ranks
-            let ranks: Vec<Option<i64>> =
-                if let Some(int_arr) = rank_array.as_any().downcast_ref::<Int64Array>() {
-                    (0..num_rows)
-                        .map(|i| {
-                            if !int_arr.is_null(i) {
-                                Some(int_arr.value(i))
-                            } else {
-                                None
-                            }
-                        })
-                        .collect()
-                } else if let Some(float_arr) = rank_array.as_any().downcast_ref::<Float64Array>() {
-                    (0..num_rows)
-                        .map(|i| {
-                            if !float_arr.is_null(i) {
-                                Some(float_arr.value(i) as i64)
-                            } else {
-                                None
-                            }
-                        })
-                        .collect()
-                } else {
-                    return Err(DataFusionError::Execution(
-                        "rrf() rank arguments must be INT or FLOAT".to_string(),
-                    ));
-                };
+            let ranks = extract_ranks(rank_array, "rrf()")?;
 
             // Add RRF contribution from this rank list
             for (row_idx, rank_opt) in ranks.iter().enumerate() {
@@ -175,32 +185,7 @@ pub fn create_rrf_k_udf() -> ScalarUDF {
 
         // Process rank inputs (all except last which is k)
         for rank_array in &args[..num_rank_inputs] {
-            let ranks: Vec<Option<i64>> =
-                if let Some(int_arr) = rank_array.as_any().downcast_ref::<Int64Array>() {
-                    (0..int_arr.len())
-                        .map(|i| {
-                            if !int_arr.is_null(i) {
-                                Some(int_arr.value(i))
-                            } else {
-                                None
-                            }
-                        })
-                        .collect()
-                } else if let Some(float_arr) = rank_array.as_any().downcast_ref::<Float64Array>() {
-                    (0..float_arr.len())
-                        .map(|i| {
-                            if !float_arr.is_null(i) {
-                                Some(float_arr.value(i) as i64)
-                            } else {
-                                None
-                            }
-                        })
-                        .collect()
-                } else {
-                    return Err(DataFusionError::Execution(
-                        "rrf_k() rank arguments must be INT or FLOAT".to_string(),
-                    ));
-                };
+            let ranks = extract_ranks(rank_array, "rrf_k()")?;
 
             for (row_idx, rank_opt) in ranks.iter().enumerate() {
                 if let Some(rank) = rank_opt {

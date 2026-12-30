@@ -115,12 +115,10 @@ impl BufferPool {
                     // Successfully read
                 }
                 Err(e) => {
-                    // If EOF (or new block), we typically zero-init or handle extension elsewhere
-                    // For now, if read fails (e.g. strict EOF), warn but maybe init?
-                    // In postgres, ReadBuffer extends if needed or errors.
-                    // Here we assume it exists or we handle error.
-                    // But if it's a new page that hasn't been written, we might just want a zero page?
-                    // Let's propagate error for now to be safe.
+                    // Remove the speculative descriptor so EOF misses don't pollute the cache
+                    drop(pages);
+                    let mut descriptors = self.descriptors.write().await;
+                    descriptors.remove(&tag);
                     return Err(format!("Failed to read page from disk: {}", e));
                 }
             }

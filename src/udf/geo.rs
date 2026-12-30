@@ -72,7 +72,7 @@ fn parse_wkt(wkt_str: &str) -> Result<Geometry<f64>> {
 /// Calculate Euclidean distance between two WKT geometries (PostGIS-compatible)
 fn create_st_distance_udf() -> ScalarUDF {
     create_udf(
-        "ST_Distance",
+        "st_distance",
         vec![DataType::Utf8, DataType::Utf8],
         Arc::new(DataType::Float64),
         Volatility::Immutable,
@@ -141,7 +141,7 @@ fn st_distance_udf_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
 fn create_st_contains_udf() -> ScalarUDF {
     // TODO: Migrate from deprecated make_scalar_function to ScalarUDFImpl trait (DataFusion 41.0.0+)
     create_udf(
-        "ST_Contains",
+        "st_contains",
         vec![DataType::Utf8, DataType::Utf8],
         Arc::new(DataType::Boolean),
         Volatility::Immutable,
@@ -209,7 +209,7 @@ fn st_contains_udf_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
 /// Check if two WKT geometries intersect (PostGIS-compatible)
 fn create_st_intersects_udf() -> ScalarUDF {
     create_udf(
-        "ST_Intersects",
+        "st_intersects",
         vec![DataType::Utf8, DataType::Utf8],
         Arc::new(DataType::Boolean),
         Volatility::Immutable,
@@ -277,7 +277,7 @@ fn st_intersects_udf_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
 /// Check if geometry1 is completely within geometry2 (PostGIS-compatible)
 fn create_st_within_udf() -> ScalarUDF {
     create_udf(
-        "ST_Within",
+        "st_within",
         vec![DataType::Utf8, DataType::Utf8],
         Arc::new(DataType::Boolean),
         Volatility::Immutable,
@@ -345,7 +345,7 @@ fn st_within_udf_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
 /// Calculate the area of a WKT geometry (PostGIS-compatible)
 fn create_st_area_udf() -> ScalarUDF {
     create_udf(
-        "ST_Area",
+        "st_area",
         vec![DataType::Utf8],
         Arc::new(DataType::Float64),
         Volatility::Immutable,
@@ -404,7 +404,7 @@ fn st_area_udf_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
 /// Calculate the Euclidean length of a WKT geometry (PostGIS-compatible)
 fn create_st_length_udf() -> ScalarUDF {
     create_udf(
-        "ST_Length",
+        "st_length",
         vec![DataType::Utf8],
         Arc::new(DataType::Float64),
         Volatility::Immutable,

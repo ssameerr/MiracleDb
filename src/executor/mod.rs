@@ -142,6 +142,7 @@ pub struct InsertExecutor {
     catalog: Arc<Catalog>,
     buffer_pool: Arc<BufferPool>,
     smgr: Arc<StorageManagerInterface>,
+    done: bool,
 }
 
 impl InsertExecutor {
@@ -156,6 +157,7 @@ impl InsertExecutor {
             catalog,
             buffer_pool,
             smgr,
+            done: false,
         }
     }
 }
@@ -172,6 +174,11 @@ impl Executor for BufferedSeqScanExecutor {
 #[async_trait]
 impl Executor for InsertExecutor {
     async fn next(&mut self) -> Result<Option<Tuple>, String> {
+        if self.done {
+            return Ok(None);
+        }
+        self.done = true;
+
         if let LogicalPlan::Insert {
             table_oid, values, ..
         } = &self.plan

@@ -9,8 +9,8 @@ mod rrf_tests {
         let engine = MiracleEngine::new().await.expect("Failed to create engine");
 
         // Create test table with ranks
-        engine.query("CREATE TABLE test_ranks (id INT, vector_rank INT, text_rank INT)").await.unwrap();
-        engine.query("INSERT INTO test_ranks VALUES (1, 1, 2), (2, 2, 1), (3, 3, 3)").await.unwrap();
+        engine.query("CREATE TABLE test_ranks (id INT, vector_rank INT, text_rank INT)").await.unwrap().collect().await.unwrap();
+        engine.query("INSERT INTO test_ranks VALUES (1, 1, 2), (2, 2, 1), (3, 3, 3)").await.unwrap().collect().await.unwrap();
 
         // Test RRF
         let sql = "SELECT id, rrf(vector_rank, text_rank) as rrf_score FROM test_ranks ORDER BY rrf_score DESC";
@@ -44,14 +44,14 @@ mod rrf_tests {
         let engine = MiracleEngine::new().await.expect("Failed to create engine");
 
         // Create test table with similarity scores
-        engine.query("CREATE TABLE documents (id INT, title TEXT, vector_score DOUBLE, text_score DOUBLE)").await.unwrap();
+        engine.query("CREATE TABLE documents (id INT, title TEXT, vector_score DOUBLE, text_score DOUBLE)").await.unwrap().collect().await.unwrap();
         engine.query("
             INSERT INTO documents VALUES
             (1, 'Machine Learning', 0.95, 0.70),
             (2, 'Deep Learning', 0.85, 0.90),
             (3, 'Neural Networks', 0.75, 0.60),
             (4, 'AI Research', 0.65, 0.80)
-        ").await.unwrap();
+        ").await.unwrap().collect().await.unwrap();
 
         // Use ROW_NUMBER() to create ranks, then apply RRF
         let sql = "
@@ -92,8 +92,8 @@ mod rrf_tests {
     async fn test_rrf_k_custom() {
         let engine = MiracleEngine::new().await.expect("Failed to create engine");
 
-        engine.query("CREATE TABLE test_ranks (id INT, rank1 INT, rank2 INT)").await.unwrap();
-        engine.query("INSERT INTO test_ranks VALUES (1, 1, 1), (2, 2, 2)").await.unwrap();
+        engine.query("CREATE TABLE test_ranks (id INT, rank1 INT, rank2 INT)").await.unwrap().collect().await.unwrap();
+        engine.query("INSERT INTO test_ranks VALUES (1, 1, 1), (2, 2, 2)").await.unwrap().collect().await.unwrap();
 
         // Test with k=30 (more aggressive ranking than default k=60)
         let sql = "SELECT id, rrf_k(rank1, rank2, 30.0) as rrf_score FROM test_ranks ORDER BY rrf_score DESC";
@@ -121,14 +121,14 @@ mod rrf_tests {
     async fn test_hybrid_search_udf() {
         let engine = MiracleEngine::new().await.expect("Failed to create engine");
 
-        engine.query("CREATE TABLE search_results (id INT, title TEXT, vector_score DOUBLE, text_score DOUBLE)").await.unwrap();
+        engine.query("CREATE TABLE search_results (id INT, title TEXT, vector_score DOUBLE, text_score DOUBLE)").await.unwrap().collect().await.unwrap();
         engine.query("
             INSERT INTO search_results VALUES
             (1, 'Exact Match', 0.95, 0.90),
             (2, 'Good Vector', 0.90, 0.60),
             (3, 'Good Text', 0.50, 0.85),
             (4, 'Average', 0.70, 0.70)
-        ").await.unwrap();
+        ").await.unwrap().collect().await.unwrap();
 
         // Test hybrid_search with equal weights (default 0.5, 0.5)
         let sql = "
@@ -149,7 +149,7 @@ mod rrf_tests {
         assert_eq!(batches[0].num_rows(), 4);
 
         // First result should be "Exact Match" (highest combined score)
-        let id_col = batches[0].column(0).as_any().downcast_ref::<datafusion::arrow::array::Int64Array>().unwrap();
+        let id_col = batches[0].column(0).as_any().downcast_ref::<datafusion::arrow::array::Int32Array>().unwrap();
         assert_eq!(id_col.value(0), 1, "Exact Match should rank first");
 
         // Verify relevance scores
@@ -164,13 +164,13 @@ mod rrf_tests {
     async fn test_rrf_with_nulls() {
         let engine = MiracleEngine::new().await.expect("Failed to create engine");
 
-        engine.query("CREATE TABLE partial_results (id INT, vector_rank INT, text_rank INT)").await.unwrap();
+        engine.query("CREATE TABLE partial_results (id INT, vector_rank INT, text_rank INT)").await.unwrap().collect().await.unwrap();
         engine.query("
             INSERT INTO partial_results VALUES
             (1, 1, 1),
             (2, 2, NULL),
             (3, NULL, 2)
-        ").await.unwrap();
+        ").await.unwrap().collect().await.unwrap();
 
         let sql = "SELECT id, rrf(vector_rank, text_rank) as rrf_score FROM partial_results ORDER BY rrf_score DESC";
         let result = engine.query(sql).await;
@@ -196,13 +196,13 @@ mod rrf_tests {
     async fn test_rrf_multiple_sources() {
         let engine = MiracleEngine::new().await.expect("Failed to create engine");
 
-        engine.query("CREATE TABLE multi_rank (id INT, rank1 INT, rank2 INT, rank3 INT)").await.unwrap();
+        engine.query("CREATE TABLE multi_rank (id INT, rank1 INT, rank2 INT, rank3 INT)").await.unwrap().collect().await.unwrap();
         engine.query("
             INSERT INTO multi_rank VALUES
             (1, 1, 1, 1),
             (2, 2, 2, 2),
             (3, 3, 3, 3)
-        ").await.unwrap();
+        ").await.unwrap().collect().await.unwrap();
 
         let sql = "SELECT id, rrf(rank1, rank2, rank3) as rrf_score FROM multi_rank ORDER BY rrf_score DESC";
         let result = engine.query(sql).await;
@@ -238,7 +238,7 @@ mod rrf_tests {
                 vector_similarity DOUBLE,
                 text_relevance DOUBLE
             )
-        ").await.unwrap();
+        ").await.unwrap().collect().await.unwrap();
 
         engine.query("
             INSERT INTO articles VALUES
@@ -247,7 +247,7 @@ mod rrf_tests {
             (3, 'Machine Learning in Practice', 'Real ML...', 0.85, 0.90),
             (4, 'AI Research Papers', 'Latest research...', 0.70, 0.65),
             (5, 'Data Science Guide', 'Data analysis...', 0.60, 0.75)
-        ").await.unwrap();
+        ").await.unwrap().collect().await.unwrap();
 
         // Method 1: Using RRF with ranks
         let sql_rrf = "
@@ -318,8 +318,8 @@ mod rrf_tests {
         assert!(result.is_err(), "RRF with no arguments should fail");
 
         // Test with non-numeric types (should fail)
-        engine.query("CREATE TABLE bad_ranks (id INT, rank TEXT)").await.unwrap();
-        engine.query("INSERT INTO bad_ranks VALUES (1, 'first')").await.unwrap();
+        engine.query("CREATE TABLE bad_ranks (id INT, rank TEXT)").await.unwrap().collect().await.unwrap();
+        engine.query("INSERT INTO bad_ranks VALUES (1, 'first')").await.unwrap().collect().await.unwrap();
 
         let result = engine.query("SELECT rrf(rank) FROM bad_ranks").await;
         // May succeed at query time but fail at execution
@@ -395,15 +395,15 @@ mod rrf_algorithm_tests {
         ];
         let results2 = vec![
             sr("doc2", 0.95),
-            sr("doc1", 0.85),
-            sr("doc4", 0.75),
+            sr("doc3", 0.85),
+            sr("doc1", 0.75),
         ];
 
         let combined = reciprocal_rank_fusion(vec![results1, results2], 60);
 
         // doc2: rank 2 in list1 (1/62) + rank 1 in list2 (1/61) = highest RRF score
         assert_eq!(combined[0].id, "doc2");
-        // doc1: rank 1 in list1 (1/61) + rank 2 in list2 (1/62) = second highest
+        // doc1: rank 1 in list1 (1/61) + rank 3 in list2 (1/63) = second highest
         assert_eq!(combined[1].id, "doc1");
     }
 

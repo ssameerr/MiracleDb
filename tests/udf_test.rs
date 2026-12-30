@@ -5,8 +5,8 @@ use datafusion::arrow::array::Float64Array;
 async fn test_geo_udf() {
     let engine = MiracleEngine::new().await.unwrap();
     
-    // st_distance(0,0, 3,4) should be 5.0
-    let sql = "SELECT st_distance(0.0, 0.0, 3.0, 4.0) as dist";
+    // st_distance('POINT(0 0)', 'POINT(3 4)') should be 5.0
+    let sql = "SELECT st_distance('POINT(0 0)', 'POINT(3 4)') as dist";
     let df = engine.query(sql).await.unwrap();
     let batches = df.collect().await.unwrap();
     
