@@ -1,5 +1,6 @@
 //! Index Module - Index management and operations
 
+pub mod advanced;
 pub mod advisor;
 pub mod bitmap;
 pub mod partial;
