@@ -1,6 +1,8 @@
 //! Collation Module - String collation support
 
+use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use tokio::sync::RwLock;
 
@@ -208,6 +210,174 @@ impl Default for CollationManager {
     }
 }
 
+/// Returns `(group_separator, decimal_separator)` for a BCP-47-like locale tag.
+fn locale_separators(locale: &str) -> (char, char) {
+    let norm = locale.trim().to_ascii_lowercase().replace('_', "-");
+    let lang = norm.split('-').next().unwrap_or("en");
+    match lang {
+        "de" | "es" => ('.', ','),
+        "fr" => (' ', ','),
+        _ => (',', '.'),
+    }
+}
+
+/// Format a floating-point number with locale-specific grouping and decimal separators.
+///
+/// Supported conventions:
+/// - `en-US` / `en-GB` (and fallback): `1,234.56`
+/// - `de-DE` / `es-ES`: `1.234,56`
+/// - `fr-FR`: `1 234,56`
+pub fn format_number(value: f64, locale: &str, decimals: usize) -> String {
+    if value.is_nan() {
+        return "NaN".to_string();
+    }
+    if value.is_infinite() {
+        return if value.is_sign_negative() {
+            "-inf".to_string()
+        } else {
+            "inf".to_string()
+        };
+    }
+
+    let (group_sep, decimal_sep) = locale_separators(locale);
+    let formatted = format!("{:.*}", decimals, value.abs());
+    let (int_part, frac_part) = match formatted.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (formatted.as_str(), None),
+    };
+    let has_nonzero = int_part.bytes().any(|b| b != b'0')
+        || frac_part.is_some_and(|f| f.bytes().any(|b| b != b'0'));
+
+    let mut out = String::with_capacity(formatted.len() + int_part.len() / 3 + 1);
+    if value.is_sign_negative() && has_nonzero {
+        out.push('-');
+    }
+    for (idx, b) in int_part.bytes().enumerate() {
+        if idx > 0 && (int_part.len() - idx) % 3 == 0 {
+            out.push(group_sep);
+        }
+        out.push(b as char);
+    }
+    if let Some(frac) = frac_part {
+        if !frac.is_empty() {
+            out.push(decimal_sep);
+            out.push_str(frac);
+        }
+    }
+    out
+}
+
+/// Format a monetary amount with currency symbol (or ISO code fallback) and locale separators.
+///
+/// Uses 0 decimal places for `JPY` and 2 decimal places for other currencies.
+pub fn format_currency(amount: f64, currency: &str, locale: &str) -> String {
+    let code = currency.trim().to_ascii_uppercase();
+    let (prefix, decimals): (Cow<'_, str>, usize) = match code.as_str() {
+        "USD" => ("$".into(), 2),
+        "EUR" => ("€".into(), 2),
+        "GBP" => ("£".into(), 2),
+        "JPY" => ("¥".into(), 0),
+        _ => (format!("{code} ").into(), 2),
+    };
+
+    let num = format_number(amount.abs(), locale, decimals);
+    if amount.is_finite()
+        && amount.is_sign_negative()
+        && num.bytes().any(|b| b.is_ascii_digit() && b != b'0')
+    {
+        format!("-{prefix}{num}")
+    } else if amount.is_infinite() && amount.is_sign_negative() {
+        format!("-{prefix}inf")
+    } else {
+        format!("{prefix}{num}")
+    }
+}
+
+/// Convert a Unix UTC timestamp (in seconds) to an RFC-3339 timestamp in a fixed UTC offset.
+///
+/// Validates `offset_minutes` is within `-14 * 60..=14 * 60` (`-840..=840`).
+pub fn convert_timezone_offset(
+    timestamp_utc_secs: i64,
+    offset_minutes: i32,
+) -> Result<String, String> {
+    if !(-14 * 60..=14 * 60).contains(&offset_minutes) {
+        return Err(format!(
+            "Invalid timezone offset {offset_minutes} minutes: expected -840..=840"
+        ));
+    }
+
+    let utc = DateTime::from_timestamp(timestamp_utc_secs, 0)
+        .ok_or_else(|| format!("Timestamp {timestamp_utc_secs} is out of range"))?;
+    let offset = FixedOffset::east_opt(offset_minutes * 60)
+        .ok_or_else(|| format!("Invalid timezone offset {offset_minutes} minutes"))?;
+
+    Ok(utc.with_timezone(&offset).to_rfc3339())
+}
+
+/// Localized database error message catalog.
+pub struct ErrorCatalog;
+
+impl ErrorCatalog {
+    /// Translate a common database error code into the given locale.
+    ///
+    /// Matches locale language prefix (`en`, `es`, `fr`, `de`, `ja`, `zh`) and falls back to `en`.
+    pub fn translate(code: &str, locale: &str) -> &'static str {
+        let norm = locale.trim().to_ascii_lowercase().replace('_', "-");
+        let lang = norm.split('-').next().unwrap_or("en");
+
+        match code {
+            "ERR_TABLE_NOT_FOUND" => match lang {
+                "es" => "Tabla no encontrada",
+                "fr" => "Table introuvable",
+                "de" => "Tabelle nicht gefunden",
+                "ja" => "テーブルが見つかりません",
+                "zh" => "未找到表",
+                _ => "Table not found",
+            },
+            "ERR_SYNTAX" => match lang {
+                "es" => "Error de sintaxis",
+                "fr" => "Erreur de syntaxe",
+                "de" => "Syntaxfehler",
+                "ja" => "構文エラー",
+                "zh" => "语法错误",
+                _ => "Syntax error",
+            },
+            "ERR_PERMISSION_DENIED" => match lang {
+                "es" => "Permiso denegado",
+                "fr" => "Autorisation refusée",
+                "de" => "Zugriff verweigert",
+                "ja" => "アクセスが拒否されました",
+                "zh" => "权限被拒绝",
+                _ => "Permission denied",
+            },
+            "ERR_TIMEOUT" => match lang {
+                "es" => "Tiempo de espera agotado",
+                "fr" => "Délai d'attente dépassé",
+                "de" => "Zeitüberschreitung",
+                "ja" => "タイムアウトしました",
+                "zh" => "操作超时",
+                _ => "Operation timed out",
+            },
+            "ERR_CONSTRAINT_VIOLATION" => match lang {
+                "es" => "Violación de restricción",
+                "fr" => "Violation de contrainte",
+                "de" => "Constraint-Verletzung",
+                "ja" => "制約違反",
+                "zh" => "违反约束",
+                _ => "Constraint violation",
+            },
+            _ => match lang {
+                "es" => "Error desconocido",
+                "fr" => "Erreur inconnue",
+                "de" => "Unbekannter Fehler",
+                "ja" => "不明なエラー",
+                "zh" => "未知错误",
+                _ => "Unknown error",
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,5 +433,153 @@ mod tests {
         );
         let ai = manager.resolve("en_US_ai").await.unwrap();
         assert!(ai.equals("résumé", "resume"));
+    }
+
+    #[test]
+    fn test_format_number_locales_and_edge_cases() {
+        assert_eq!(format_number(1234.56, "en-US", 2), "1,234.56");
+        assert_eq!(format_number(1234.56, "en-GB", 2), "1,234.56");
+        assert_eq!(format_number(1234.56, "de-DE", 2), "1.234,56");
+        assert_eq!(format_number(1234.56, "es-ES", 2), "1.234,56");
+        assert_eq!(format_number(1234.56, "fr-FR", 2), "1 234,56");
+
+        // Underscore locale variant and large numbers
+        assert_eq!(format_number(1234567.89, "de_DE", 2), "1.234.567,89");
+        // Unknown locale falls back to en-style separators
+        assert_eq!(format_number(1234.56, "xx-YY", 2), "1,234.56");
+
+        // Negative values and zero decimals
+        assert_eq!(format_number(-1234.56, "en-US", 2), "-1,234.56");
+        assert_eq!(format_number(-1234.56, "de-DE", 2), "-1.234,56");
+        assert_eq!(format_number(-1234.56, "fr-FR", 2), "-1 234,56");
+        assert_eq!(format_number(1234.0, "en-US", 0), "1,234");
+        assert_eq!(format_number(-0.0, "en-US", 2), "0.00");
+        assert_eq!(format_number(-0.001, "en-US", 2), "0.00");
+        assert_eq!(format_number(999.5, "fr-FR", 2), "999,50");
+
+        // Non-finite floats
+        assert_eq!(format_number(f64::NAN, "en-US", 2), "NaN");
+        assert_eq!(format_number(f64::INFINITY, "en-US", 2), "inf");
+        assert_eq!(format_number(f64::NEG_INFINITY, "en-US", 2), "-inf");
+    }
+
+    #[test]
+    fn test_format_currency_symbols_jpy_and_fallbacks() {
+        assert_eq!(format_currency(1234.56, "USD", "en-US"), "$1,234.56");
+        assert_eq!(format_currency(1234.56, "eur", "de-DE"), "€1.234,56");
+        assert_eq!(format_currency(1234.5, "GBP", "en-GB"), "£1,234.50");
+        assert_eq!(format_currency(1234.56, "EUR", "fr-FR"), "€1 234,56");
+
+        // JPY uses 0 decimals
+        assert_eq!(format_currency(1234.0, "JPY", "en-US"), "¥1,234");
+        assert_eq!(format_currency(1235.6, "jpy", "de-DE"), "¥1.236");
+        assert_eq!(format_currency(-1234.0, "JPY", "en-US"), "-¥1,234");
+
+        // Fallback to ISO code + space
+        assert_eq!(format_currency(99.5, "cad", "en-US"), "CAD 99.50");
+        assert_eq!(format_currency(-42.1, "CHF", "de-DE"), "-CHF 42,10");
+
+        // Negative zero and non-finite
+        assert_eq!(format_currency(-12.34, "USD", "en-US"), "-$12.34");
+        assert_eq!(format_currency(-0.0, "USD", "en-US"), "$0.00");
+        assert_eq!(format_currency(f64::NAN, "USD", "en-US"), "$NaN");
+        assert_eq!(format_currency(f64::NEG_INFINITY, "USD", "en-US"), "-$inf");
+    }
+
+    #[test]
+    fn test_convert_timezone_offset_valid_and_invalid() {
+        assert_eq!(
+            convert_timezone_offset(0, 0).unwrap(),
+            "1970-01-01T00:00:00+00:00"
+        );
+        assert_eq!(
+            convert_timezone_offset(0, 330).unwrap(),
+            "1970-01-01T05:30:00+05:30"
+        );
+        assert_eq!(
+            convert_timezone_offset(0, -300).unwrap(),
+            "1969-12-31T19:00:00-05:00"
+        );
+        // Boundary offsets
+        assert_eq!(
+            convert_timezone_offset(0, 14 * 60).unwrap(),
+            "1970-01-01T14:00:00+14:00"
+        );
+        assert_eq!(
+            convert_timezone_offset(0, -14 * 60).unwrap(),
+            "1969-12-31T10:00:00-14:00"
+        );
+
+        // Invalid offsets
+        assert!(convert_timezone_offset(0, 14 * 60 + 1).is_err());
+        assert!(convert_timezone_offset(0, -14 * 60 - 1).is_err());
+        assert!(convert_timezone_offset(0, 2000).is_err());
+
+        // Out-of-range timestamp
+        assert!(convert_timezone_offset(i64::MAX, 0).is_err());
+    }
+
+    #[test]
+    fn test_error_catalog_all_codes_locales_and_fallback() {
+        let codes = [
+            "ERR_TABLE_NOT_FOUND",
+            "ERR_SYNTAX",
+            "ERR_PERMISSION_DENIED",
+            "ERR_TIMEOUT",
+            "ERR_CONSTRAINT_VIOLATION",
+        ];
+
+        for code in codes {
+            let en = ErrorCatalog::translate(code, "en");
+            assert!(!en.is_empty());
+            // Regional prefix matches base language
+            assert_eq!(ErrorCatalog::translate(code, "en-US"), en);
+            assert_eq!(ErrorCatalog::translate(code, "en_GB"), en);
+
+            // Unsupported locales fall back to en
+            assert_eq!(ErrorCatalog::translate(code, "pt-BR"), en);
+            assert_eq!(ErrorCatalog::translate(code, ""), en);
+            assert_eq!(ErrorCatalog::translate(code, "unknown"), en);
+
+            // All non-English locales return distinct localized strings
+            for loc in ["es-ES", "fr-FR", "de-DE", "ja-JP", "zh-CN"] {
+                let translated = ErrorCatalog::translate(code, loc);
+                assert!(!translated.is_empty());
+                assert_ne!(translated, en, "expected {loc} translation for {code}");
+            }
+        }
+
+        // Spot-check specific translations
+        assert_eq!(
+            ErrorCatalog::translate("ERR_TABLE_NOT_FOUND", "es-MX"),
+            "Tabla no encontrada"
+        );
+        assert_eq!(
+            ErrorCatalog::translate("ERR_SYNTAX", "fr"),
+            "Erreur de syntaxe"
+        );
+        assert_eq!(
+            ErrorCatalog::translate("ERR_PERMISSION_DENIED", "de-AT"),
+            "Zugriff verweigert"
+        );
+        assert_eq!(
+            ErrorCatalog::translate("ERR_TIMEOUT", "ja"),
+            "タイムアウトしました"
+        );
+        assert_eq!(
+            ErrorCatalog::translate("ERR_CONSTRAINT_VIOLATION", "zh_TW"),
+            "违反约束"
+        );
+
+        // Unknown error code fallback
+        assert_eq!(ErrorCatalog::translate("ERR_OTHER", "en"), "Unknown error");
+        assert_eq!(
+            ErrorCatalog::translate("ERR_OTHER", "it-IT"),
+            "Unknown error"
+        );
+        assert_eq!(
+            ErrorCatalog::translate("ERR_OTHER", "fr-FR"),
+            "Erreur inconnue"
+        );
     }
 }

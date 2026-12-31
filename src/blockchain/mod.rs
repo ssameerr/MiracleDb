@@ -1,6 +1,9 @@
 //! Blockchain Module - Immutable audit trails and hash chains
 
 pub mod audit_log;
+pub mod merkle_dag;
+
+pub use merkle_dag::{DagNode, MerkleDag};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

@@ -109,7 +109,7 @@ impl QueryResult {
         self.rows.first()
     }
 
-    pub fn iter(&self) -> std::slice::Iter<Row> {
+    pub fn iter(&self) -> std::slice::Iter<'_, Row> {
         self.rows.iter()
     }
 }
@@ -487,6 +487,67 @@ impl Default for Transaction {
     }
 }
 
+/// Embedded database backed by the real [`crate::engine::MiracleEngine`] (DataFusion + Arrow).
+pub struct EmbeddedEngineDb {
+    engine: Arc<crate::engine::MiracleEngine>,
+}
+
+impl EmbeddedEngineDb {
+    /// Open an isolated embedded engine backed by a unique temporary directory.
+    pub async fn open_memory() -> Result<Self, String> {
+        let dir = std::env::temp_dir().join(format!("miracledb_embedded_{}", uuid::Uuid::new_v4()));
+        Self::open(dir).await
+    }
+
+    /// Open an embedded engine storing state under `data_dir`.
+    pub async fn open(data_dir: impl AsRef<std::path::Path>) -> Result<Self, String> {
+        let config = crate::engine::EngineConfig {
+            data_dir: data_dir.as_ref().to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let engine = crate::engine::MiracleEngine::with_config(config)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            engine: Arc::new(engine),
+        })
+    }
+
+    /// Execute a SQL query and return raw Arrow record batches.
+    pub async fn query_batches(
+        &self,
+        sql: &str,
+    ) -> Result<Vec<arrow::record_batch::RecordBatch>, String> {
+        let df = self.engine.query(sql).await.map_err(|e| e.to_string())?;
+        df.collect().await.map_err(|e| e.to_string())
+    }
+
+    /// Execute a SQL query and serialize rows as JSON values.
+    pub async fn query_json(&self, sql: &str) -> Result<Vec<serde_json::Value>, String> {
+        let batches = self.query_batches(sql).await?;
+        let refs: Vec<&arrow::record_batch::RecordBatch> =
+            batches.iter().filter(|b| b.num_rows() > 0).collect();
+        if refs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut buf = Vec::new();
+        let mut writer = arrow::json::ArrayWriter::new(&mut buf);
+        writer.write_batches(&refs).map_err(|e| e.to_string())?;
+        writer.finish().map_err(|e| e.to_string())?;
+        serde_json::from_slice(&buf).map_err(|e| e.to_string())
+    }
+
+    /// List all tables registered in the underlying engine catalog.
+    pub async fn list_tables(&self) -> Vec<String> {
+        self.engine.list_tables().await
+    }
+
+    /// Return a reference to the underlying [`crate::engine::MiracleEngine`].
+    pub fn engine(&self) -> &Arc<crate::engine::MiracleEngine> {
+        &self.engine
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -542,5 +603,46 @@ mod tests {
 
         let result = db.query("SELECT * FROM t").await.unwrap();
         assert_eq!(result.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_embedded_engine_db_runs_real_sql() {
+        use arrow::array::{Int64Array, StringArray};
+        use arrow::datatypes::{DataType, Field, Schema};
+        use arrow::record_batch::RecordBatch;
+        use datafusion::datasource::MemTable;
+        use tempfile::TempDir;
+
+        let temp_dir = TempDir::new().unwrap();
+        let db = EmbeddedEngineDb::open(temp_dir.path()).await.unwrap();
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("name", DataType::Utf8, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int64Array::from(vec![1, 2])),
+                Arc::new(StringArray::from(vec!["Alice", "Bob"])),
+            ],
+        )
+        .unwrap();
+        let table = MemTable::try_new(schema, vec![vec![batch]]).unwrap();
+        db.engine()
+            .ctx
+            .register_table("users", Arc::new(table))
+            .unwrap();
+
+        let tables = db.list_tables().await;
+        assert!(tables.contains(&"users".to_string()));
+
+        let rows = db
+            .query_json("SELECT id, name FROM users WHERE id = 2 ORDER BY id")
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], 2);
+        assert_eq!(rows[0]["name"], "Bob");
     }
 }
