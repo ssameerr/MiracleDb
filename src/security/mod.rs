@@ -9,6 +9,7 @@
 pub mod ad;
 pub mod apikey;
 pub mod encryption;
+pub mod ids_watermark;
 pub mod masking;
 pub mod mtls;
 pub mod pqc;
@@ -18,6 +19,7 @@ pub mod rbac;
 pub use ad::*;
 pub use apikey::*;
 pub use encryption::*;
+pub use ids_watermark::*;
 pub use masking::*;
 pub use mtls::*;
 pub use pqc::*;

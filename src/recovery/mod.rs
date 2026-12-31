@@ -13,7 +13,9 @@ pub use shamir::{
     SocialRecoveryConfig,
 };
 
+use crate::wal::{WalManager, WalRecordType};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use tokio::sync::RwLock;
 
@@ -214,6 +216,76 @@ impl Default for RecoveryManager {
     }
 }
 
+/// Summary of a point-in-time WAL replay up to `target_timestamp`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PitrReplayReport {
+    pub target_timestamp: i64,
+    pub records_scanned: usize,
+    pub records_applied: usize,
+    pub committed_xids: Vec<u64>,
+    pub aborted_xids: Vec<u64>,
+}
+
+/// Replay WAL segments from `wal_dir` up to and including `target_timestamp`.
+///
+/// Records strictly after `target_timestamp` are scanned for accounting but not applied.
+/// Any transaction seen within the cutoff without a corresponding `Commit` record
+/// (or with an explicit `Abort` record) is reported in `aborted_xids`.
+pub async fn replay_wal_to_timestamp(
+    wal_dir: &std::path::Path,
+    target_timestamp: i64,
+) -> Result<PitrReplayReport, String> {
+    if !wal_dir.exists() {
+        return Err(format!("WAL directory does not exist: {}", wal_dir.display()));
+    }
+
+    let wal = WalManager::new(wal_dir.to_path_buf());
+    let records = wal.replay().await?;
+
+    let records_scanned = records.len();
+    let mut records_applied = 0usize;
+    let mut seen_xids = BTreeSet::new();
+    let mut committed = BTreeSet::new();
+    let mut explicitly_aborted = BTreeSet::new();
+
+    for record in records {
+        if record.timestamp > target_timestamp {
+            continue;
+        }
+        records_applied += 1;
+
+        match record.record_type {
+            WalRecordType::Commit => {
+                committed.insert(record.xid);
+                explicitly_aborted.remove(&record.xid);
+            }
+            WalRecordType::Abort => {
+                explicitly_aborted.insert(record.xid);
+                committed.remove(&record.xid);
+            }
+            WalRecordType::Checkpoint | WalRecordType::Standby if record.xid == 0 => {}
+            _ => {
+                seen_xids.insert(record.xid);
+            }
+        }
+    }
+
+    let mut aborted = explicitly_aborted;
+    for xid in seen_xids {
+        if !committed.contains(&xid) {
+            aborted.insert(xid);
+        }
+    }
+
+    Ok(PitrReplayReport {
+        target_timestamp,
+        records_scanned,
+        records_applied,
+        committed_xids: committed.into_iter().collect(),
+        aborted_xids: aborted.into_iter().collect(),
+    })
+}
+
 #[cfg(test)]
 mod backup_tests {
     use super::*;
@@ -269,5 +341,109 @@ mod backup_tests {
         let mgr2 = BackupManager::new(dir.path().to_str().unwrap());
         let snaps = mgr2.list_snapshots("test_db").await.unwrap();
         assert!(snaps.iter().any(|s| s.id == snap.id));
+    }
+
+    #[tokio::test]
+    async fn test_replay_wal_to_timestamp_pitr_cutoff() {
+        use crate::wal::WalRecord;
+        use std::io::Write;
+
+        let wal_dir = TempDir::new().unwrap();
+        let seg_path = wal_dir.path().join("000000010000000000000000");
+        let mut file = std::fs::File::create(&seg_path).unwrap();
+
+        let records = vec![
+            // xid 1: committed before cutoff
+            WalRecord {
+                lsn: 0,
+                prev_lsn: 0,
+                xid: 1,
+                record_type: WalRecordType::Insert,
+                data: b"row1".to_vec(),
+                timestamp: 100,
+            },
+            WalRecord {
+                lsn: 1,
+                prev_lsn: 0,
+                xid: 1,
+                record_type: WalRecordType::Commit,
+                data: Vec::new(),
+                timestamp: 150,
+            },
+            // xid 2: explicitly aborted at exact cutoff (inclusive)
+            WalRecord {
+                lsn: 2,
+                prev_lsn: 1,
+                xid: 2,
+                record_type: WalRecordType::Update,
+                data: b"row2".to_vec(),
+                timestamp: 180,
+            },
+            WalRecord {
+                lsn: 3,
+                prev_lsn: 2,
+                xid: 2,
+                record_type: WalRecordType::Abort,
+                data: Vec::new(),
+                timestamp: 200,
+            },
+            // xid 3: started before cutoff, committed AFTER cutoff -> treated as aborted/uncommitted
+            WalRecord {
+                lsn: 4,
+                prev_lsn: 3,
+                xid: 3,
+                record_type: WalRecordType::Insert,
+                data: b"row3".to_vec(),
+                timestamp: 190,
+            },
+            // Checkpoint with xid 0 at cutoff should not pollute XID lists
+            WalRecord {
+                lsn: 5,
+                prev_lsn: 4,
+                xid: 0,
+                record_type: WalRecordType::Checkpoint,
+                data: Vec::new(),
+                timestamp: 200,
+            },
+            WalRecord {
+                lsn: 6,
+                prev_lsn: 5,
+                xid: 3,
+                record_type: WalRecordType::Commit,
+                data: Vec::new(),
+                timestamp: 250,
+            },
+            // xid 4: entirely after cutoff
+            WalRecord {
+                lsn: 7,
+                prev_lsn: 6,
+                xid: 4,
+                record_type: WalRecordType::Insert,
+                data: b"row4".to_vec(),
+                timestamp: 300,
+            },
+            WalRecord {
+                lsn: 8,
+                prev_lsn: 7,
+                xid: 4,
+                record_type: WalRecordType::Commit,
+                data: Vec::new(),
+                timestamp: 310,
+            },
+        ];
+
+        for rec in &records {
+            let encoded = bincode::serialize(rec).unwrap();
+            file.write_all(&encoded).unwrap();
+        }
+        file.sync_data().unwrap();
+        drop(file);
+
+        let report = replay_wal_to_timestamp(wal_dir.path(), 200).await.unwrap();
+        assert_eq!(report.target_timestamp, 200);
+        assert_eq!(report.records_scanned, 9);
+        assert_eq!(report.records_applied, 6);
+        assert_eq!(report.committed_xids, vec![1]);
+        assert_eq!(report.aborted_xids, vec![2, 3]);
     }
 }

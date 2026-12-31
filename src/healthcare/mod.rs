@@ -2,6 +2,7 @@ use chrono::Datelike;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub mod clinical;
 pub mod dicom;
 pub mod fhir;
 pub use fhir::{FhirResourceStore, Hl7Message, Observation};

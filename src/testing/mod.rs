@@ -3,7 +3,9 @@ pub mod chaos;
 pub mod feature_coverage;
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -497,6 +499,463 @@ impl TestDataGenerator {
     }
 }
 
+/// Difference report returned when a JSON snapshot assertion fails.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SnapshotDiff {
+    pub name: String,
+    pub path: PathBuf,
+    pub diffs: Vec<String>,
+    pub expected: serde_json::Value,
+    pub actual: serde_json::Value,
+}
+
+impl fmt::Display for SnapshotDiff {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(
+            f,
+            "Snapshot '{}' mismatch ({}):",
+            self.name,
+            self.path.display()
+        )?;
+        for diff in &self.diffs {
+            writeln!(f, "  - {}", diff)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for SnapshotDiff {}
+
+/// Golden-file JSON snapshot tester with canonical key ordering and JSON-path diffs.
+#[derive(Clone, Debug)]
+pub struct SnapshotTester {
+    snapshot_dir: PathBuf,
+}
+
+impl SnapshotTester {
+    /// Create a new snapshot tester storing golden files under `snapshot_dir`.
+    pub fn new(snapshot_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            snapshot_dir: snapshot_dir.into(),
+        }
+    }
+
+    /// Resolve the golden file path for a snapshot name.
+    pub fn snapshot_path(&self, name: &str) -> PathBuf {
+        let filename = if name.ends_with(".json") {
+            name.to_string()
+        } else {
+            format!("{}.json", name)
+        };
+        self.snapshot_dir.join(filename)
+    }
+
+    /// Compare `actual` against the stored canonical JSON golden file for `name`.
+    ///
+    /// - If the golden file does not exist yet, it is created and `Ok(())` is returned.
+    /// - If `update` is `true`, the golden file is overwritten with canonical `actual` and `Ok(())` is returned.
+    /// - Otherwise, exact JSON-path diffs are computed and returned in `Err(SnapshotDiff)` on mismatch.
+    pub fn assert_matches(
+        &self,
+        name: &str,
+        actual: &serde_json::Value,
+        update: bool,
+    ) -> Result<(), SnapshotDiff> {
+        let path = self.snapshot_path(name);
+        let canonical_actual = canonicalize_json(actual);
+
+        if update || !path.exists() {
+            write_canonical_snapshot(&path, &canonical_actual).map_err(|err| SnapshotDiff {
+                name: name.to_string(),
+                path: path.clone(),
+                diffs: vec![format!("Failed to write snapshot: {}", err)],
+                expected: serde_json::Value::Null,
+                actual: canonical_actual.clone(),
+            })?;
+            return Ok(());
+        }
+
+        let raw = std::fs::read_to_string(&path).map_err(|err| SnapshotDiff {
+            name: name.to_string(),
+            path: path.clone(),
+            diffs: vec![format!("Failed to read snapshot: {}", err)],
+            expected: serde_json::Value::Null,
+            actual: canonical_actual.clone(),
+        })?;
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|err| SnapshotDiff {
+                name: name.to_string(),
+                path: path.clone(),
+                diffs: vec![format!("Failed to parse snapshot JSON: {}", err)],
+                expected: serde_json::Value::Null,
+                actual: canonical_actual.clone(),
+            })?;
+
+        let canonical_expected = canonicalize_json(&parsed);
+        let mut diffs = Vec::new();
+        collect_json_diffs("$", &canonical_expected, &canonical_actual, &mut diffs);
+
+        if diffs.is_empty() {
+            Ok(())
+        } else {
+            Err(SnapshotDiff {
+                name: name.to_string(),
+                path,
+                diffs,
+                expected: canonical_expected,
+                actual: canonical_actual,
+            })
+        }
+    }
+}
+
+fn canonicalize_json(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut sorted: BTreeMap<&String, serde_json::Value> = BTreeMap::new();
+            for (k, v) in map {
+                sorted.insert(k, canonicalize_json(v));
+            }
+            let mut out = serde_json::Map::new();
+            for (k, v) in sorted {
+                out.insert(k.clone(), v);
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(canonicalize_json).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+fn write_canonical_snapshot(path: &std::path::Path, value: &serde_json::Value) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let pretty = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    std::fs::write(path, format!("{}\n", pretty)).map_err(|e| e.to_string())
+}
+
+fn format_object_path(base: &str, key: &str) -> String {
+    let is_ident = !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if is_ident {
+        format!("{}.{}", base, key)
+    } else {
+        format!("{}[{:?}]", base, key)
+    }
+}
+
+fn collect_json_diffs(
+    path: &str,
+    expected: &serde_json::Value,
+    actual: &serde_json::Value,
+    diffs: &mut Vec<String>,
+) {
+    if expected == actual {
+        return;
+    }
+
+    match (expected, actual) {
+        (serde_json::Value::Object(exp_map), serde_json::Value::Object(act_map)) => {
+            let mut keys: Vec<&String> = exp_map.keys().chain(act_map.keys()).collect();
+            keys.sort();
+            keys.dedup();
+            for key in keys {
+                let child_path = format_object_path(path, key);
+                match (exp_map.get(key), act_map.get(key)) {
+                    (Some(ev), Some(av)) => collect_json_diffs(&child_path, ev, av, diffs),
+                    (Some(ev), None) => diffs.push(format!(
+                        "{}: missing key (expected {})",
+                        child_path, ev
+                    )),
+                    (None, Some(av)) => diffs.push(format!(
+                        "{}: unexpected key (got {})",
+                        child_path, av
+                    )),
+                    (None, None) => {}
+                }
+            }
+        }
+        (serde_json::Value::Array(exp_arr), serde_json::Value::Array(act_arr)) => {
+            if exp_arr.len() != act_arr.len() {
+                diffs.push(format!(
+                    "{}: array length expected {}, got {}",
+                    path,
+                    exp_arr.len(),
+                    act_arr.len()
+                ));
+            }
+            let min_len = exp_arr.len().min(act_arr.len());
+            for i in 0..min_len {
+                let child_path = format!("{}[{}]", path, i);
+                collect_json_diffs(&child_path, &exp_arr[i], &act_arr[i], diffs);
+            }
+            if exp_arr.len() > min_len {
+                for (i, ev) in exp_arr.iter().enumerate().skip(min_len) {
+                    diffs.push(format!(
+                        "{}[{}]: missing element (expected {})",
+                        path, i, ev
+                    ));
+                }
+            } else if act_arr.len() > min_len {
+                for (i, av) in act_arr.iter().enumerate().skip(min_len) {
+                    diffs.push(format!(
+                        "{}[{}]: unexpected element (got {})",
+                        path, i, av
+                    ));
+                }
+            }
+        }
+        _ => {
+            diffs.push(format!("{}: expected {}, got {}", path, expected, actual));
+        }
+    }
+}
+
+/// Result of a deterministic property-based test run.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PropertyResult<T> {
+    pub passed: bool,
+    pub seed: u64,
+    pub iterations_run: usize,
+    pub counterexample: Option<T>,
+    pub shrunk_counterexample: Option<T>,
+    pub shrink_steps: usize,
+}
+
+/// Deterministic SplitMix64 PRNG helper for property-based testing.
+struct SplitMix64 {
+    state: u64,
+}
+
+impl SplitMix64 {
+    fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn gen_range_i64(&mut self, min: i64, max: i64) -> i64 {
+        let span = (max as i128 - min as i128) as u128 + 1;
+        let v = if span > (u64::MAX as u128) {
+            let hi = (self.next_u64() as u128) << 64;
+            let lo = self.next_u64() as u128;
+            (hi | lo) % span
+        } else {
+            (self.next_u64() as u128) % span
+        };
+        (min as i128 + v as i128) as i64
+    }
+
+    fn gen_usize(&mut self, max_inclusive: usize) -> usize {
+        if max_inclusive == 0 {
+            0
+        } else {
+            (self.next_u64() as usize) % (max_inclusive + 1)
+        }
+    }
+}
+
+/// Deterministic property-based test runner with counterexample shrinking.
+pub struct PropertyRunner;
+
+impl PropertyRunner {
+    /// Check an `i64` invariant over `iterations` pseudo-random inputs in `[min, max]`.
+    ///
+    /// On failure, shrinks the counterexample toward `0` (clamped to `[min, max]`) using
+    /// binary search.
+    pub fn check_i64<F>(
+        seed: u64,
+        iterations: usize,
+        min: i64,
+        max: i64,
+        mut predicate: F,
+    ) -> PropertyResult<i64>
+    where
+        F: FnMut(i64) -> bool,
+    {
+        assert!(
+            min <= max,
+            "PropertyRunner::check_i64 requires min ({}) <= max ({})",
+            min,
+            max
+        );
+
+        let mut rng = SplitMix64::new(seed);
+        for i in 0..iterations {
+            let candidate = rng.gen_range_i64(min, max);
+            if !predicate(candidate) {
+                let (shrunk, shrink_steps) = shrink_i64(candidate, min, max, &mut predicate);
+                return PropertyResult {
+                    passed: false,
+                    seed,
+                    iterations_run: i + 1,
+                    counterexample: Some(candidate),
+                    shrunk_counterexample: Some(shrunk),
+                    shrink_steps,
+                };
+            }
+        }
+
+        PropertyResult {
+            passed: true,
+            seed,
+            iterations_run: iterations,
+            counterexample: None,
+            shrunk_counterexample: None,
+            shrink_steps: 0,
+        }
+    }
+
+    /// Check a string invariant over `iterations` pseudo-random ASCII strings of length `0..=max_len`.
+    ///
+    /// On failure, shrinks the counterexample toward a shorter string via binary prefix search
+    /// followed by linear single-character removal.
+    pub fn check_string<F>(
+        seed: u64,
+        iterations: usize,
+        max_len: usize,
+        mut predicate: F,
+    ) -> PropertyResult<String>
+    where
+        F: FnMut(&str) -> bool,
+    {
+        const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_-";
+        let mut rng = SplitMix64::new(seed);
+
+        for i in 0..iterations {
+            let len = rng.gen_usize(max_len);
+            let mut candidate = String::with_capacity(len);
+            for _ in 0..len {
+                let idx = (rng.next_u64() as usize) % ALPHABET.len();
+                candidate.push(ALPHABET[idx] as char);
+            }
+
+            if !predicate(&candidate) {
+                let (shrunk, shrink_steps) = shrink_string(&candidate, &mut predicate);
+                return PropertyResult {
+                    passed: false,
+                    seed,
+                    iterations_run: i + 1,
+                    counterexample: Some(candidate),
+                    shrunk_counterexample: Some(shrunk),
+                    shrink_steps,
+                };
+            }
+        }
+
+        PropertyResult {
+            passed: true,
+            seed,
+            iterations_run: iterations,
+            counterexample: None,
+            shrunk_counterexample: None,
+            shrink_steps: 0,
+        }
+    }
+}
+
+fn shrink_i64<F>(failing: i64, min: i64, max: i64, predicate: &mut F) -> (i64, usize)
+where
+    F: FnMut(i64) -> bool,
+{
+    let target = 0_i64.clamp(min, max);
+    if failing == target {
+        return (target, 0);
+    }
+
+    let mut steps = 1;
+    if !predicate(target) {
+        return (target, steps);
+    }
+
+    let mut lo = target as i128;
+    let mut hi = failing as i128;
+    while (hi - lo).abs() > 1 {
+        let mid = lo + (hi - lo) / 2;
+        let mid_val = mid as i64;
+        steps += 1;
+        if !predicate(mid_val) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+
+    (hi as i64, steps)
+}
+
+fn shrink_string<F>(failing: &str, predicate: &mut F) -> (String, usize)
+where
+    F: FnMut(&str) -> bool,
+{
+    if failing.is_empty() {
+        return (String::new(), 0);
+    }
+
+    let mut steps = 1;
+    if !predicate("") {
+        return (String::new(), steps);
+    }
+
+    // Phase 1: Binary search on prefix length.
+    let chars: Vec<char> = failing.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        let prefix: String = chars[..mid].iter().collect();
+        steps += 1;
+        if !predicate(&prefix) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let mut best: String = chars[..hi].iter().collect();
+
+    // Phase 2: Linear single-character deletion pass (bounded for large inputs).
+    if best.chars().count() <= 128 {
+        loop {
+            let best_chars: Vec<char> = best.chars().collect();
+            if best_chars.len() <= 1 {
+                break;
+            }
+            let mut shrank = false;
+            for remove_idx in 0..best_chars.len() {
+                let candidate: String = best_chars
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, _)| *idx != remove_idx)
+                    .map(|(_, c)| *c)
+                    .collect();
+                steps += 1;
+                if !predicate(&candidate) {
+                    best = candidate;
+                    shrank = true;
+                    break;
+                }
+            }
+            if !shrank {
+                break;
+            }
+        }
+    }
+
+    (best, steps)
+}
+
 async fn exec_sql_collect(
     engine: &crate::engine::MiracleEngine,
     sql: &str,
@@ -701,5 +1160,101 @@ mod tests {
         assert!(!res2.passed);
         assert!(res2.error.as_deref().unwrap_or("").contains("Setup failed"));
         assert!(engine.query("SELECT * FROM temp_setup_fail").await.is_err());
+    }
+
+    #[test]
+    fn test_snapshot_tester_create_match_mismatch_update() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let tester = SnapshotTester::new(dir.path());
+
+        let initial = serde_json::json!({
+            "z": 1,
+            "a": { "name": "alpha", "items": [10, 20] }
+        });
+
+        // Create golden file when missing
+        assert!(tester.assert_matches("report", &initial, false).is_ok());
+        let golden_path = tester.snapshot_path("report");
+        assert!(golden_path.exists());
+
+        // Verify canonical key ordering on disk
+        let raw = std::fs::read_to_string(&golden_path).unwrap();
+        let a_pos = raw.find("\"a\"").unwrap();
+        let z_pos = raw.find("\"z\"").unwrap();
+        assert!(a_pos < z_pos, "snapshot keys should be canonically sorted");
+
+        // Match equivalent object with different key order
+        let reordered = serde_json::json!({
+            "a": { "items": [10, 20], "name": "alpha" },
+            "z": 1
+        });
+        assert!(tester.assert_matches("report", &reordered, false).is_ok());
+
+        // Mismatch reports exact JSON-path diffs
+        let modified = serde_json::json!({
+            "a": { "name": "beta", "items": [10, 99, 30] },
+            "extra": true
+        });
+        let diff = tester
+            .assert_matches("report", &modified, false)
+            .unwrap_err();
+        assert_eq!(diff.name, "report");
+        assert!(diff.diffs.iter().any(|d| d.contains("$.a.name")));
+        assert!(diff.diffs.iter().any(|d| d.contains("$.a.items[1]")));
+        assert!(diff.diffs.iter().any(|d| d.contains("$.a.items[2]")));
+        assert!(diff.diffs.iter().any(|d| d.contains("$.z")));
+        assert!(diff.diffs.iter().any(|d| d.contains("$.extra")));
+
+        // Update overwrites golden file and subsequent match passes
+        assert!(tester.assert_matches("report", &modified, true).is_ok());
+        assert!(tester.assert_matches("report", &modified, false).is_ok());
+    }
+
+    #[test]
+    fn test_property_runner_i64_pass_and_shrink() {
+        let pass = PropertyRunner::check_i64(42, 200, -100, 100, |x| (-100..=100).contains(&x));
+        assert!(pass.passed);
+        assert_eq!(pass.iterations_run, 200);
+        assert_eq!(pass.counterexample, None);
+        assert_eq!(pass.shrunk_counterexample, None);
+
+        // Failing invariant: x < 50 should shrink precisely to 50
+        let fail_pos = PropertyRunner::check_i64(7, 500, -1000, 1000, |x| x < 50);
+        assert!(!fail_pos.passed);
+        assert!(fail_pos.counterexample.unwrap() >= 50);
+        assert_eq!(fail_pos.shrunk_counterexample, Some(50));
+        assert!(fail_pos.shrink_steps > 0);
+
+        // Negative side invariant: x > -50 should shrink precisely to -50
+        let fail_neg = PropertyRunner::check_i64(99, 500, -1000, 1000, |x| x > -50);
+        assert!(!fail_neg.passed);
+        assert!(fail_neg.counterexample.unwrap() <= -50);
+        assert_eq!(fail_neg.shrunk_counterexample, Some(-50));
+
+        // Deterministic replay with same seed
+        let fail_pos_repeat = PropertyRunner::check_i64(7, 500, -1000, 1000, |x| x < 50);
+        assert_eq!(fail_pos, fail_pos_repeat);
+    }
+
+    #[test]
+    fn test_property_runner_string_pass_and_shrink() {
+        let pass = PropertyRunner::check_string(123, 200, 32, |s| s.len() <= 32 && s.is_ascii());
+        assert!(pass.passed);
+        assert_eq!(pass.iterations_run, 200);
+        assert_eq!(pass.counterexample, None);
+
+        // Length invariant: should shrink to exact minimal failing length 6
+        let fail_len = PropertyRunner::check_string(123, 500, 40, |s| s.len() <= 5);
+        assert!(!fail_len.passed);
+        let original = fail_len.counterexample.unwrap();
+        let shrunk = fail_len.shrunk_counterexample.unwrap();
+        assert!(original.len() > 5);
+        assert_eq!(shrunk.len(), 6);
+        assert!(fail_len.shrink_steps > 0);
+
+        // Content invariant: must not contain 'a' should shrink to "a"
+        let fail_char = PropertyRunner::check_string(55, 500, 30, |s| !s.contains('a'));
+        assert!(!fail_char.passed);
+        assert_eq!(fail_char.shrunk_counterexample.as_deref(), Some("a"));
     }
 }
