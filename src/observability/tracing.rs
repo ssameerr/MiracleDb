@@ -10,6 +10,7 @@ use opentelemetry_sdk::{
     trace::{self, RandomIdGenerator, Sampler},
     Resource,
 };
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -40,6 +41,46 @@ impl TraceContext {
 impl Default for TraceContext {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+const OTEL_SUBSCRIBER_BRIDGE_STATUS: &str = "disabled (tracing-opentelemetry crate not linked)";
+
+fn default_subscriber_bridge() -> &'static str {
+    OTEL_SUBSCRIBER_BRIDGE_STATUS
+}
+
+/// Runtime OpenTelemetry configuration and subscriber bridge status.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OtelStatus {
+    pub endpoint: String,
+    pub enabled: bool,
+    pub service_name: String,
+    #[serde(skip_deserializing, default = "default_subscriber_bridge")]
+    pub subscriber_bridge: &'static str,
+}
+
+/// Inspect current OpenTelemetry environment configuration accurately without
+/// claiming an active `tracing_opentelemetry` subscriber bridge.
+pub fn otel_status() -> OtelStatus {
+    let endpoint =
+        std::env::var("OTLP_ENDPOINT").unwrap_or_else(|_| "http://localhost:4317".to_string());
+    let enabled = std::env::var("OTEL_ENABLED")
+        .map(|v| {
+            let trimmed = v.trim();
+            trimmed.eq_ignore_ascii_case("true")
+                || trimmed == "1"
+                || trimmed.eq_ignore_ascii_case("yes")
+        })
+        .unwrap_or(false);
+    let service_name =
+        std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "miracledb".to_string());
+
+    OtelStatus {
+        endpoint,
+        enabled,
+        service_name,
+        subscriber_bridge: OTEL_SUBSCRIBER_BRIDGE_STATUS,
     }
 }
 
@@ -160,5 +201,27 @@ mod tests {
         let ctx = TraceContext::from_ids("trace-123".to_string(), "span-456".to_string());
         assert_eq!(ctx.trace_id, "trace-123");
         assert_eq!(ctx.span_id, "span-456");
+    }
+
+    #[test]
+    fn test_otel_status_reports_bridge_disabled() {
+        let status = otel_status();
+        assert!(!status.endpoint.is_empty());
+        assert!(!status.service_name.is_empty());
+        assert_eq!(
+            status.subscriber_bridge,
+            "disabled (tracing-opentelemetry crate not linked)"
+        );
+
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(
+            json["subscriber_bridge"],
+            "disabled (tracing-opentelemetry crate not linked)"
+        );
+        let round_trip: OtelStatus = serde_json::from_value(json).unwrap();
+        assert_eq!(round_trip.endpoint, status.endpoint);
+        assert_eq!(round_trip.enabled, status.enabled);
+        assert_eq!(round_trip.service_name, status.service_name);
+        assert_eq!(round_trip.subscriber_bridge, status.subscriber_bridge);
     }
 }

@@ -1,7 +1,8 @@
 use crate::api::auto::schema::TableSchema;
 use crate::docs::{
-    ApiInfo, BodyDoc, DocGenerator, EndpointDoc, ParameterDoc, ParameterLocation, PropertyDoc,
-    ResponseDoc, SchemaDoc,
+    generate_data_dictionary, generate_erd_mermaid, infer_foreign_keys, ApiInfo, BodyDoc,
+    DataDictionaryColumn, DataDictionaryTable, DocGenerator, EndpointDoc, ParameterDoc,
+    ParameterLocation, PropertyDoc, ResponseDoc, SchemaDoc,
 };
 use axum::{
     response::{Html, IntoResponse},
@@ -1192,6 +1193,75 @@ pub async fn openapi_json(
     Json(build_openapi_spec(engine.as_ref()).await)
 }
 
+async fn collect_data_dictionary_tables(
+    engine: &crate::engine::MiracleEngine,
+) -> Vec<DataDictionaryTable> {
+    let mut table_names = engine.list_tables().await;
+    table_names.sort();
+
+    let mut tables = Vec::with_capacity(table_names.len());
+    for table_name in table_names {
+        let Ok(table_schema) =
+            crate::api::auto::schema::discover_table_schema(&table_name, engine).await
+        else {
+            continue;
+        };
+
+        let columns = table_schema
+            .columns
+            .iter()
+            .map(|col| {
+                let foreign_key = table_schema
+                    .foreign_keys
+                    .iter()
+                    .find(|fk| fk.column == col.name)
+                    .map(|fk| format!("{}.{}", fk.referenced_table, fk.referenced_column));
+                let description = col
+                    .special_type
+                    .as_ref()
+                    .map(|special| format!("{:?}", special));
+                DataDictionaryColumn {
+                    name: col.name.clone(),
+                    data_type: col.data_type.clone(),
+                    nullable: col.nullable,
+                    primary_key: col.is_primary_key || table_schema.primary_key.contains(&col.name),
+                    foreign_key,
+                    description,
+                }
+            })
+            .collect();
+
+        tables.push(DataDictionaryTable {
+            name: table_name,
+            description: None,
+            columns,
+        });
+    }
+
+    tables
+}
+
+/// Serves the live Data Dictionary JSON for all registered tables.
+pub async fn data_dictionary(
+    Extension(engine): Extension<Arc<crate::engine::MiracleEngine>>,
+) -> impl IntoResponse {
+    let tables = collect_data_dictionary_tables(engine.as_ref()).await;
+    Json(generate_data_dictionary(&tables))
+}
+
+/// Serves a live Mermaid `erDiagram` (`text/plain`) with inferred FK links.
+pub async fn erd_diagram(
+    Extension(engine): Extension<Arc<crate::engine::MiracleEngine>>,
+) -> impl IntoResponse {
+    let tables = collect_data_dictionary_tables(engine.as_ref()).await;
+    let links = infer_foreign_keys(&tables);
+    let mermaid = generate_erd_mermaid(&tables, &links);
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        mermaid,
+    )
+}
+
 /// Serves the Swagger UI HTML
 pub async fn swagger_ui() -> impl IntoResponse {
     Html(
@@ -1372,5 +1442,88 @@ mod tests {
             spec["components"]["securitySchemes"]["bearerAuth"].is_object(),
             "components.securitySchemes.bearerAuth should be preserved"
         );
+    }
+
+    #[tokio::test]
+    async fn test_data_dictionary_and_erd_diagram_infer_foreign_keys() {
+        let temp_dir = TempDir::new().unwrap();
+        let engine = Arc::new(
+            MiracleEngine::with_config(EngineConfig {
+                data_dir: temp_dir.path().to_string_lossy().to_string(),
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+        );
+
+        let users_schema = Arc::new(ArrowSchema::new(vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("name", DataType::Utf8, false),
+        ]));
+        let users_batch = RecordBatch::try_new(
+            users_schema.clone(),
+            vec![
+                Arc::new(Int32Array::from(vec![1])),
+                Arc::new(StringArray::from(vec!["alice"])),
+            ],
+        )
+        .unwrap();
+        engine
+            .ctx
+            .register_table(
+                "users",
+                Arc::new(MemTable::try_new(users_schema, vec![vec![users_batch]]).unwrap()),
+            )
+            .unwrap();
+
+        let orders_schema = Arc::new(ArrowSchema::new(vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("user_id", DataType::Int32, false),
+        ]));
+        let orders_batch = RecordBatch::try_new(
+            orders_schema.clone(),
+            vec![
+                Arc::new(Int32Array::from(vec![10])),
+                Arc::new(Int32Array::from(vec![1])),
+            ],
+        )
+        .unwrap();
+        engine
+            .ctx
+            .register_table(
+                "orders",
+                Arc::new(MemTable::try_new(orders_schema, vec![vec![orders_batch]]).unwrap()),
+            )
+            .unwrap();
+
+        let dict_resp = data_dictionary(Extension(Arc::clone(&engine)))
+            .await
+            .into_response();
+        assert_eq!(dict_resp.status(), axum::http::StatusCode::OK);
+        let dict_bytes = axum::body::to_bytes(dict_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let dict_json: Value = serde_json::from_slice(&dict_bytes).unwrap();
+        assert_eq!(dict_json["table_count"], 2);
+        assert_eq!(dict_json["relationship_count"], 1);
+        assert_eq!(dict_json["relationships"][0]["from_table"], "orders");
+        assert_eq!(dict_json["relationships"][0]["from_column"], "user_id");
+        assert_eq!(dict_json["relationships"][0]["to_table"], "users");
+        assert_eq!(dict_json["relationships"][0]["to_column"], "id");
+
+        let erd_resp = erd_diagram(Extension(engine)).await.into_response();
+        assert_eq!(erd_resp.status(), axum::http::StatusCode::OK);
+        let ct = erd_resp
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(ct.starts_with("text/plain"));
+        let erd_bytes = axum::body::to_bytes(erd_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let erd_text = String::from_utf8(erd_bytes.to_vec()).unwrap();
+        assert!(erd_text.starts_with("erDiagram\n"));
+        assert!(erd_text.contains("users ||--o{ orders : \"user_id\""));
     }
 }

@@ -230,6 +230,80 @@ impl Exporter {
     }
 }
 
+/// Export a registered table directly from `MiracleEngine` into raw bytes and
+/// its HTTP content type.
+///
+/// Supports `Csv`, `Json`, `JsonLines`, and `Parquet`.
+pub async fn export_table_to_bytes(
+    engine: &crate::engine::MiracleEngine,
+    table: &str,
+    format: ExportFormat,
+) -> Result<(Vec<u8>, &'static str), String> {
+    let escaped_table = table.replace('"', "\"\"");
+    let sql = format!("SELECT * FROM \"{}\"", escaped_table);
+    let df = engine.query(&sql).await.map_err(|e| e.to_string())?;
+    let arrow_schema = std::sync::Arc::new(df.schema().as_arrow().clone());
+    let batches = df.collect().await.map_err(|e| e.to_string())?;
+    let schema = batches
+        .first()
+        .map(|b| b.schema())
+        .unwrap_or(arrow_schema);
+
+    match format {
+        ExportFormat::Csv => {
+            let mut buf = Vec::new();
+            {
+                let mut writer = arrow::csv::WriterBuilder::new()
+                    .with_header(true)
+                    .build(&mut buf);
+                if batches.is_empty() {
+                    let empty = arrow::record_batch::RecordBatch::new_empty(schema);
+                    writer.write(&empty).map_err(|e| e.to_string())?;
+                } else {
+                    for batch in &batches {
+                        writer.write(batch).map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+            Ok((buf, "text/csv; charset=utf-8"))
+        }
+        ExportFormat::Json => {
+            let mut buf = Vec::new();
+            let refs: Vec<&arrow::record_batch::RecordBatch> = batches.iter().collect();
+            {
+                let mut writer = arrow::json::ArrayWriter::new(&mut buf);
+                writer.write_batches(&refs).map_err(|e| e.to_string())?;
+                writer.finish().map_err(|e| e.to_string())?;
+            }
+            if buf.is_empty() {
+                buf.extend_from_slice(b"[]");
+            }
+            Ok((buf, "application/json"))
+        }
+        ExportFormat::JsonLines => {
+            let mut buf = Vec::new();
+            let refs: Vec<&arrow::record_batch::RecordBatch> = batches.iter().collect();
+            {
+                let mut writer = arrow::json::LineDelimitedWriter::new(&mut buf);
+                writer.write_batches(&refs).map_err(|e| e.to_string())?;
+                writer.finish().map_err(|e| e.to_string())?;
+            }
+            Ok((buf, "application/x-ndjson"))
+        }
+        ExportFormat::Parquet => {
+            let mut buf = Vec::new();
+            let mut writer = parquet::arrow::ArrowWriter::try_new(&mut buf, schema, None)
+                .map_err(|e| e.to_string())?;
+            for batch in &batches {
+                writer.write(batch).map_err(|e| e.to_string())?;
+            }
+            writer.close().map_err(|e| e.to_string())?;
+            Ok((buf, "application/vnd.apache.parquet"))
+        }
+        other => Err(format!("Unsupported export format: {:?}", other)),
+    }
+}
+
 /// Export job
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ExportJob {
@@ -273,5 +347,140 @@ mod tests {
         let rows = vec![serde_json::json!({"id": 1, "name": "Test"})];
         let sql = Exporter::to_sql(&rows, "users");
         assert!(sql.contains("INSERT INTO users"));
+    }
+
+    async fn setup_export_test_engine(table_name: &str) -> crate::engine::MiracleEngine {
+        use arrow::array::{Int32Array, StringArray};
+        use arrow::datatypes::{DataType, Field, Schema};
+        use arrow::record_batch::RecordBatch;
+        use datafusion::datasource::MemTable;
+        use std::sync::Arc;
+
+        let engine = crate::engine::MiracleEngine::new().await.unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("name", DataType::Utf8, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int32Array::from(vec![1, 2])),
+                Arc::new(StringArray::from(vec!["Alice", "Bob"])),
+            ],
+        )
+        .unwrap();
+        let table = MemTable::try_new(schema, vec![vec![batch]]).unwrap();
+        engine
+            .ctx
+            .register_table(table_name, Arc::new(table))
+            .unwrap();
+        engine
+    }
+
+    #[tokio::test]
+    async fn test_export_table_to_bytes_csv() {
+        let engine = setup_export_test_engine("export_csv_items").await;
+        let (bytes, content_type) =
+            export_table_to_bytes(&engine, "export_csv_items", ExportFormat::Csv)
+                .await
+                .unwrap();
+        assert_eq!(content_type, "text/csv; charset=utf-8");
+        let text = String::from_utf8(bytes).unwrap();
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("id,name"));
+        assert_eq!(lines.next(), Some("1,Alice"));
+        assert_eq!(lines.next(), Some("2,Bob"));
+    }
+
+    #[tokio::test]
+    async fn test_export_table_to_bytes_json() {
+        let engine = setup_export_test_engine("export_json_items").await;
+        let (bytes, content_type) =
+            export_table_to_bytes(&engine, "export_json_items", ExportFormat::Json)
+                .await
+                .unwrap();
+        assert_eq!(content_type, "application/json");
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let arr = parsed.as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["id"], 1);
+        assert_eq!(arr[0]["name"], "Alice");
+        assert_eq!(arr[1]["id"], 2);
+        assert_eq!(arr[1]["name"], "Bob");
+    }
+
+    #[tokio::test]
+    async fn test_export_table_to_bytes_jsonlines() {
+        let engine = setup_export_test_engine("export_ndjson_items").await;
+        let (bytes, content_type) =
+            export_table_to_bytes(&engine, "export_ndjson_items", ExportFormat::JsonLines)
+                .await
+                .unwrap();
+        assert_eq!(content_type, "application/x-ndjson");
+        let text = String::from_utf8(bytes).unwrap();
+        let rows: Vec<serde_json::Value> = text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["name"], "Alice");
+        assert_eq!(rows[1]["name"], "Bob");
+    }
+
+    #[tokio::test]
+    async fn test_export_table_to_bytes_parquet() {
+        let engine = setup_export_test_engine("export_parquet_items").await;
+        let (bytes, content_type) =
+            export_table_to_bytes(&engine, "export_parquet_items", ExportFormat::Parquet)
+                .await
+                .unwrap();
+        assert_eq!(content_type, "application/vnd.apache.parquet");
+        assert!(bytes.len() >= 8);
+        assert_eq!(&bytes[..4], b"PAR1");
+        assert_eq!(&bytes[bytes.len() - 4..], b"PAR1");
+    }
+
+    #[tokio::test]
+    async fn test_export_table_to_bytes_empty_and_unsupported() {
+        use arrow::datatypes::{DataType, Field, Schema};
+        use datafusion::datasource::MemTable;
+        use std::sync::Arc;
+
+        let engine = crate::engine::MiracleEngine::new().await.unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("name", DataType::Utf8, false),
+        ]));
+        let empty_table = MemTable::try_new(schema, vec![]).unwrap();
+        engine
+            .ctx
+            .register_table("export_empty", Arc::new(empty_table))
+            .unwrap();
+
+        let (csv_bytes, _) =
+            export_table_to_bytes(&engine, "export_empty", ExportFormat::Csv)
+                .await
+                .unwrap();
+        assert_eq!(String::from_utf8(csv_bytes).unwrap().trim(), "id,name");
+
+        let (json_bytes, _) =
+            export_table_to_bytes(&engine, "export_empty", ExportFormat::Json)
+                .await
+                .unwrap();
+        assert_eq!(json_bytes, b"[]");
+
+        let (pq_bytes, _) =
+            export_table_to_bytes(&engine, "export_empty", ExportFormat::Parquet)
+                .await
+                .unwrap();
+        assert!(pq_bytes.len() >= 8);
+        assert_eq!(&pq_bytes[..4], b"PAR1");
+        assert_eq!(&pq_bytes[pq_bytes.len() - 4..], b"PAR1");
+
+        let err = export_table_to_bytes(&engine, "export_empty", ExportFormat::Avro)
+            .await
+            .unwrap_err();
+        assert!(err.contains("Unsupported export format"));
     }
 }

@@ -88,6 +88,17 @@ pub struct QueryParams {
     pub offset: Option<usize>,
 }
 
+#[derive(Deserialize)]
+pub struct SunflowerParams {
+    pub spacing: Option<f64>,
+}
+
+#[derive(Default, Deserialize)]
+pub struct SimulateRequest {
+    pub dt_secs: Option<f64>,
+    pub decay_rate: Option<f64>,
+}
+
 #[derive(Serialize)]
 pub struct AtomResponse {
     pub id: String,
@@ -147,8 +158,10 @@ pub fn routes(nucleus: Arc<NucleusSystem>) -> Router {
         .route("/triggers/:id", delete(delete_trigger))
         // Computed
         .route("/computed", get(list_computed))
-        // Topology
+        // Topology & Simulation
         .route("/topology", get(get_topology))
+        .route("/sunflower", get(get_sunflower_topology))
+        .route("/simulate", post(simulate_step))
         // Bulk
         .route("/bulk/atoms", post(bulk_create_atoms))
         .route("/bulk/spin", post(bulk_update_spin))
@@ -408,6 +421,41 @@ async fn list_computed(Extension(nucleus): Extension<Arc<NucleusSystem>>) -> imp
 async fn get_topology(Extension(nucleus): Extension<Arc<NucleusSystem>>) -> impl IntoResponse {
     let topology = nucleus.get_topology().await;
     Json(topology)
+}
+
+async fn get_sunflower_topology(
+    Extension(nucleus): Extension<Arc<NucleusSystem>>,
+    Query(params): Query<SunflowerParams>,
+) -> impl IntoResponse {
+    let spacing = params
+        .spacing
+        .filter(|s| s.is_finite() && *s >= 0.0)
+        .unwrap_or(10.0);
+    Json(nucleus.sunflower_topology(spacing).await)
+}
+
+async fn simulate_step(
+    Extension(nucleus): Extension<Arc<NucleusSystem>>,
+    body: axum::body::Bytes,
+) -> impl IntoResponse {
+    let req: SimulateRequest = if body.is_empty() {
+        SimulateRequest::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": format!("Invalid JSON body: {}", err) })),
+                )
+                    .into_response();
+            }
+        }
+    };
+    let dt_secs = req.dt_secs.unwrap_or(1.0);
+    let decay_rate = req.decay_rate.unwrap_or(0.1);
+    let result = nucleus.step_simulation(dt_secs, decay_rate).await;
+    (StatusCode::OK, Json(result)).into_response()
 }
 
 async fn get_stats(Extension(nucleus): Extension<Arc<NucleusSystem>>) -> impl IntoResponse {
@@ -756,5 +804,78 @@ mod tests {
             "expected text/event-stream content-type, got: {}",
             content_type
         );
+    }
+
+    #[tokio::test]
+    async fn sunflower_and_simulate_endpoints_work() {
+        let nucleus = Arc::new(NucleusSystem::new());
+        nucleus
+            .create_atom_with_cause(
+                "alpha",
+                serde_json::json!({"k": 1}),
+                Some(Cause::new(CauseSource::Sql, "seed cause")),
+            )
+            .await;
+        nucleus.create_atom("beta", serde_json::json!({"k": 2})).await;
+        nucleus.add_electron("alpha", "beta").await;
+        nucleus.update_spin_with_cause("alpha", 1.0, None).await;
+
+        let router = app(nucleus);
+
+        let sf_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/nucleus/sunflower?spacing=5")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sf_resp.status(), StatusCode::OK);
+        let sf_json = read_json(sf_resp).await;
+        assert_eq!(sf_json["points"].as_array().unwrap().len(), 2);
+        assert!((sf_json["points"][0]["radius"].as_f64().unwrap() - 5.0).abs() < 1e-9);
+        assert_eq!(sf_json["edges"], serde_json::json!([["alpha", "beta"]]));
+
+        let sim_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/nucleus/simulate")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "dt_secs": 1.0,
+                            "decay_rate": 0.5
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sim_resp.status(), StatusCode::OK);
+        let sim_json = read_json(sim_resp).await;
+        assert_eq!(sim_json["atoms_updated"], 1);
+        assert_eq!(sim_json["dt_secs"], 1.0);
+
+        // Empty body uses defaults (dt_secs=1.0, decay_rate=0.1).
+        let default_sim_resp = router
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/nucleus/simulate")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(default_sim_resp.status(), StatusCode::OK);
+        let default_sim_json = read_json(default_sim_resp).await;
+        assert_eq!(default_sim_json["atoms_updated"], 1);
+        assert_eq!(default_sim_json["dt_secs"], 1.0);
     }
 }

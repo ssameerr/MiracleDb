@@ -274,6 +274,94 @@ impl GraphDb {
         result
     }
 
+    /// Execute a SQL query on `engine`, join each row on `join_column` to graph nodes,
+    /// and attach reachable neighbors (optionally filtered by outgoing `edge_type`).
+    pub async fn hybrid_sql_graph_join(
+        &self,
+        sql: &str,
+        join_column: &str,
+        edge_type: Option<&str>,
+        depth: usize,
+        engine: &crate::engine::MiracleEngine,
+    ) -> Result<Vec<serde_json::Value>, String> {
+        let df = engine.query(sql).await.map_err(|e| e.to_string())?;
+        let batches = df.collect().await.map_err(|e| e.to_string())?;
+        let rows = batches_to_json_rows(&batches)?;
+
+        let mut results = Vec::with_capacity(rows.len());
+        for row in rows {
+            let join_key = row.get(join_column).and_then(json_value_to_join_key);
+            let (node, neighbors) = if let Some(key) = join_key {
+                match self.get_node(&key).await {
+                    Some(node_data) => {
+                        let neighbor_nodes = match edge_type {
+                            Some(rel) => self
+                                .neighbors_with_edge_type(&key, rel, depth)
+                                .await
+                                .unwrap_or_default(),
+                            None => self.neighbors(&key, depth).await.unwrap_or_default(),
+                        };
+                        (Some(node_data), neighbor_nodes)
+                    }
+                    None => (None, Vec::new()),
+                }
+            } else {
+                (None, Vec::new())
+            };
+
+            results.push(serde_json::json!({
+                "row": row,
+                "node": node,
+                "neighbors": neighbors,
+            }));
+        }
+
+        Ok(results)
+    }
+
+    async fn neighbors_with_edge_type(
+        &self,
+        id: &str,
+        edge_type: &str,
+        depth: usize,
+    ) -> Result<Vec<NodeData>, String> {
+        if depth == 0 {
+            return Ok(Vec::new());
+        }
+
+        let index = self.node_index.read().await;
+        let start_idx = *index.get(id).ok_or(format!("Node {} not found", id))?;
+        drop(index);
+
+        let graph = self.graph.read().await;
+        let mut visited_nodes = Vec::new();
+        let mut seen = HashSet::new();
+        let mut queue = VecDeque::new();
+
+        seen.insert(start_idx);
+        queue.push_back((start_idx, 0));
+
+        while let Some((curr, dist)) = queue.pop_front() {
+            if dist >= depth {
+                continue;
+            }
+
+            for edge_ref in graph.edges_directed(curr, Direction::Outgoing) {
+                if edge_ref.weight().relationship_type == edge_type {
+                    let next = edge_ref.target();
+                    if seen.insert(next) {
+                        if let Some(node_data) = graph.node_weight(next) {
+                            visited_nodes.push(node_data.clone());
+                        }
+                        queue.push_back((next, dist + 1));
+                    }
+                }
+            }
+        }
+
+        Ok(visited_nodes)
+    }
+
     /// Execute a Cypher-like query supporting basic MATCH/WHERE and relationship patterns.
     pub async fn execute_cypher(&self, query: &str) -> Result<Vec<NodeData>, String> {
         let unsupported = || Err(format!("Unsupported query syntax: {}", query));
@@ -546,6 +634,30 @@ fn parse_where_eq(where_clause: &str) -> Result<(&str, &str, serde_json::Value),
     Ok((var, prop, val))
 }
 
+fn batches_to_json_rows(
+    batches: &[arrow::record_batch::RecordBatch],
+) -> Result<Vec<serde_json::Value>, String> {
+    let refs: Vec<&arrow::record_batch::RecordBatch> =
+        batches.iter().filter(|b| b.num_rows() > 0).collect();
+    if refs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut buf = Vec::new();
+    let mut writer = arrow::json::ArrayWriter::new(&mut buf);
+    writer.write_batches(&refs).map_err(|e| e.to_string())?;
+    writer.finish().map_err(|e| e.to_string())?;
+    serde_json::from_slice(&buf).map_err(|e| e.to_string())
+}
+
+fn json_value_to_join_key(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
 impl Default for GraphDb {
     fn default() -> Self {
         Self::new()
@@ -787,5 +899,160 @@ mod tests {
         // Unsupported syntax
         let err = db.execute_cypher("DELETE (n)").await;
         assert!(err.unwrap_err().starts_with("Unsupported query syntax:"));
+    }
+
+    #[tokio::test]
+    async fn test_hybrid_sql_graph_join_with_engine() {
+        use crate::engine::{EngineConfig, MiracleEngine};
+        use arrow::array::{Int64Array, StringArray};
+        use arrow::datatypes::{DataType, Field, Schema};
+        use arrow::record_batch::RecordBatch;
+        use datafusion::datasource::MemTable;
+        use std::sync::Arc;
+        use tempfile::TempDir;
+
+        let temp_dir = TempDir::new().unwrap();
+        let engine = MiracleEngine::with_config(EngineConfig {
+            data_dir: temp_dir.path().to_string_lossy().to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("order_id", DataType::Utf8, false),
+            Field::new("customer_id", DataType::Utf8, false),
+            Field::new("amount", DataType::Int64, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(StringArray::from(vec!["o1", "o2", "o3"])),
+                Arc::new(StringArray::from(vec!["cust_1", "cust_2", "cust_missing"])),
+                Arc::new(Int64Array::from(vec![100, 250, 50])),
+            ],
+        )
+        .unwrap();
+        let orders = MemTable::try_new(schema, vec![vec![batch]]).unwrap();
+        engine
+            .ctx
+            .register_table("orders", Arc::new(orders))
+            .unwrap();
+
+        let db = GraphDb::new();
+        db.create_node("cust_1", vec!["Customer".to_string()], HashMap::new())
+            .await;
+        db.create_node("cust_2", vec!["Customer".to_string()], HashMap::new())
+            .await;
+        db.create_node("prod_a", vec!["Product".to_string()], HashMap::new())
+            .await;
+        db.create_node("prod_b", vec!["Product".to_string()], HashMap::new())
+            .await;
+        db.create_node("region_west", vec!["Region".to_string()], HashMap::new())
+            .await;
+        db.create_edge("cust_1", "prod_a", "BOUGHT", HashMap::new())
+            .await
+            .unwrap();
+        db.create_edge("cust_1", "region_west", "IN_REGION", HashMap::new())
+            .await
+            .unwrap();
+        db.create_edge("prod_a", "prod_b", "BOUGHT", HashMap::new())
+            .await
+            .unwrap();
+        db.create_edge("cust_2", "prod_b", "BOUGHT", HashMap::new())
+            .await
+            .unwrap();
+
+        // Depth 1 filtered by BOUGHT edge type
+        let joined = db
+            .hybrid_sql_graph_join(
+                "SELECT order_id, customer_id, amount FROM orders ORDER BY order_id",
+                "customer_id",
+                Some("BOUGHT"),
+                1,
+                &engine,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(joined.len(), 3);
+        assert_eq!(joined[0]["row"]["order_id"], "o1");
+        assert_eq!(joined[0]["row"]["amount"], 100);
+        assert_eq!(joined[0]["node"]["id"], "cust_1");
+        let n0: Vec<&str> = joined[0]["neighbors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(n0, vec!["prod_a"]);
+
+        assert_eq!(joined[1]["row"]["order_id"], "o2");
+        assert_eq!(joined[1]["node"]["id"], "cust_2");
+        let n1: Vec<&str> = joined[1]["neighbors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(n1, vec!["prod_b"]);
+
+        assert_eq!(joined[2]["row"]["order_id"], "o3");
+        assert!(joined[2]["node"].is_null());
+        assert!(joined[2]["neighbors"].as_array().unwrap().is_empty());
+
+        // Depth 2 filtered by BOUGHT follows multi-hop BOUGHT edges
+        let joined_d2 = db
+            .hybrid_sql_graph_join(
+                "SELECT order_id, customer_id FROM orders WHERE order_id = 'o1'",
+                "customer_id",
+                Some("BOUGHT"),
+                2,
+                &engine,
+            )
+            .await
+            .unwrap();
+        let n_d2: Vec<&str> = joined_d2[0]["neighbors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(n_d2, vec!["prod_a", "prod_b"]);
+
+        // Unfiltered depth 1 returns neighbors across all edge types
+        let joined_all = db
+            .hybrid_sql_graph_join(
+                "SELECT order_id, customer_id FROM orders WHERE order_id = 'o1'",
+                "customer_id",
+                None,
+                1,
+                &engine,
+            )
+            .await
+            .unwrap();
+        let mut n_all: Vec<&str> = joined_all[0]["neighbors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["id"].as_str().unwrap())
+            .collect();
+        n_all.sort();
+        assert_eq!(n_all, vec!["prod_a", "region_west"]);
+
+        // Numeric join key converts to string node id
+        db.create_node("100", vec!["Tier".to_string()], HashMap::new())
+            .await;
+        let joined_num = db
+            .hybrid_sql_graph_join(
+                "SELECT order_id, amount FROM orders WHERE order_id = 'o1'",
+                "amount",
+                None,
+                1,
+                &engine,
+            )
+            .await
+            .unwrap();
+        assert_eq!(joined_num[0]["node"]["id"], "100");
     }
 }

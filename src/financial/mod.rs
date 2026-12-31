@@ -302,6 +302,100 @@ pub fn reconcile_transactions(
     }
 }
 
+/// Single account line in a regulatory trial balance report.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrialBalanceRow {
+    pub account: String,
+    pub debit: Decimal,
+    pub credit: Decimal,
+    pub net_balance: Decimal,
+}
+
+/// Regulatory trial balance report derived from a double-entry `Ledger`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegulatoryReport {
+    pub generated_at: String,
+    pub currency: String,
+    pub rows: Vec<TrialBalanceRow>,
+    pub total_debits: Decimal,
+    pub total_credits: Decimal,
+    pub balanced: bool,
+}
+
+/// Generate a regulatory trial balance report from a double-entry ledger.
+pub fn generate_trial_balance(ledger: &Ledger, currency: &str) -> RegulatoryReport {
+    let mut accounts: BTreeMap<&str, (Decimal, Decimal)> = BTreeMap::new();
+
+    for tx in &ledger.transactions {
+        for entry in &tx.entries {
+            let totals = accounts
+                .entry(entry.account.as_str())
+                .or_insert_with(|| (Decimal::zero(), Decimal::zero()));
+            if let Some(dr) = entry.debit {
+                totals.0 += dr;
+            }
+            if let Some(cr) = entry.credit {
+                totals.1 += cr;
+            }
+        }
+    }
+
+    let mut rows = Vec::with_capacity(accounts.len());
+    let mut total_debits = Decimal::zero();
+    let mut total_credits = Decimal::zero();
+
+    for (account, (debit, credit)) in accounts {
+        total_debits += debit;
+        total_credits += credit;
+        rows.push(TrialBalanceRow {
+            account: account.to_string(),
+            debit,
+            credit,
+            net_balance: debit - credit,
+        });
+    }
+
+    let balanced = (total_debits - total_credits).abs() <= Decimal::from_f64(0.0001);
+
+    RegulatoryReport {
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        currency: currency.to_uppercase(),
+        rows,
+        total_debits,
+        total_credits,
+        balanced,
+    }
+}
+
+fn csv_escape_field(field: &str) -> String {
+    if field.contains(',') || field.contains('"') || field.contains('\n') || field.contains('\r') {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
+    }
+}
+
+/// Export a `RegulatoryReport` to CSV with header, account rows, and a `TOTAL` summary line.
+pub fn export_regulatory_csv(report: &RegulatoryReport) -> String {
+    let mut out = String::from("account,debit,credit,net_balance\n");
+    for row in &report.rows {
+        out.push_str(&format!(
+            "{},{},{},{}\n",
+            csv_escape_field(&row.account),
+            row.debit,
+            row.credit,
+            row.net_balance
+        ));
+    }
+    out.push_str(&format!(
+        "TOTAL,{},{},{}\n",
+        report.total_debits,
+        report.total_credits,
+        report.total_debits - report.total_credits
+    ));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,6 +529,85 @@ mod tests {
                 Decimal::from_f64(75.0),
                 Decimal::from_f64(80.0),
             )]
+        );
+    }
+
+    #[test]
+    fn test_generate_trial_balance_and_export_csv() {
+        let mut ledger = Ledger::new();
+        ledger
+            .record(Transaction {
+                id: "tx-1".to_string(),
+                date: 1_700_000_000,
+                description: "Initial capital".to_string(),
+                entries: vec![
+                    Entry {
+                        account: "cash".to_string(),
+                        debit: Some(Decimal::from_f64(1000.0)),
+                        credit: None,
+                    },
+                    Entry {
+                        account: "equity".to_string(),
+                        debit: None,
+                        credit: Some(Decimal::from_f64(1000.0)),
+                    },
+                ],
+            })
+            .unwrap();
+        ledger
+            .record(Transaction {
+                id: "tx-2".to_string(),
+                date: 1_700_000_100,
+                description: "Equipment purchase".to_string(),
+                entries: vec![
+                    Entry {
+                        account: "equipment".to_string(),
+                        debit: Some(Decimal::from_f64(250.0)),
+                        credit: None,
+                    },
+                    Entry {
+                        account: "cash".to_string(),
+                        debit: None,
+                        credit: Some(Decimal::from_f64(250.0)),
+                    },
+                ],
+            })
+            .unwrap();
+
+        let report = generate_trial_balance(&ledger, "usd");
+        assert!(report.balanced);
+        assert_eq!(report.currency, "USD");
+        assert_eq!(report.total_debits, Decimal::from_f64(1250.0));
+        assert_eq!(report.total_credits, Decimal::from_f64(1250.0));
+        assert_eq!(report.rows.len(), 3);
+
+        // BTreeMap ordering: cash, equipment, equity
+        assert_eq!(report.rows[0].account, "cash");
+        assert_eq!(report.rows[0].debit, Decimal::from_f64(1000.0));
+        assert_eq!(report.rows[0].credit, Decimal::from_f64(250.0));
+        assert_eq!(report.rows[0].net_balance, Decimal::from_f64(750.0));
+
+        assert_eq!(report.rows[1].account, "equipment");
+        assert_eq!(report.rows[1].net_balance, Decimal::from_f64(250.0));
+
+        assert_eq!(report.rows[2].account, "equity");
+        assert_eq!(report.rows[2].net_balance, Decimal::from_f64(-1000.0));
+
+        let csv = export_regulatory_csv(&report);
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[0], "account,debit,credit,net_balance");
+        assert!(lines[1].starts_with("cash,"));
+        assert!(lines[2].starts_with("equipment,"));
+        assert!(lines[3].starts_with("equity,"));
+        assert_eq!(
+            lines[4],
+            format!(
+                "TOTAL,{},{},{}",
+                report.total_debits,
+                report.total_credits,
+                Decimal::zero()
+            )
         );
     }
 }

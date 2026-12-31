@@ -4,7 +4,7 @@ pub mod metrics;
 pub mod tracing;
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -287,6 +287,59 @@ impl Tracer {
     }
 }
 
+/// Bounded ring buffer of recent query timings for live observability.
+pub struct QueryTimingRing {
+    entries: RwLock<VecDeque<SlowQuery>>,
+    capacity: usize,
+    threshold_ms: u64,
+}
+
+impl QueryTimingRing {
+    pub fn new(capacity: usize, threshold_ms: u64) -> Self {
+        Self {
+            entries: RwLock::new(VecDeque::with_capacity(capacity)),
+            capacity,
+            threshold_ms,
+        }
+    }
+
+    pub async fn record(&self, query: &str, execution_time_ms: u64, user_id: Option<String>) {
+        if self.capacity == 0 {
+            return;
+        }
+        let mut entries = self.entries.write().await;
+        while entries.len() >= self.capacity {
+            entries.pop_front();
+        }
+        entries.push_back(SlowQuery {
+            query: query.to_string(),
+            execution_time_ms,
+            timestamp: chrono::Utc::now().timestamp(),
+            user_id,
+        });
+    }
+
+    pub async fn slow_queries(&self, limit: usize) -> Vec<SlowQuery> {
+        let entries = self.entries.read().await;
+        entries
+            .iter()
+            .rev()
+            .filter(|q| q.execution_time_ms >= self.threshold_ms)
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    pub async fn recent(&self, limit: usize) -> Vec<SlowQuery> {
+        let entries = self.entries.read().await;
+        entries.iter().rev().take(limit).cloned().collect()
+    }
+
+    pub async fn count(&self) -> usize {
+        self.entries.read().await.len()
+    }
+}
+
 /// Complete observability system
 pub struct Observability {
     pub metrics: MetricsRegistry,
@@ -305,5 +358,52 @@ impl Observability {
 impl Default for Observability {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_query_timing_ring_bounds_and_filtering() {
+        let ring = QueryTimingRing::new(3, 100);
+        assert_eq!(ring.count().await, 0);
+
+        ring.record("SELECT 1", 10, Some("u1".to_string())).await;
+        ring.record("SELECT * FROM a", 150, Some("u2".to_string()))
+            .await;
+        ring.record("SELECT 2", 50, None).await;
+        assert_eq!(ring.count().await, 3);
+
+        // Exceeding capacity evicts the oldest entry ("SELECT 1").
+        ring.record("SELECT * FROM b", 250, Some("u3".to_string()))
+            .await;
+        assert_eq!(ring.count().await, 3);
+
+        let recent = ring.recent(2).await;
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].query, "SELECT * FROM b");
+        assert_eq!(recent[1].query, "SELECT 2");
+
+        let slow = ring.slow_queries(10).await;
+        assert_eq!(slow.len(), 2);
+        assert_eq!(slow[0].query, "SELECT * FROM b");
+        assert_eq!(slow[0].execution_time_ms, 250);
+        assert_eq!(slow[1].query, "SELECT * FROM a");
+        assert_eq!(slow[1].execution_time_ms, 150);
+
+        let slow_limited = ring.slow_queries(1).await;
+        assert_eq!(slow_limited.len(), 1);
+        assert_eq!(slow_limited[0].query, "SELECT * FROM b");
+    }
+
+    #[tokio::test]
+    async fn test_query_timing_ring_zero_capacity() {
+        let ring = QueryTimingRing::new(0, 10);
+        ring.record("SELECT 1", 500, None).await;
+        assert_eq!(ring.count().await, 0);
+        assert!(ring.recent(5).await.is_empty());
+        assert!(ring.slow_queries(5).await.is_empty());
     }
 }

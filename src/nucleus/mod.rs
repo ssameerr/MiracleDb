@@ -116,6 +116,34 @@ pub enum TriggerCondition {
     FieldChanged(String),
 }
 
+/// Point in a deterministic golden-angle sunflower (phyllotaxis) layout.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SunflowerPoint {
+    pub id: String,
+    pub x: f64,
+    pub y: f64,
+    pub angle_rad: f64,
+    pub radius: f64,
+    pub spin: f64,
+    pub electrons: Vec<String>,
+}
+
+/// Complete golden-angle sunflower topology snapshot for Nucleus atoms.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SunflowerTopology {
+    pub golden_angle_rad: f64,
+    pub points: Vec<SunflowerPoint>,
+    pub edges: Vec<(String, String)>,
+}
+
+/// Result of advancing the Nucleus spin-decay simulation by one step.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SimulationStepResult {
+    pub atoms_updated: usize,
+    pub triggers_fired: usize,
+    pub dt_secs: f64,
+}
+
 /// Nucleus system for reactive data
 pub struct NucleusSystem {
     atoms: RwLock<SlotMap<AtomKey, Atom>>,
@@ -284,6 +312,17 @@ impl NucleusSystem {
     /// [`AtomChange::cause`] on the emitted event is the **effective** cause: the new value
     /// if provided, otherwise the previous `last_cause`.
     pub async fn update_spin_with_cause(&self, id: &str, spin: f64, cause: Option<Cause>) -> bool {
+        self.update_spin_with_cause_counting(id, spin, cause)
+            .await
+            .0
+    }
+
+    async fn update_spin_with_cause_counting(
+        &self,
+        id: &str,
+        spin: f64,
+        cause: Option<Cause>,
+    ) -> (bool, usize) {
         let id_map = self.id_map.read().await;
         if let Some(&key) = id_map.get(id) {
             drop(id_map);
@@ -311,12 +350,12 @@ impl NucleusSystem {
 
                 drop(atoms);
                 let _ = self.change_tx.send(change.clone());
-                self.check_triggers(id, &change).await;
+                let fired = self.check_triggers(id, &change).await;
 
-                return true;
+                return (true, fired);
             }
         }
-        false
+        (false, 0)
     }
 
     /// Add electron (relationship)
@@ -420,15 +459,16 @@ impl NucleusSystem {
         triggers.push(trigger);
     }
 
-    /// Check and fire triggers
-    async fn check_triggers(&self, atom_id: &str, change: &AtomChange) {
+    /// Check and fire triggers, returning the number of triggers fired.
+    async fn check_triggers(&self, atom_id: &str, change: &AtomChange) -> usize {
         let atom = self.get_atom(atom_id).await;
         let atom = match atom {
             Some(a) => a,
-            None => return,
+            None => return 0,
         };
 
         let triggers = self.triggers.read().await;
+        let mut fired = 0;
         for trigger in triggers.iter() {
             let should_fire = match &trigger.condition {
                 TriggerCondition::SpinAbove(threshold) => atom.spin > *threshold,
@@ -441,8 +481,10 @@ impl NucleusSystem {
 
             if should_fire {
                 (trigger.action)(&atom, change);
+                fired += 1;
             }
         }
+        fired
     }
 
     /// Get atom by ID
@@ -577,6 +619,102 @@ impl NucleusSystem {
     pub async fn list_computed(&self) -> Vec<String> {
         let computed = self.computed.read().await;
         computed.keys().cloned().collect()
+    }
+
+    /// Compute a deterministic golden-angle sunflower layout for all atoms.
+    ///
+    /// Atoms are sorted by `id`, placed at `angle = i * 137.50776405003785°`
+    /// and `radius = spacing * sqrt(i + 1)`, and electron edges `(atom.id, electron_id)`
+    /// are emitted whenever `electron_id` matches another atom id.
+    pub async fn sunflower_topology(&self, spacing: f64) -> SunflowerTopology {
+        let golden_angle_rad = 137.50776405003785_f64.to_radians();
+
+        let mut sorted_atoms: Vec<Atom> = {
+            let atoms = self.atoms.read().await;
+            atoms.values().cloned().collect()
+        };
+        sorted_atoms.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let atom_ids: HashSet<String> = sorted_atoms.iter().map(|a| a.id.clone()).collect();
+        let mut points = Vec::with_capacity(sorted_atoms.len());
+        let mut edges = Vec::new();
+
+        for (i, atom) in sorted_atoms.iter().enumerate() {
+            let angle_rad = (i as f64) * golden_angle_rad;
+            let radius = spacing * ((i + 1) as f64).sqrt();
+            let x = radius * angle_rad.cos();
+            let y = radius * angle_rad.sin();
+
+            for electron_id in &atom.electrons {
+                if atom_ids.contains(electron_id) {
+                    edges.push((atom.id.clone(), electron_id.clone()));
+                }
+            }
+
+            points.push(SunflowerPoint {
+                id: atom.id.clone(),
+                x,
+                y,
+                angle_rad,
+                radius,
+                spin: atom.spin,
+                electrons: atom.electrons.clone(),
+            });
+        }
+
+        SunflowerTopology {
+            golden_angle_rad,
+            points,
+            edges,
+        }
+    }
+
+    /// Advance the reactive simulation by `dt_secs`, smoothly decaying every non-zero
+    /// atom spin toward `0.0` by `exp(-decay_rate * dt_secs)` while preserving `last_cause`.
+    pub async fn step_simulation(&self, dt_secs: f64, decay_rate: f64) -> SimulationStepResult {
+        let dt = if dt_secs.is_finite() && dt_secs >= 0.0 {
+            dt_secs
+        } else {
+            0.0
+        };
+        let rate = if decay_rate.is_finite() && decay_rate >= 0.0 {
+            decay_rate
+        } else {
+            0.0
+        };
+        let factor = (-rate * dt).exp();
+
+        let snapshots: Vec<(String, f64)> = {
+            let atoms = self.atoms.read().await;
+            atoms.values().map(|a| (a.id.clone(), a.spin)).collect()
+        };
+
+        let mut atoms_updated = 0usize;
+        let mut triggers_fired = 0usize;
+
+        for (id, spin) in snapshots {
+            if spin == 0.0 {
+                continue;
+            }
+            let decayed = spin * factor;
+            let next_spin = if decayed.abs() < 1e-12 { 0.0 } else { decayed };
+            if (next_spin - spin).abs() == 0.0 {
+                continue;
+            }
+            let (updated, fired) = self
+                .update_spin_with_cause_counting(&id, next_spin, None)
+                .await;
+            if updated {
+                atoms_updated += 1;
+                triggers_fired += fired;
+            }
+        }
+
+        SimulationStepResult {
+            atoms_updated,
+            triggers_fired,
+            dt_secs: dt,
+        }
     }
 }
 
@@ -749,5 +887,103 @@ mod tests {
             atom.last_cause.as_ref().map(|c| c.reason.as_str()),
             Some("original why")
         );
+    }
+
+    #[tokio::test]
+    async fn test_sunflower_topology_deterministic_placement_and_edges() {
+        let system = NucleusSystem::new();
+        system.create_atom("c", serde_json::json!({})).await;
+        system.create_atom("a", serde_json::json!({})).await;
+        system.create_atom("b", serde_json::json!({})).await;
+        system.update_spin("a", 0.5).await;
+        system.add_electron("a", "b").await;
+        system.add_electron("a", "missing").await;
+        system.add_electron("c", "a").await;
+
+        let topo = system.sunflower_topology(10.0).await;
+        let expected_ga = 137.50776405003785_f64.to_radians();
+        assert!((topo.golden_angle_rad - expected_ga).abs() < 1e-12);
+
+        let ids: Vec<&str> = topo.points.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "b", "c"]);
+
+        let p0 = &topo.points[0];
+        assert!((p0.angle_rad - 0.0).abs() < 1e-12);
+        assert!((p0.radius - 10.0).abs() < 1e-12);
+        assert!((p0.x - 10.0).abs() < 1e-12);
+        assert!(p0.y.abs() < 1e-12);
+        assert_eq!(p0.spin, 0.5);
+
+        let p1 = &topo.points[1];
+        let expected_r1 = 10.0 * 2.0_f64.sqrt();
+        assert!((p1.angle_rad - expected_ga).abs() < 1e-12);
+        assert!((p1.radius - expected_r1).abs() < 1e-12);
+        assert!((p1.x - expected_r1 * expected_ga.cos()).abs() < 1e-12);
+        assert!((p1.y - expected_r1 * expected_ga.sin()).abs() < 1e-12);
+
+        // Only electrons matching existing atom ids become edges.
+        assert_eq!(
+            topo.edges,
+            vec![
+                ("a".to_string(), "b".to_string()),
+                ("c".to_string(), "a".to_string()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_step_simulation_decays_spin_and_preserves_last_cause() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let system = NucleusSystem::new();
+        let cause_pos =
+            Cause::new(CauseSource::Sql, "order spike").with_source_id("orders:99");
+        let cause_neg =
+            Cause::new(CauseSource::Tantivy, "error drop").with_source_id("log:12");
+
+        system.create_atom("pos", serde_json::json!({})).await;
+        system.create_atom("neg", serde_json::json!({})).await;
+        system.create_atom("zero", serde_json::json!({})).await;
+
+        system
+            .update_spin_with_cause("pos", 1.0, Some(cause_pos.clone()))
+            .await;
+        system
+            .update_spin_with_cause("neg", -0.8, Some(cause_neg.clone()))
+            .await;
+
+        let fired_count = Arc::new(AtomicUsize::new(0));
+        let fired_clone = Arc::clone(&fired_count);
+        system
+            .register_trigger("high_spin", TriggerCondition::SpinAbove(0.5), move |_, _| {
+                fired_clone.fetch_add(1, Ordering::SeqCst);
+            })
+            .await;
+
+        let result = system.step_simulation(2.0, 0.25).await;
+        assert_eq!(result.atoms_updated, 2);
+        assert_eq!(result.triggers_fired, 1);
+        assert_eq!(fired_count.load(Ordering::SeqCst), 1);
+        assert!((result.dt_secs - 2.0).abs() < 1e-12);
+
+        let expected_factor = (-0.5_f64).exp();
+        let pos = system.get_atom("pos").await.unwrap();
+        assert!((pos.spin - expected_factor).abs() < 1e-12);
+        assert!(pos.spin > 0.0 && pos.spin < 1.0);
+        let pos_cause = pos.last_cause.expect("pos last_cause preserved");
+        assert_eq!(pos_cause.source, CauseSource::Sql);
+        assert_eq!(pos_cause.source_id.as_deref(), Some("orders:99"));
+        assert_eq!(pos_cause.reason, "order spike");
+
+        let neg = system.get_atom("neg").await.unwrap();
+        assert!((neg.spin - (-0.8 * expected_factor)).abs() < 1e-12);
+        assert!(neg.spin < 0.0 && neg.spin > -0.8);
+        let neg_cause = neg.last_cause.expect("neg last_cause preserved");
+        assert_eq!(neg_cause.source, CauseSource::Tantivy);
+        assert_eq!(neg_cause.source_id.as_deref(), Some("log:12"));
+        assert_eq!(neg_cause.reason, "error drop");
+
+        let zero = system.get_atom("zero").await.unwrap();
+        assert_eq!(zero.spin, 0.0);
     }
 }

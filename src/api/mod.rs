@@ -2,6 +2,7 @@
 //!
 //! Provides comprehensive API access to MiracleDb
 
+pub mod analytics;
 pub mod auto;
 pub mod backup;
 pub mod bulk_index;
@@ -61,6 +62,7 @@ pub fn router(
     notification_manager: Arc<crate::notification::NotificationManager>,
 ) -> Router {
     let quality_engine = Arc::new(QualityEngine::new());
+    let query_timing_ring = Arc::new(crate::observability::QueryTimingRing::new(500, 100));
     let presence = Arc::new(crate::realtime::presence::PresenceSystem::new());
     let pubsub = Arc::new(crate::realtime::pubsub::PubSubBroker::new());
     let rate_limiter = Arc::new(middleware::RateLimiter::new(100, 60)); // 100 req per minute
@@ -86,6 +88,8 @@ pub fn router(
         .route("/api/v1/agent/run", post(agent_run_handler))
         // REST API
         .nest("/api/v1", rest::routes())
+        // Analytics, Financial, GDPR & Workflow APIs
+        .nest("/api/v1", analytics::routes())
         // Spatial Index API
         .nest("/api/v1/spatial", spatial::routes())
         // Auto-Generated Table APIs (separate namespace to avoid conflicts)
@@ -162,7 +166,13 @@ pub fn router(
     app
         // Documentation
         .route("/api/docs/openapi.json", get(docs_api::openapi_json))
+        .route("/api/docs/dictionary", get(docs_api::data_dictionary))
+        .route("/api/docs/erd", get(docs_api::erd_diagram))
         .route("/api/docs", get(docs_api::swagger_ui))
+        // Hybrid SQL + Graph join & Observability status
+        .route("/api/v1/graph/hybrid", post(graph_hybrid_join_handler))
+        .route("/api/v1/observability/otel", get(otel_status_handler))
+        .route("/api/v1/observability/queries", get(recent_queries_handler))
         // CLI Support
         .route("/api/v1/sql", post(sql_handler))
         .route("/api/v1/metadata", get(metadata_handler))
@@ -205,9 +215,9 @@ pub fn router(
         .nest(
             "/admin/v2",
             dashboard_v2::routes(
-                dashboard_state,
+                dashboard_state.clone(),
                 nucleus_system.clone(),
-                graph_db,
+                graph_db.clone(),
                 log_engine.clone(),
             ),
         )
@@ -226,6 +236,9 @@ pub fn router(
         .layer(Extension(engine))
         .layer(Extension(sse_manager))
         .layer(Extension(nucleus_system))
+        .layer(Extension(graph_db))
+        .layer(Extension(dashboard_state))
+        .layer(Extension(query_timing_ring))
         .layer(Extension(presence))
         .layer(Extension(pubsub))
         .layer(Extension(log_engine))
@@ -782,20 +795,21 @@ async fn export_table_handler(
     axum::extract::Path(table): axum::extract::Path<String>,
     axum::extract::Query(params): axum::extract::Query<ExportQueryParams>,
 ) -> axum::response::Response<axum::body::Body> {
-    use crate::export::{ExportFormat, ExportOptions, Exporter};
+    use crate::export::{export_table_to_bytes, ExportFormat};
     use axum::http::{header, StatusCode};
     use axum::response::IntoResponse;
 
-    let (format, content_type) = match params.format.to_ascii_lowercase().as_str() {
-        "csv" => (ExportFormat::Csv, "text/csv; charset=utf-8"),
-        "json" => (ExportFormat::Json, "application/json"),
-        "jsonl" | "jsonlines" | "ndjson" => (ExportFormat::JsonLines, "application/x-ndjson"),
+    let format = match params.format.to_ascii_lowercase().as_str() {
+        "csv" => ExportFormat::Csv,
+        "json" => ExportFormat::Json,
+        "jsonl" | "jsonlines" | "ndjson" => ExportFormat::JsonLines,
+        "parquet" => ExportFormat::Parquet,
         other => {
             return (
                 StatusCode::BAD_REQUEST,
                 [(header::CONTENT_TYPE, "application/json")],
                 serde_json::json!({
-                    "error": format!("Unsupported export format '{}'; expected csv, json, or jsonl", other)
+                    "error": format!("Unsupported export format '{}'; expected csv, json, jsonl, or parquet", other)
                 })
                 .to_string(),
             )
@@ -813,34 +827,92 @@ async fn export_table_handler(
             .into_response();
     }
 
-    let safe_table = table.replace('"', "\"\"");
-    let sql = format!("SELECT * FROM \"{}\"", safe_table);
-
-    match engine.query(&sql).await {
-        Ok(df) => match df.collect().await {
-            Ok(batches) => {
-                let rows = arrow_batches_to_json_rows(&batches);
-                let options = ExportOptions {
-                    format,
-                    ..Default::default()
-                };
-                let body = Exporter::export(&rows, &options, &table);
-                (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], body).into_response()
-            }
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                [(header::CONTENT_TYPE, "application/json")],
-                serde_json::json!({"error": format!("Export execution failed: {}", e)}).to_string(),
-            )
-                .into_response(),
-        },
+    match export_table_to_bytes(&engine, &table, format).await {
+        Ok((bytes, content_type)) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, content_type)],
+            bytes,
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             [(header::CONTENT_TYPE, "application/json")],
-            serde_json::json!({"error": format!("Export query error: {}", e)}).to_string(),
+            serde_json::json!({"error": format!("Export failed: {}", e)}).to_string(),
         )
             .into_response(),
     }
+}
+
+#[derive(serde::Deserialize)]
+struct HybridJoinRequest {
+    sql: String,
+    join_column: String,
+    #[serde(default)]
+    edge_type: Option<String>,
+    #[serde(default = "default_hybrid_depth")]
+    depth: usize,
+}
+
+fn default_hybrid_depth() -> usize {
+    1
+}
+
+async fn graph_hybrid_join_handler(
+    Extension(engine): Extension<Arc<MiracleEngine>>,
+    Extension(graph_db): Extension<Arc<GraphDb>>,
+    axum::Json(req): axum::Json<HybridJoinRequest>,
+) -> impl axum::response::IntoResponse {
+    use axum::http::StatusCode;
+    match graph_db
+        .hybrid_sql_graph_join(
+            &req.sql,
+            &req.join_column,
+            req.edge_type.as_deref(),
+            req.depth,
+            &engine,
+        )
+        .await
+    {
+        Ok(rows) => (
+            StatusCode::OK,
+            axum::Json(serde_json::json!({ "rows": rows, "count": rows.len() })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({ "error": e })),
+        ),
+    }
+}
+
+async fn otel_status_handler() -> impl axum::response::IntoResponse {
+    axum::Json(crate::observability::tracing::otel_status())
+}
+
+#[derive(serde::Deserialize)]
+struct QueryTimingParams {
+    #[serde(default = "default_timing_limit")]
+    limit: usize,
+    #[serde(default)]
+    slow_only: bool,
+}
+
+fn default_timing_limit() -> usize {
+    50
+}
+
+async fn recent_queries_handler(
+    Extension(ring): Extension<Arc<crate::observability::QueryTimingRing>>,
+    axum::extract::Query(params): axum::extract::Query<QueryTimingParams>,
+) -> impl axum::response::IntoResponse {
+    let entries = if params.slow_only {
+        ring.slow_queries(params.limit).await
+    } else {
+        ring.recent(params.limit).await
+    };
+    axum::Json(serde_json::json!({
+        "entries": entries,
+        "total_recorded": ring.count().await,
+    }))
 }
 
 #[cfg(test)]

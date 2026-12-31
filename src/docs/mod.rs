@@ -439,6 +439,253 @@ impl DocGenerator {
     }
 }
 
+/// Column entry in a generated data dictionary.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DataDictionaryColumn {
+    pub name: String,
+    pub data_type: String,
+    pub nullable: bool,
+    pub primary_key: bool,
+    pub foreign_key: Option<String>,
+    pub description: Option<String>,
+}
+
+/// Table entry in a generated data dictionary.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DataDictionaryTable {
+    pub name: String,
+    pub description: Option<String>,
+    pub columns: Vec<DataDictionaryColumn>,
+}
+
+/// Detected or declared foreign-key relationship between two tables.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ForeignKeyLink {
+    pub from_table: String,
+    pub from_column: String,
+    pub to_table: String,
+    pub to_column: String,
+}
+
+/// Generated data dictionary containing table definitions and detected relationships.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DataDictionary {
+    pub table_count: usize,
+    pub column_count: usize,
+    pub relationship_count: usize,
+    pub tables: Vec<DataDictionaryTable>,
+    pub relationships: Vec<ForeignKeyLink>,
+}
+
+fn sanitize_mermaid_ident(raw: &str) -> String {
+    let mut out: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if out.is_empty() {
+        return "unknown".to_string();
+    }
+    if out.as_bytes()[0].is_ascii_digit() {
+        out.insert(0, '_');
+    }
+    out
+}
+
+fn escape_mermaid_comment(raw: &str) -> String {
+    raw.replace('\\', "\\\\")
+        .replace('"', "'")
+        .replace(['\r', '\n'], " ")
+        .trim()
+        .to_string()
+}
+
+/// Infer foreign-key links from explicit `column.foreign_key` annotations and from
+/// columns ending in `_id` matching a singular or plural table name that exposes an `id` column.
+pub fn infer_foreign_keys(tables: &[DataDictionaryTable]) -> Vec<ForeignKeyLink> {
+    let mut table_by_lower: HashMap<String, &DataDictionaryTable> = HashMap::new();
+    for table in tables {
+        table_by_lower.insert(table.name.to_ascii_lowercase(), table);
+    }
+
+    let mut links = Vec::new();
+    let mut seen: std::collections::HashSet<(String, String, String, String)> =
+        std::collections::HashSet::new();
+
+    for table in tables {
+        for col in &table.columns {
+            if let Some(ref fk) = col.foreign_key {
+                if let Some((target_table, target_col)) = fk.split_once('.') {
+                    let key = (
+                        table.name.clone(),
+                        col.name.clone(),
+                        target_table.to_string(),
+                        target_col.to_string(),
+                    );
+                    if seen.insert(key.clone()) {
+                        links.push(ForeignKeyLink {
+                            from_table: key.0,
+                            from_column: key.1,
+                            to_table: key.2,
+                            to_column: key.3,
+                        });
+                    }
+                    continue;
+                }
+            }
+
+            let lower_col = col.name.to_ascii_lowercase();
+            let Some(prefix) = lower_col.strip_suffix("_id") else {
+                continue;
+            };
+            if prefix.is_empty() {
+                continue;
+            }
+
+            let mut candidates = vec![
+                prefix.to_string(),
+                format!("{}s", prefix),
+                format!("{}es", prefix),
+            ];
+            if prefix.len() > 1 && prefix.ends_with('y') {
+                candidates.push(format!("{}ies", &prefix[..prefix.len() - 1]));
+            }
+            if prefix.len() > 1 && prefix.ends_with('s') {
+                candidates.push(prefix[..prefix.len() - 1].to_string());
+            }
+
+            for candidate in candidates {
+                if let Some(target) = table_by_lower.get(&candidate) {
+                    let id_col = target
+                        .columns
+                        .iter()
+                        .find(|c| c.name.eq_ignore_ascii_case("id"));
+                    if let Some(id_col) = id_col {
+                        let key = (
+                            table.name.clone(),
+                            col.name.clone(),
+                            target.name.clone(),
+                            id_col.name.clone(),
+                        );
+                        if seen.insert(key.clone()) {
+                            links.push(ForeignKeyLink {
+                                from_table: key.0,
+                                from_column: key.1,
+                                to_table: key.2,
+                                to_column: key.3,
+                            });
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    links
+}
+
+/// Build a structured [`DataDictionary`] from table definitions, inferring FK relationships.
+pub fn generate_data_dictionary(tables: &[DataDictionaryTable]) -> DataDictionary {
+    let relationships = infer_foreign_keys(tables);
+    let fk_map: HashMap<(&str, &str), String> = relationships
+        .iter()
+        .map(|l| {
+            (
+                (l.from_table.as_str(), l.from_column.as_str()),
+                format!("{}.{}", l.to_table, l.to_column),
+            )
+        })
+        .collect();
+
+    let mut normalized_tables = Vec::with_capacity(tables.len());
+    let mut column_count = 0usize;
+
+    for table in tables {
+        let mut cols = Vec::with_capacity(table.columns.len());
+        for col in &table.columns {
+            column_count += 1;
+            let mut normalized = col.clone();
+            if normalized.foreign_key.is_none() {
+                if let Some(inferred) = fk_map.get(&(table.name.as_str(), col.name.as_str())) {
+                    normalized.foreign_key = Some(inferred.clone());
+                }
+            }
+            cols.push(normalized);
+        }
+        normalized_tables.push(DataDictionaryTable {
+            name: table.name.clone(),
+            description: table.description.clone(),
+            columns: cols,
+        });
+    }
+
+    DataDictionary {
+        table_count: normalized_tables.len(),
+        column_count,
+        relationship_count: relationships.len(),
+        tables: normalized_tables,
+        relationships,
+    }
+}
+
+/// Generate a valid Mermaid `erDiagram` string for the provided tables and foreign-key links.
+pub fn generate_erd_mermaid(tables: &[DataDictionaryTable], links: &[ForeignKeyLink]) -> String {
+    let mut fk_cols: std::collections::HashSet<(&str, &str)> = std::collections::HashSet::new();
+    for link in links {
+        fk_cols.insert((link.from_table.as_str(), link.from_column.as_str()));
+    }
+
+    let mut out = String::from("erDiagram\n");
+
+    for table in tables {
+        let table_ident = sanitize_mermaid_ident(&table.name);
+        out.push_str(&format!("    {} {{\n", table_ident));
+        for col in &table.columns {
+            let col_type = sanitize_mermaid_ident(&col.data_type);
+            let col_name = sanitize_mermaid_ident(&col.name);
+            let is_fk = col.foreign_key.is_some()
+                || fk_cols.contains(&(table.name.as_str(), col.name.as_str()));
+
+            let mut line = format!("        {} {}", col_type, col_name);
+            if col.primary_key && is_fk {
+                line.push_str(" PK, FK");
+            } else if col.primary_key {
+                line.push_str(" PK");
+            } else if is_fk {
+                line.push_str(" FK");
+            }
+
+            if let Some(ref desc) = col.description {
+                let escaped = escape_mermaid_comment(desc);
+                if !escaped.is_empty() {
+                    line.push_str(&format!(" \"{}\"", escaped));
+                }
+            }
+            line.push('\n');
+            out.push_str(&line);
+        }
+        out.push_str("    }\n");
+    }
+
+    for link in links {
+        let to_ident = sanitize_mermaid_ident(&link.to_table);
+        let from_ident = sanitize_mermaid_ident(&link.from_table);
+        let label = escape_mermaid_comment(&link.from_column);
+        out.push_str(&format!(
+            "    {} ||--o{{ {} : \"{}\"\n",
+            to_ident, from_ident, label
+        ));
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,5 +773,95 @@ mod tests {
         );
         assert!(spec["components"]["schemas"]["Order"].is_object());
         assert!(spec["components"]["securitySchemes"]["bearerAuth"].is_object());
+    }
+
+    #[test]
+    fn test_generate_data_dictionary_and_erd_mermaid() {
+        let tables = vec![
+            DataDictionaryTable {
+                name: "users".to_string(),
+                description: Some("Registered accounts".to_string()),
+                columns: vec![
+                    DataDictionaryColumn {
+                        name: "id".to_string(),
+                        data_type: "Int32".to_string(),
+                        nullable: false,
+                        primary_key: true,
+                        foreign_key: None,
+                        description: Some("Primary \"user\" id".to_string()),
+                    },
+                    DataDictionaryColumn {
+                        name: "email".to_string(),
+                        data_type: "Utf8".to_string(),
+                        nullable: false,
+                        primary_key: false,
+                        foreign_key: None,
+                        description: Some("Line1\nLine2".to_string()),
+                    },
+                ],
+            },
+            DataDictionaryTable {
+                name: "orders-v2".to_string(),
+                description: Some("Customer orders".to_string()),
+                columns: vec![
+                    DataDictionaryColumn {
+                        name: "id".to_string(),
+                        data_type: "Int32".to_string(),
+                        nullable: false,
+                        primary_key: true,
+                        foreign_key: None,
+                        description: None,
+                    },
+                    DataDictionaryColumn {
+                        name: "user_id".to_string(),
+                        data_type: "Int32".to_string(),
+                        nullable: false,
+                        primary_key: false,
+                        foreign_key: None,
+                        description: Some("Owner reference".to_string()),
+                    },
+                    DataDictionaryColumn {
+                        name: "embedding".to_string(),
+                        data_type: "FixedSizeList(384)".to_string(),
+                        nullable: true,
+                        primary_key: false,
+                        foreign_key: None,
+                        description: None,
+                    },
+                ],
+            },
+        ];
+
+        let dict = generate_data_dictionary(&tables);
+        assert_eq!(dict.table_count, 2);
+        assert_eq!(dict.column_count, 5);
+        assert_eq!(dict.relationship_count, 1);
+        assert_eq!(
+            dict.relationships[0],
+            ForeignKeyLink {
+                from_table: "orders-v2".to_string(),
+                from_column: "user_id".to_string(),
+                to_table: "users".to_string(),
+                to_column: "id".to_string(),
+            }
+        );
+
+        let dict_json = serde_json::to_value(&dict).unwrap();
+        assert_eq!(dict_json["table_count"], 2);
+        assert_eq!(
+            dict_json["tables"][1]["columns"][1]["foreign_key"],
+            "users.id"
+        );
+
+        let mermaid = generate_erd_mermaid(&dict.tables, &dict.relationships);
+        assert!(mermaid.starts_with("erDiagram\n"));
+        assert!(mermaid.contains("    users {\n"));
+        assert!(mermaid.contains("        Int32 id PK \"Primary 'user' id\"\n"));
+        assert!(mermaid.contains("        Utf8 email \"Line1 Line2\"\n"));
+        // Non-alphanumeric identifier characters are sanitized.
+        assert!(mermaid.contains("    orders_v2 {\n"));
+        assert!(mermaid.contains("        Int32 user_id FK \"Owner reference\"\n"));
+        assert!(mermaid.contains("        FixedSizeList_384_ embedding\n"));
+        assert!(mermaid.contains("    users ||--o{ orders_v2 : \"user_id\"\n"));
     }
 }

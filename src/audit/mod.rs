@@ -6,11 +6,13 @@
 //! - Tamper-evident proof generation
 
 pub mod merkle;
+pub mod tantivy_ledger;
 
 pub use merkle::{
     AuditAction, AuditActor, MerkleAuditEntry, MerkleAuditError, MerkleAuditTree, MerkleProof,
     SignedRoot,
 };
+pub use tantivy_ledger::TantivyAuditLedger;
 
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,7 +31,7 @@ pub struct AuditEntry {
     pub hash: String, // BLAKE3 hash of canonical payload
 }
 
-fn compute_entry_hash(
+pub(crate) fn compute_entry_hash(
     timestamp: u64,
     actor: &str,
     action: &str,

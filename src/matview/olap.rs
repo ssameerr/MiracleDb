@@ -209,6 +209,127 @@ impl OlapAggregation {
 }
 
 // ---------------------------------------------------------------------------
+// OLAP Cube Execution
+// ---------------------------------------------------------------------------
+
+/// Escape a SQL identifier by doubling embedded double-quotes.
+fn escape_ident(ident: &str) -> String {
+    ident.replace('"', "\"\"")
+}
+
+/// Convert non-empty Arrow record batches to JSON row objects using `arrow::json::ArrayWriter`.
+fn batches_to_json_rows(
+    batches: &[arrow::record_batch::RecordBatch],
+) -> Result<Vec<serde_json::Value>, String> {
+    let refs: Vec<&arrow::record_batch::RecordBatch> =
+        batches.iter().filter(|b| b.num_rows() > 0).collect();
+    if refs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut buf = Vec::new();
+    let mut writer = arrow::json::ArrayWriter::new(&mut buf);
+    writer.write_batches(&refs).map_err(|e| e.to_string())?;
+    writer.finish().map_err(|e| e.to_string())?;
+    serde_json::from_slice(&buf).map_err(|e| e.to_string())
+}
+
+/// Execute an OLAP CUBE aggregation against `engine` using `cube_combinations` + `UNION ALL`.
+///
+/// Each grouping set produces one `SELECT` branch where omitted dimensions are emitted as
+/// `NULL AS "<dim>"` and the measure expression is aliased as `measure`. The full-dimension
+/// grouping set is placed first so DataFusion infers concrete column types before coercing
+/// `NULL` placeholders from rolled-up branches.
+pub async fn execute_olap_cube(
+    engine: &crate::engine::MiracleEngine,
+    table: &str,
+    dimensions: &[String],
+    measure_expr: &str,
+) -> Result<Vec<serde_json::Value>, String> {
+    let table = table.trim();
+    if table.is_empty() {
+        return Err("OLAP cube table name must not be empty".to_string());
+    }
+    if dimensions.is_empty() {
+        return Err("OLAP cube requires at least one dimension".to_string());
+    }
+    if dimensions.len() > 10 {
+        return Err("OLAP cube supports at most 10 dimensions".to_string());
+    }
+    let measure_expr = measure_expr.trim();
+    if measure_expr.is_empty() {
+        return Err("OLAP cube measure expression must not be empty".to_string());
+    }
+
+    let mut trimmed_dims = Vec::with_capacity(dimensions.len());
+    let mut seen = std::collections::HashSet::with_capacity(dimensions.len());
+    for dim in dimensions {
+        let d = dim.trim();
+        if d.is_empty() {
+            return Err("OLAP cube dimension names must not be empty".to_string());
+        }
+        if !seen.insert(d.to_string()) {
+            return Err(format!("Duplicate OLAP cube dimension: {}", d));
+        }
+        trimmed_dims.push(d.to_string());
+    }
+
+    let escaped_table = escape_ident(table);
+    let mut combos = cube_combinations(&trimmed_dims);
+    // Put full-dimension subset first (concrete types) and grand total () last.
+    combos.reverse();
+
+    let mut branches = Vec::with_capacity(combos.len());
+    for combo in &combos {
+        let active: std::collections::HashSet<&str> =
+            combo.iter().map(|s| s.as_str()).collect();
+        let select_dims: Vec<String> = trimmed_dims
+            .iter()
+            .map(|dim| {
+                let escaped_dim = escape_ident(dim);
+                if active.contains(dim.as_str()) {
+                    format!("\"{}\"", escaped_dim)
+                } else {
+                    format!("NULL AS \"{}\"", escaped_dim)
+                }
+            })
+            .collect();
+
+        let branch = if combo.is_empty() {
+            format!(
+                "SELECT {}, {} AS measure FROM \"{}\"",
+                select_dims.join(", "),
+                measure_expr,
+                escaped_table
+            )
+        } else {
+            let group_by: Vec<String> = combo
+                .iter()
+                .map(|dim| format!("\"{}\"", escape_ident(dim)))
+                .collect();
+            format!(
+                "SELECT {}, {} AS measure FROM \"{}\" GROUP BY {}",
+                select_dims.join(", "),
+                measure_expr,
+                escaped_table,
+                group_by.join(", ")
+            )
+        };
+        branches.push(branch);
+    }
+
+    let sql = branches.join(" UNION ALL ");
+    let batches = engine
+        .query(&sql)
+        .await
+        .map_err(|e| format!("OLAP cube query failed: {}", e))?
+        .collect()
+        .await
+        .map_err(|e| format!("OLAP cube collection failed: {}", e))?;
+
+    batches_to_json_rows(&batches)
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -313,5 +434,103 @@ mod tests {
         let json = serde_json::to_string(&spec).unwrap();
         let back: WindowSpec = serde_json::from_str(&json).unwrap();
         assert_eq!(back.partition_by, spec.partition_by);
+    }
+
+    #[tokio::test]
+    async fn execute_olap_cube_returns_all_grouping_levels() {
+        use std::collections::HashMap;
+        use std::sync::Arc;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let config = crate::engine::EngineConfig {
+            data_dir: tmp.path().to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let engine = crate::engine::MiracleEngine::with_config(config)
+            .await
+            .unwrap();
+
+        let schema = Arc::new(arrow::datatypes::Schema::new(vec![
+            arrow::datatypes::Field::new("region", arrow::datatypes::DataType::Utf8, false),
+            arrow::datatypes::Field::new("product", arrow::datatypes::DataType::Utf8, false),
+            arrow::datatypes::Field::new("amount", arrow::datatypes::DataType::Float64, false),
+        ]));
+        let batch = arrow::record_batch::RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(arrow::array::StringArray::from(vec![
+                    "east", "east", "west", "west",
+                ])),
+                Arc::new(arrow::array::StringArray::from(vec![
+                    "widget", "gadget", "widget", "widget",
+                ])),
+                Arc::new(arrow::array::Float64Array::from(vec![10.0, 20.0, 30.0, 40.0])),
+            ],
+        )
+        .unwrap();
+        let table = datafusion::datasource::MemTable::try_new(schema, vec![vec![batch]]).unwrap();
+        engine
+            .ctx
+            .register_table("sales", Arc::new(table))
+            .unwrap();
+
+        // Input validation checks
+        assert!(execute_olap_cube(&engine, "", &["region".into()], "SUM(amount)")
+            .await
+            .is_err());
+        assert!(execute_olap_cube(&engine, "sales", &[], "SUM(amount)")
+            .await
+            .is_err());
+        assert!(execute_olap_cube(&engine, "sales", &["region".into()], "   ")
+            .await
+            .is_err());
+
+        let rows = execute_olap_cube(
+            &engine,
+            "sales",
+            &["region".to_string(), "product".to_string()],
+            "SUM(amount)",
+        )
+        .await
+        .unwrap();
+
+        // 3 detail + 2 per-region + 2 per-product + 1 grand total = 8 rows
+        assert_eq!(rows.len(), 8);
+
+        let mut lookup: HashMap<(Option<String>, Option<String>), f64> = HashMap::new();
+        for row in &rows {
+            let region = row
+                .get("region")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let product = row
+                .get("product")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let measure = row.get("measure").and_then(|v| v.as_f64()).unwrap();
+            lookup.insert((region, product), measure);
+        }
+
+        // Grand total
+        assert_eq!(lookup.get(&(None, None)), Some(&100.0));
+        // Per-region subtotals
+        assert_eq!(lookup.get(&(Some("east".into()), None)), Some(&30.0));
+        assert_eq!(lookup.get(&(Some("west".into()), None)), Some(&70.0));
+        // Per-product subtotals
+        assert_eq!(lookup.get(&(None, Some("widget".into()))), Some(&80.0));
+        assert_eq!(lookup.get(&(None, Some("gadget".into()))), Some(&20.0));
+        // (region, product) detail cells
+        assert_eq!(
+            lookup.get(&(Some("east".into()), Some("widget".into()))),
+            Some(&10.0)
+        );
+        assert_eq!(
+            lookup.get(&(Some("east".into()), Some("gadget".into()))),
+            Some(&20.0)
+        );
+        assert_eq!(
+            lookup.get(&(Some("west".into()), Some("widget".into()))),
+            Some(&70.0)
+        );
     }
 }

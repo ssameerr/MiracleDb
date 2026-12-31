@@ -232,9 +232,12 @@ pub struct QueryResponse {
 async fn execute_query(
     Extension(engine): Extension<Arc<MiracleEngine>>,
     Extension(security_mgr): Extension<Arc<SecurityManager>>,
+    timing_ring: Option<Extension<Arc<crate::observability::QueryTimingRing>>>,
+    dashboard_state: Option<Extension<Arc<crate::api::dashboard::DashboardState>>>,
     claims: Option<Extension<crate::api::middleware::Claims>>,
     Json(req): Json<QueryRequest>,
 ) -> Result<Json<QueryResponse>, (StatusCode, String)> {
+    let query_start = std::time::Instant::now();
     let user_id = claims
         .map(|c| c.sub.clone())
         .unwrap_or_else(|| "anonymous".to_string());
@@ -327,6 +330,16 @@ async fn execute_query(
                 row.push(json_val);
             }
             rows.push(row);
+        }
+    }
+
+    let elapsed_ms = query_start.elapsed().as_millis() as u64;
+    if let Some(Extension(ring)) = timing_ring {
+        ring.record(&req.sql, elapsed_ms, Some(user_id.clone())).await;
+    }
+    if elapsed_ms >= 100 {
+        if let Some(Extension(dash)) = dashboard_state {
+            dash.record_slow_query(req.sql.clone(), elapsed_ms).await;
         }
     }
 
