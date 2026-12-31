@@ -58,6 +58,7 @@ pub fn routes() -> Router {
         .route("/checkpoint", post(run_checkpoint))
         // Debug & Benchmarking
         .route("/debug/benchmark", post(run_benchmark))
+        .route("/debug/seed", post(seed_data))
         // ONNX Model Management
         .route("/models", get(list_models).post(load_model))
         .route("/models/:name", delete(unload_model))
@@ -216,10 +217,113 @@ async fn run_benchmark(
     }))
 }
 
+const DEFAULT_SEED_ROWS: usize = 100;
+const MAX_SEED_ROWS: usize = 100_000;
+const DEFAULT_SEED_TABLE: &str = "users";
+
+#[derive(Debug, Default, Deserialize)]
+struct SeedRequest {
+    table: Option<String>,
+    #[serde(alias = "count")]
+    rows: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+struct SeedResponse {
+    tables_seeded: usize,
+    rows_created: usize,
+}
+
+fn is_valid_seed_table_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+}
+
+async fn seed_data(
+    Extension(engine): Extension<Arc<MiracleEngine>>,
+    body: Option<Json<SeedRequest>>,
+) -> Result<Json<SeedResponse>, (StatusCode, String)> {
+    let req = body.map(|Json(r)| r).unwrap_or_default();
+    let table_name = req
+        .table
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_SEED_TABLE)
+        .to_string();
+
+    if !is_valid_seed_table_name(&table_name) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("Invalid table name: '{}'", table_name),
+        ));
+    }
+
+    let row_count = req.rows.unwrap_or(DEFAULT_SEED_ROWS).min(MAX_SEED_ROWS);
+
+    let schema = Arc::new(arrow::datatypes::Schema::new(vec![
+        arrow::datatypes::Field::new("id", arrow::datatypes::DataType::Int64, false),
+        arrow::datatypes::Field::new("name", arrow::datatypes::DataType::Utf8, false),
+        arrow::datatypes::Field::new("value", arrow::datatypes::DataType::Float64, false),
+        arrow::datatypes::Field::new("active", arrow::datatypes::DataType::Boolean, false),
+    ]));
+
+    let chunk_size = 10_000;
+    let mut batches = Vec::new();
+    let mut start = 0usize;
+    while start < row_count {
+        let end = (start + chunk_size).min(row_count);
+        let len = end - start;
+        let mut ids = Vec::with_capacity(len);
+        let mut names = Vec::with_capacity(len);
+        let mut values = Vec::with_capacity(len);
+        let mut actives = Vec::with_capacity(len);
+
+        for i in start..end {
+            let row_num = i + 1;
+            ids.push(row_num as i64);
+            names.push(format!("{}_{}", table_name, row_num));
+            values.push(((row_num * 17) % 1000) as f64 / 10.0);
+            actives.push(row_num % 2 == 0);
+        }
+
+        let batch = arrow::record_batch::RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(arrow::array::Int64Array::from(ids)),
+                Arc::new(arrow::array::StringArray::from(names)),
+                Arc::new(arrow::array::Float64Array::from(values)),
+                Arc::new(arrow::array::BooleanArray::from(actives)),
+            ],
+        )
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+        batches.push(batch);
+        start = end;
+    }
+
+    let mem_table = datafusion::datasource::MemTable::try_new(schema, vec![batches])
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let _ = engine.ctx.deregister_table(&table_name);
+    engine
+        .ctx
+        .register_table(&table_name, Arc::new(mem_table))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Json(SeedResponse {
+        tables_seeded: 1,
+        rows_created: row_count,
+    }))
+}
+
 #[derive(Deserialize)]
 pub struct QueryRequest {
     pub sql: String,
     pub params: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -311,18 +415,27 @@ async fn execute_query(
         }
     }
 
-    let df = engine
-        .query(&sql_to_run)
-        .await
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    let timeout_duration =
+        std::time::Duration::from_millis(req.timeout_ms.unwrap_or(30_000).clamp(1, 300_000));
 
-    let schema = df.schema();
-    let columns: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
+    let (columns, batches) = tokio::time::timeout(timeout_duration, async {
+        let df = engine
+            .query(&sql_to_run)
+            .await
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
 
-    let batches = df
-        .collect()
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let schema = df.schema();
+        let columns: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
+
+        let batches = df
+            .collect()
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+        Ok::<_, (StatusCode, String)>((columns, batches))
+    })
+    .await
+    .map_err(|_| (StatusCode::REQUEST_TIMEOUT, "Query timed out".to_string()))??;
 
     let mut rows = Vec::new();
     for batch in batches {
@@ -1749,6 +1862,7 @@ mod tests {
             Json(QueryRequest {
                 sql: select_sql.to_string(),
                 params: None,
+                timeout_ms: None,
             }),
         )
         .await
@@ -1766,6 +1880,7 @@ mod tests {
             Json(QueryRequest {
                 sql: select_sql.to_string(),
                 params: None,
+                timeout_ms: None,
             }),
         )
         .await
@@ -1795,6 +1910,7 @@ mod tests {
             Json(QueryRequest {
                 sql: "INSERT INTO rest_cache_items VALUES (2, 'beta')".to_string(),
                 params: None,
+                timeout_ms: None,
             }),
         )
         .await
@@ -1811,6 +1927,7 @@ mod tests {
             Json(QueryRequest {
                 sql: select_sql.to_string(),
                 params: None,
+                timeout_ms: None,
             }),
         )
         .await
@@ -1836,11 +1953,98 @@ mod tests {
             Json(QueryRequest {
                 sql: "DROP TABLE rest_cache_items".to_string(),
                 params: None,
+                timeout_ms: None,
             }),
         )
         .await
         .expect("drop");
 
         assert!(query_cache.get(select_sql).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_seed_data_populates_queryable_rows_and_query_timeout_ms() {
+        let engine = Arc::new(MiracleEngine::new().await.expect("engine init"));
+        let security_mgr = Arc::new(SecurityManager::new());
+
+        // Default empty body seeds DEFAULT_SEED_TABLE with DEFAULT_SEED_ROWS
+        let default_resp = seed_data(Extension(engine.clone()), None)
+            .await
+            .expect("default seed");
+        assert_eq!(default_resp.0.tables_seeded, 1);
+        assert_eq!(default_resp.0.rows_created, DEFAULT_SEED_ROWS);
+
+        // CLI payload format (`count` alias)
+        let cli_req: SeedRequest =
+            serde_json::from_value(serde_json::json!({ "table": "seed_cli_users", "count": 4 }))
+                .expect("cli payload deserializes");
+        let cli_resp = seed_data(Extension(engine.clone()), Some(Json(cli_req)))
+            .await
+            .expect("cli seed");
+        assert_eq!(cli_resp.0.tables_seeded, 1);
+        assert_eq!(cli_resp.0.rows_created, 4);
+
+        // Empty JSON object payload `{}`
+        let empty_req: SeedRequest =
+            serde_json::from_str("{}").expect("empty object deserializes");
+        let empty_resp = seed_data(Extension(engine.clone()), Some(Json(empty_req)))
+            .await
+            .expect("empty object seed");
+        assert_eq!(empty_resp.0.tables_seeded, 1);
+        assert_eq!(empty_resp.0.rows_created, DEFAULT_SEED_ROWS);
+
+        // Invalid table name rejected
+        let bad_req = SeedRequest {
+            table: Some("users; DROP TABLE x".to_string()),
+            rows: Some(1),
+        };
+        let bad_err = seed_data(Extension(engine.clone()), Some(Json(bad_req)))
+            .await
+            .expect_err("invalid table name must fail");
+        assert_eq!(bad_err.0, StatusCode::BAD_REQUEST);
+
+        // Row count capped at MAX_SEED_ROWS
+        let capped_req: SeedRequest = serde_json::from_value(
+            serde_json::json!({ "table": "seed_capped", "rows": MAX_SEED_ROWS + 50 }),
+        )
+        .expect("capped payload deserializes");
+        let capped_resp = seed_data(Extension(engine.clone()), Some(Json(capped_req)))
+            .await
+            .expect("capped seed");
+        assert_eq!(capped_resp.0.rows_created, MAX_SEED_ROWS);
+
+        // QueryRequest deserializes with and without timeout_ms
+        let qr_with_timeout: QueryRequest =
+            serde_json::from_str(r#"{"sql":"SELECT 1","timeout_ms":2500}"#)
+                .expect("query request with timeout_ms");
+        assert_eq!(qr_with_timeout.timeout_ms, Some(2500));
+
+        let qr_without_timeout: QueryRequest =
+            serde_json::from_str(r#"{"sql":"SELECT 1"}"#)
+                .expect("query request without timeout_ms");
+        assert_eq!(qr_without_timeout.timeout_ms, None);
+
+        // Seeded rows are queryable via execute_query with timeout_ms set
+        let query_resp = execute_query(
+            Extension(engine.clone()),
+            Extension(security_mgr),
+            None,
+            None,
+            None,
+            admin_claims(),
+            Json(QueryRequest {
+                sql: "SELECT id, name, value, active FROM seed_cli_users ORDER BY id".to_string(),
+                params: None,
+                timeout_ms: Some(5_000),
+            }),
+        )
+        .await
+        .expect("query seeded rows");
+        assert_eq!(query_resp.0.row_count, 4);
+        assert_eq!(query_resp.0.columns, vec!["id", "name", "value", "active"]);
+        assert_eq!(query_resp.0.rows[0][0], serde_json::json!(1));
+        assert_eq!(query_resp.0.rows[0][1], serde_json::json!("seed_cli_users_1"));
+        assert_eq!(query_resp.0.rows[0][3], serde_json::json!(false));
+        assert_eq!(query_resp.0.rows[1][3], serde_json::json!(true));
     }
 }

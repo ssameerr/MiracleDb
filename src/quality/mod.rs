@@ -363,6 +363,245 @@ impl Default for QualityEngine {
     }
 }
 
+/// Validate a JSON value against a practical subset of JSON Schema (Draft-07 style).
+///
+/// Supported keywords: `type` (string or array of strings), `required`, `properties`,
+/// `minimum`, `maximum`, `minLength`, `maxLength`, `pattern`, `enum`, and `items`.
+/// Returns human-readable validation errors; an empty `Vec` means the value is valid.
+pub fn validate_json_schema(
+    value: &serde_json::Value,
+    schema: &serde_json::Value,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    validate_value(value, schema, "$", &mut errors);
+    errors
+}
+
+fn validate_value(
+    value: &serde_json::Value,
+    schema: &serde_json::Value,
+    path: &str,
+    errors: &mut Vec<String>,
+) {
+    let obj = match schema.as_object() {
+        Some(obj) => obj,
+        None => return,
+    };
+
+    if let Some(type_val) = obj.get("type") {
+        match type_val {
+            serde_json::Value::String(expected) => {
+                if !matches_json_type(value, expected) {
+                    errors.push(format!(
+                        "{}: expected type '{}', got '{}'",
+                        path,
+                        expected,
+                        json_type_name(value)
+                    ));
+                }
+            }
+            serde_json::Value::Array(expected_types) => {
+                let allowed: Vec<&str> = expected_types.iter().filter_map(|t| t.as_str()).collect();
+                if !allowed.iter().any(|t| matches_json_type(value, t)) {
+                    errors.push(format!(
+                        "{}: expected one of types [{}], got '{}'",
+                        path,
+                        allowed.join(", "),
+                        json_type_name(value)
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(allowed) = obj.get("enum").and_then(|v| v.as_array()) {
+        if !allowed.contains(value) {
+            errors.push(format!(
+                "{}: value {} is not in enum {:?}",
+                path, value, allowed
+            ));
+        }
+    }
+
+    if let Some(map) = value.as_object() {
+        if let Some(required) = obj.get("required").and_then(|v| v.as_array()) {
+            for field in required {
+                if let Some(name) = field.as_str() {
+                    if !map.contains_key(name) {
+                        errors.push(format!("{}: missing required property '{}'", path, name));
+                    }
+                }
+            }
+        }
+
+        if let Some(properties) = obj.get("properties").and_then(|v| v.as_object()) {
+            for (prop_name, prop_schema) in properties {
+                if let Some(prop_val) = map.get(prop_name) {
+                    let child_path = format!("{}.{}", path, prop_name);
+                    validate_value(prop_val, prop_schema, &child_path, errors);
+                }
+            }
+        }
+    }
+
+    if let Some(num) = value.as_f64() {
+        if let Some(min) = obj.get("minimum").and_then(|v| v.as_f64()) {
+            if num < min {
+                errors.push(format!("{}: value {} is less than minimum {}", path, num, min));
+            }
+        }
+        if let Some(max) = obj.get("maximum").and_then(|v| v.as_f64()) {
+            if num > max {
+                errors.push(format!(
+                    "{}: value {} is greater than maximum {}",
+                    path, num, max
+                ));
+            }
+        }
+    }
+
+    if let Some(s) = value.as_str() {
+        let char_len = s.chars().count() as u64;
+        if let Some(min_len) = obj.get("minLength").and_then(|v| v.as_u64()) {
+            if char_len < min_len {
+                errors.push(format!(
+                    "{}: string length {} is less than minLength {}",
+                    path, char_len, min_len
+                ));
+            }
+        }
+        if let Some(max_len) = obj.get("maxLength").and_then(|v| v.as_u64()) {
+            if char_len > max_len {
+                errors.push(format!(
+                    "{}: string length {} is greater than maxLength {}",
+                    path, char_len, max_len
+                ));
+            }
+        }
+        if let Some(pattern) = obj.get("pattern").and_then(|v| v.as_str()) {
+            match regex::Regex::new(pattern) {
+                Ok(re) => {
+                    if !re.is_match(s) {
+                        errors.push(format!(
+                            "{}: string '{}' does not match pattern '{}'",
+                            path, s, pattern
+                        ));
+                    }
+                }
+                Err(err) => {
+                    errors.push(format!(
+                        "{}: invalid regex pattern '{}': {}",
+                        path, pattern, err
+                    ));
+                }
+            }
+        }
+    }
+
+    if let Some(items) = value.as_array() {
+        if let Some(item_schema) = obj.get("items") {
+            for (idx, item) in items.iter().enumerate() {
+                let child_path = format!("{}[{}]", path, idx);
+                validate_value(item, item_schema, &child_path, errors);
+            }
+        }
+    }
+}
+
+fn matches_json_type(value: &serde_json::Value, expected: &str) -> bool {
+    match expected {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "number" => value.is_number(),
+        "integer" => {
+            value.is_i64()
+                || value.is_u64()
+                || value
+                    .as_f64()
+                    .map_or(false, |n| n.is_finite() && n.fract() == 0.0)
+        }
+        "boolean" => value.is_boolean(),
+        "null" => value.is_null(),
+        _ => false,
+    }
+}
+
+fn json_type_name(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+    }
+}
+
+fn canonical_json(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let mut out = String::from("{");
+            for (i, k) in keys.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(k).unwrap_or_default());
+                out.push(':');
+                out.push_str(&canonical_json(&map[*k]));
+            }
+            out.push('}');
+            out
+        }
+        serde_json::Value::Array(arr) => {
+            let mut out = String::from("[");
+            for (i, v) in arr.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&canonical_json(v));
+            }
+            out.push(']');
+            out
+        }
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+/// Deduplicate rows by the tuple of `key_fields` (or by full canonical JSON value when
+/// `key_fields` is empty), preserving first-seen order.
+/// Returns `(unique_rows, duplicates_removed)`.
+pub fn deduplicate_rows(
+    rows: Vec<serde_json::Value>,
+    key_fields: &[String],
+) -> (Vec<serde_json::Value>, usize) {
+    let mut seen: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
+    let mut unique = Vec::new();
+    let mut duplicates_removed = 0usize;
+
+    for row in rows {
+        let key = if key_fields.is_empty() {
+            vec![canonical_json(&row)]
+        } else {
+            key_fields
+                .iter()
+                .map(|field| canonical_json(row.get(field).unwrap_or(&serde_json::Value::Null)))
+                .collect()
+        };
+
+        if seen.insert(key) {
+            unique.push(row);
+        } else {
+            duplicates_removed += 1;
+        }
+    }
+
+    (unique, duplicates_removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,5 +699,200 @@ mod tests {
         let engine = QualityEngine::new();
         let values = vec![1.0, f64::NAN, 2.0, 3.0, 4.0];
         let _ = engine.detect_outliers(&values);
+    }
+
+    #[test]
+    fn test_validate_json_schema_valid_nested_object() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "required": ["id", "email", "tags", "age"],
+            "properties": {
+                "id": { "type": "integer", "minimum": 1 },
+                "email": { "type": "string", "minLength": 5, "maxLength": 100, "pattern": "^[^@]+@[^@]+\\.[^@]+$" },
+                "age": { "type": "number", "minimum": 0, "maximum": 150 },
+                "role": { "type": "string", "enum": ["admin", "user", "guest"] },
+                "nickname": { "type": ["string", "null"], "minLength": 2 },
+                "tags": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 }
+                }
+            }
+        });
+
+        let valid = serde_json::json!({
+            "id": 42,
+            "email": "alice@example.com",
+            "age": 30.5,
+            "role": "admin",
+            "nickname": null,
+            "tags": ["rust", "db"]
+        });
+
+        assert!(validate_json_schema(&valid, &schema).is_empty());
+    }
+
+    #[test]
+    fn test_validate_json_schema_type_and_integer_checks() {
+        let str_schema = serde_json::json!({ "type": "string" });
+        let errs = validate_json_schema(&serde_json::json!(123), &str_schema);
+        assert_eq!(errs.len(), 1);
+        assert!(errs[0].contains("expected type 'string'"));
+
+        let union_schema = serde_json::json!({ "type": ["string", "boolean"] });
+        assert!(validate_json_schema(&serde_json::json!("ok"), &union_schema).is_empty());
+        assert!(validate_json_schema(&serde_json::json!(true), &union_schema).is_empty());
+        let errs = validate_json_schema(&serde_json::json!(99), &union_schema);
+        assert_eq!(errs.len(), 1);
+        assert!(errs[0].contains("expected one of types [string, boolean]"));
+
+        let int_schema = serde_json::json!({ "type": "integer" });
+        assert!(validate_json_schema(&serde_json::json!(7), &int_schema).is_empty());
+        assert!(validate_json_schema(&serde_json::json!(7.0), &int_schema).is_empty());
+        assert!(!validate_json_schema(&serde_json::json!(7.5), &int_schema).is_empty());
+        assert!(!validate_json_schema(&serde_json::json!("7"), &int_schema).is_empty());
+    }
+
+    #[test]
+    fn test_validate_json_schema_required_and_numeric_bounds() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "required": ["name", "score"],
+            "properties": {
+                "score": { "type": "number", "minimum": 0, "maximum": 100 }
+            }
+        });
+
+        let missing = serde_json::json!({ "name": "alice" });
+        let errs = validate_json_schema(&missing, &schema);
+        assert_eq!(errs.len(), 1);
+        assert!(errs[0].contains("missing required property 'score'"));
+
+        let low = serde_json::json!({ "name": "alice", "score": -1 });
+        let errs = validate_json_schema(&low, &schema);
+        assert_eq!(errs.len(), 1);
+        assert!(errs[0].contains("$.score") && errs[0].contains("minimum"));
+
+        let high = serde_json::json!({ "name": "alice", "score": 101 });
+        let errs = validate_json_schema(&high, &schema);
+        assert_eq!(errs.len(), 1);
+        assert!(errs[0].contains("$.score") && errs[0].contains("maximum"));
+
+        let exact = serde_json::json!({ "name": "alice", "score": 100 });
+        assert!(validate_json_schema(&exact, &schema).is_empty());
+    }
+
+    #[test]
+    fn test_validate_json_schema_string_length_pattern_and_enum() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "code": { "type": "string", "minLength": 2, "maxLength": 4, "pattern": "^[a-zé]+$" },
+                "status": { "enum": ["open", "closed"] }
+            }
+        });
+
+        // Two Unicode chars ("éé") is 4 UTF-8 bytes but 2 chars: valid.
+        let unicode_ok = serde_json::json!({ "code": "éé", "status": "open" });
+        assert!(validate_json_schema(&unicode_ok, &schema).is_empty());
+
+        let too_short = serde_json::json!({ "code": "a", "status": "pending" });
+        let errs = validate_json_schema(&too_short, &schema);
+        assert_eq!(errs.len(), 2);
+        assert!(errs.iter().any(|e| e.contains("minLength")));
+        assert!(errs.iter().any(|e| e.contains("enum")));
+
+        let too_long_bad_pat = serde_json::json!({ "code": "ABCDE", "status": "closed" });
+        let errs = validate_json_schema(&too_long_bad_pat, &schema);
+        assert_eq!(errs.len(), 2);
+        assert!(errs.iter().any(|e| e.contains("maxLength")));
+        assert!(errs.iter().any(|e| e.contains("pattern")));
+
+        let bad_regex_schema = serde_json::json!({ "type": "string", "pattern": "[unclosed" });
+        let errs = validate_json_schema(&serde_json::json!("abc"), &bad_regex_schema);
+        assert_eq!(errs.len(), 1);
+        assert!(errs[0].contains("invalid regex pattern"));
+    }
+
+    #[test]
+    fn test_validate_json_schema_nested_array_items() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "orders": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["sku", "qty"],
+                        "properties": {
+                            "sku": { "type": "string", "pattern": "^[A-Z]{3}$" },
+                            "qty": { "type": "integer", "minimum": 1 }
+                        }
+                    }
+                }
+            }
+        });
+
+        let value = serde_json::json!({
+            "orders": [
+                { "sku": "ABC", "qty": 2 },
+                { "sku": "bad", "qty": 0 },
+                { "sku": "XYZ" }
+            ]
+        });
+
+        let errs = validate_json_schema(&value, &schema);
+        assert_eq!(errs.len(), 3);
+        assert!(errs.iter().any(|e| e.contains("$.orders[1].sku")));
+        assert!(errs.iter().any(|e| e.contains("$.orders[1].qty")));
+        assert!(errs
+            .iter()
+            .any(|e| e.contains("$.orders[2]") && e.contains("missing required property 'qty'")));
+    }
+
+    #[test]
+    fn test_deduplicate_rows_with_key_fields() {
+        let rows = vec![
+            serde_json::json!({ "org": "acme", "user": "u1", "val": 1 }),
+            serde_json::json!({ "org": "acme", "user": "u2", "val": 2 }),
+            serde_json::json!({ "org": "acme", "user": "u1", "val": 99 }),
+            serde_json::json!({ "org": "beta", "user": "u1", "val": 3 }),
+            serde_json::json!({ "org": "acme", "user": "u2", "val": 100 }),
+        ];
+        let keys = vec!["org".to_string(), "user".to_string()];
+
+        let (unique, removed) = deduplicate_rows(rows, &keys);
+        assert_eq!(removed, 2);
+        assert_eq!(
+            unique,
+            vec![
+                serde_json::json!({ "org": "acme", "user": "u1", "val": 1 }),
+                serde_json::json!({ "org": "acme", "user": "u2", "val": 2 }),
+                serde_json::json!({ "org": "beta", "user": "u1", "val": 3 }),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_deduplicate_rows_empty_key_fields_canonical() {
+        let mut reordered = serde_json::Map::new();
+        reordered.insert("b".to_string(), serde_json::json!(2));
+        reordered.insert("a".to_string(), serde_json::json!(1));
+
+        let rows = vec![
+            serde_json::json!({ "a": 1, "b": 2 }),
+            serde_json::json!({ "a": 1, "b": 3 }),
+            serde_json::Value::Object(reordered),
+            serde_json::json!({ "a": 1, "b": 3 }),
+        ];
+
+        let (unique, removed) = deduplicate_rows(rows, &[]);
+        assert_eq!(removed, 2);
+        assert_eq!(
+            unique,
+            vec![
+                serde_json::json!({ "a": 1, "b": 2 }),
+                serde_json::json!({ "a": 1, "b": 3 }),
+            ]
+        );
     }
 }

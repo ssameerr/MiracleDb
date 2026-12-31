@@ -180,6 +180,7 @@ pub fn router(
         .route("/api/v1/graph/hybrid", post(graph_hybrid_join_handler))
         .route("/api/v1/observability/otel", get(otel_status_handler))
         .route("/api/v1/observability/queries", get(recent_queries_handler))
+        .route("/api/v1/observability/replay", post(replay_query_handler))
         // CLI Support
         .route("/api/v1/sql", post(sql_handler))
         .route("/api/v1/metadata", get(metadata_handler))
@@ -922,6 +923,56 @@ async fn recent_queries_handler(
         "entries": entries,
         "total_recorded": ring.count().await,
     }))
+}
+
+#[derive(serde::Deserialize)]
+struct ReplayQueryRequest {
+    #[serde(default)]
+    index: usize,
+}
+
+async fn replay_query_handler(
+    Extension(engine): Extension<Arc<MiracleEngine>>,
+    Extension(ring): Extension<Arc<crate::observability::QueryTimingRing>>,
+    body: Option<axum::Json<ReplayQueryRequest>>,
+) -> impl axum::response::IntoResponse {
+    use axum::http::StatusCode;
+    let index = body.map(|b| b.index).unwrap_or(0);
+    let recent = ring.recent(index + 1).await;
+    let Some(entry) = recent.into_iter().nth(index) else {
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(serde_json::json!({
+                "error": format!("No recorded query at index {}", index)
+            })),
+        );
+    };
+    let start = std::time::Instant::now();
+    match engine.query(&entry.query).await {
+        Ok(df) => match df.collect().await {
+            Ok(batches) => {
+                let row_count: usize = batches.iter().map(|b| b.num_rows()).sum();
+                let replay_ms = start.elapsed().as_millis() as u64;
+                (
+                    StatusCode::OK,
+                    axum::Json(serde_json::json!({
+                        "query": entry.query,
+                        "original_ms": entry.execution_time_ms,
+                        "replay_ms": replay_ms,
+                        "row_count": row_count,
+                    })),
+                )
+            }
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                axum::Json(serde_json::json!({ "error": format!("Replay execution failed: {}", e) })),
+            ),
+        },
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({ "error": format!("Replay query failed: {}", e) })),
+        ),
+    }
 }
 
 #[cfg(test)]
