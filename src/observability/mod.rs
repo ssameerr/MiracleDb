@@ -340,6 +340,78 @@ impl QueryTimingRing {
     }
 }
 
+/// Captured HTTP/API traffic entry for live observability and debugging.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TrafficEntry {
+    pub id: String,
+    pub method: String,
+    pub path: String,
+    pub status_code: u16,
+    pub duration_ms: u64,
+    pub request_bytes: u64,
+    pub response_bytes: u64,
+    pub timestamp: i64,
+}
+
+/// Bounded ring buffer of recent traffic entries with status-range filtering.
+pub struct TrafficCapture {
+    entries: RwLock<VecDeque<TrafficEntry>>,
+    capacity: usize,
+}
+
+impl TrafficCapture {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            entries: RwLock::new(VecDeque::with_capacity(capacity)),
+            capacity,
+        }
+    }
+
+    pub async fn record(&self, entry: TrafficEntry) {
+        if self.capacity == 0 {
+            return;
+        }
+        let mut entries = self.entries.write().await;
+        while entries.len() >= self.capacity {
+            entries.pop_front();
+        }
+        entries.push_back(entry);
+    }
+
+    pub async fn recent(&self, limit: usize) -> Vec<TrafficEntry> {
+        let entries = self.entries.read().await;
+        entries.iter().rev().take(limit).cloned().collect()
+    }
+
+    pub async fn filter_by_status(
+        &self,
+        min_status: u16,
+        max_status: u16,
+        limit: usize,
+    ) -> Vec<TrafficEntry> {
+        let entries = self.entries.read().await;
+        entries
+            .iter()
+            .rev()
+            .filter(|e| e.status_code >= min_status && e.status_code <= max_status)
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    pub async fn clear(&self) {
+        self.entries.write().await.clear();
+    }
+
+    pub async fn count(&self) -> usize {
+        self.entries.read().await.len()
+    }
+
+    pub async fn is_empty(&self) -> bool {
+        self.entries.read().await.is_empty()
+    }
+}
+
 /// Complete observability system
 pub struct Observability {
     pub metrics: MetricsRegistry,
@@ -405,5 +477,115 @@ mod tests {
         assert_eq!(ring.count().await, 0);
         assert!(ring.recent(5).await.is_empty());
         assert!(ring.slow_queries(5).await.is_empty());
+    }
+
+    fn make_traffic_entry(
+        id: &str,
+        method: &str,
+        path: &str,
+        status_code: u16,
+        duration_ms: u64,
+    ) -> TrafficEntry {
+        TrafficEntry {
+            id: id.to_string(),
+            method: method.to_string(),
+            path: path.to_string(),
+            status_code,
+            duration_ms,
+            request_bytes: 128,
+            response_bytes: 512,
+            timestamp: 1_700_000_000,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_traffic_capture_bounds_and_ordering() {
+        let capture = TrafficCapture::new(3);
+        assert!(capture.is_empty().await);
+        assert_eq!(capture.count().await, 0);
+
+        capture
+            .record(make_traffic_entry("1", "GET", "/a", 200, 10))
+            .await;
+        capture
+            .record(make_traffic_entry("2", "POST", "/b", 201, 20))
+            .await;
+        capture
+            .record(make_traffic_entry("3", "GET", "/c", 404, 15))
+            .await;
+        assert!(!capture.is_empty().await);
+        assert_eq!(capture.count().await, 3);
+
+        // Recording a 4th entry evicts the oldest ("1").
+        capture
+            .record(make_traffic_entry("4", "GET", "/d", 500, 80))
+            .await;
+        assert_eq!(capture.count().await, 3);
+
+        let all = capture.recent(10).await;
+        let ids: Vec<&str> = all.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["4", "3", "2"]);
+
+        let limited = capture.recent(2).await;
+        let limited_ids: Vec<&str> = limited.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(limited_ids, vec!["4", "3"]);
+
+        assert!(capture.recent(0).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_traffic_capture_filter_by_status_and_clear() {
+        let capture = TrafficCapture::new(10);
+        capture
+            .record(make_traffic_entry("1", "GET", "/ok", 200, 5))
+            .await;
+        capture
+            .record(make_traffic_entry("2", "POST", "/create", 201, 12))
+            .await;
+        capture
+            .record(make_traffic_entry("3", "GET", "/missing", 404, 8))
+            .await;
+        capture
+            .record(make_traffic_entry("4", "POST", "/fail", 500, 40))
+            .await;
+        capture
+            .record(make_traffic_entry("5", "GET", "/down", 503, 90))
+            .await;
+
+        let server_errors = capture.filter_by_status(500, 599, 10).await;
+        let err_ids: Vec<&str> = server_errors.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(err_ids, vec!["5", "4"]);
+
+        let server_errors_limited = capture.filter_by_status(500, 599, 1).await;
+        assert_eq!(server_errors_limited.len(), 1);
+        assert_eq!(server_errors_limited[0].id, "5");
+        assert_eq!(server_errors_limited[0].status_code, 503);
+
+        let client_errors = capture.filter_by_status(400, 499, 10).await;
+        assert_eq!(client_errors.len(), 1);
+        assert_eq!(client_errors[0].id, "3");
+
+        let ok = capture.filter_by_status(200, 201, 10).await;
+        let ok_ids: Vec<&str> = ok.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ok_ids, vec!["2", "1"]);
+
+        assert!(capture.filter_by_status(599, 500, 10).await.is_empty());
+
+        capture.clear().await;
+        assert!(capture.is_empty().await);
+        assert_eq!(capture.count().await, 0);
+        assert!(capture.recent(10).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_traffic_capture_zero_capacity() {
+        let capture = TrafficCapture::new(0);
+        capture
+            .record(make_traffic_entry("1", "GET", "/a", 500, 10))
+            .await;
+        assert!(capture.is_empty().await);
+        assert_eq!(capture.count().await, 0);
+        assert!(capture.recent(5).await.is_empty());
+        assert!(capture.filter_by_status(500, 599, 5).await.is_empty());
     }
 }

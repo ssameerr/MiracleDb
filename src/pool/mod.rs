@@ -1,5 +1,8 @@
 //! Connection Pool - Database connection pooling and management
 
+pub mod workload;
+pub use workload::*;
+
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::Arc;

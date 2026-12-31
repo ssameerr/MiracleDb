@@ -305,13 +305,61 @@ impl VersionControl {
     }
 
     pub async fn merge(&self, source: &str, target: &str) -> Result<(), String> {
-        // In production: perform 3-way merge of data changes
-        // Stub: Just verify existence
-        let branches = self.branches.read().await;
-        if !branches.contains_key(source) || !branches.contains_key(target) {
-            Err("Branch not found".to_string())
-        } else {
-            Ok(())
+        if source == target {
+            return Err(format!("Cannot merge branch '{}' into itself", source));
         }
+
+        let mut branches = self.branches.write().await;
+        let source_lsn = branches
+            .get(source)
+            .map(|b| b.lsn_at_branch)
+            .ok_or_else(|| format!("Source branch '{}' not found", source))?;
+        let target_branch = branches
+            .get_mut(target)
+            .ok_or_else(|| format!("Target branch '{}' not found", target))?;
+
+        if source_lsn > target_branch.lsn_at_branch {
+            target_branch.lsn_at_branch = source_lsn;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_version_control_branch_and_merge() {
+        let vc = VersionControl::new();
+
+        // Create branch from main
+        vc.create_branch("feature", "main", 42).await.unwrap();
+        assert!(vc.create_branch("feature", "main", 50).await.is_err());
+        assert!(vc.create_branch("orphan", "missing", 10).await.is_err());
+
+        {
+            let branches = vc.branches.read().await;
+            let feature = branches.get("feature").unwrap();
+            assert_eq!(feature.parent.as_deref(), Some("main"));
+            assert_eq!(feature.lsn_at_branch, 42);
+        }
+
+        // Self-merge is rejected
+        assert!(vc.merge("main", "main").await.is_err());
+        assert!(vc.merge("feature", "feature").await.is_err());
+
+        // Missing source or target branch is rejected
+        assert!(vc.merge("nonexistent", "main").await.is_err());
+        assert!(vc.merge("feature", "nonexistent").await.is_err());
+
+        // Merging feature (42) into main (0) advances main to 42
+        vc.merge("feature", "main").await.unwrap();
+        assert_eq!(vc.branches.read().await.get("main").unwrap().lsn_at_branch, 42);
+
+        // Merging an older branch (15) into main (42) does not regress main's LSN
+        vc.create_branch("old", "main", 15).await.unwrap();
+        vc.merge("old", "main").await.unwrap();
+        assert_eq!(vc.branches.read().await.get("main").unwrap().lsn_at_branch, 42);
     }
 }

@@ -184,22 +184,61 @@ impl Discovery {
     /// Perform health check on a node
     pub async fn health_check(&self, address: &str) -> HealthCheck {
         let start = Instant::now();
-        
-        // In production: send HTTP health check request
-        // let response = reqwest::get(&format!("{}/health", address)).await;
-        
+        let trimmed = address.trim_end_matches('/');
+        let base = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            trimmed.to_string()
+        } else {
+            format!("http://{}", trimmed)
+        };
+        let url = format!("{}/health", base);
+
+        let (status, check) = match reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+        {
+            Ok(client) => match client.get(&url).send().await {
+                Ok(resp) if resp.status().is_success() => (
+                    NodeStatus::Healthy,
+                    ServiceCheck {
+                        name: "http".to_string(),
+                        healthy: true,
+                        message: Some(format!("HTTP {}", resp.status())),
+                    },
+                ),
+                Ok(resp) => (
+                    NodeStatus::Unhealthy,
+                    ServiceCheck {
+                        name: "http".to_string(),
+                        healthy: false,
+                        message: Some(format!("HTTP {}", resp.status())),
+                    },
+                ),
+                Err(err) => (
+                    NodeStatus::Unhealthy,
+                    ServiceCheck {
+                        name: "http".to_string(),
+                        healthy: false,
+                        message: Some(err.to_string()),
+                    },
+                ),
+            },
+            Err(err) => (
+                NodeStatus::Unhealthy,
+                ServiceCheck {
+                    name: "http".to_string(),
+                    healthy: false,
+                    message: Some(format!("failed to build HTTP client: {}", err)),
+                },
+            ),
+        };
+
         let latency = start.elapsed().as_millis() as u64;
-        let status = NodeStatus::Healthy; // Would depend on response
 
         HealthCheck {
             node_id: address.to_string(),
             status,
             latency_ms: latency,
-            checks: vec![
-                ServiceCheck { name: "storage".to_string(), healthy: true, message: None },
-                ServiceCheck { name: "query_engine".to_string(), healthy: true, message: None },
-                ServiceCheck { name: "replication".to_string(), healthy: true, message: None },
-            ],
+            checks: vec![check],
             timestamp: chrono::Utc::now().timestamp(),
         }
     }
