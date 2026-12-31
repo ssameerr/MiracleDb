@@ -1,9 +1,16 @@
-use chrono::{Duration, TimeZone, Utc};
-use datafusion::arrow::array::{Array, ArrayRef, TimestampNanosecondArray};
-use datafusion::arrow::datatypes::{DataType, TimeUnit};
+use chrono::{Datelike, Duration, TimeZone, Timelike, Utc};
+use datafusion::arrow::array::{
+    Array, ArrayRef, Float64Builder, Int64Array, ListBuilder, TimestampNanosecondArray,
+};
+use datafusion::arrow::datatypes::{DataType, Field, TimeUnit};
+use datafusion::common::cast::{
+    as_float64_array, as_int64_array, as_list_array, as_string_array,
+    as_timestamp_nanosecond_array,
+};
 use datafusion::common::Result;
+use datafusion::error::DataFusionError;
 use datafusion::execution::context::SessionContext;
-use datafusion::logical_expr::{create_udf, ScalarUDF, Volatility};
+use datafusion::logical_expr::{create_udf, Volatility};
 use datafusion::physical_plan::functions::make_scalar_function;
 use std::sync::Arc;
 
@@ -22,7 +29,48 @@ pub fn register_timeseries_functions(ctx: &SessionContext) {
         make_scalar_function(time_bucket_impl),
     );
 
+    let time_bucket_sec = create_udf(
+        "time_bucket_sec",
+        vec![DataType::Int64, DataType::Int64],
+        Arc::new(DataType::Int64),
+        Volatility::Immutable,
+        make_scalar_function(time_bucket_sec_impl),
+    );
+
+    let time_trunc = create_udf(
+        "time_trunc",
+        vec![
+            DataType::Utf8,
+            DataType::Timestamp(TimeUnit::Nanosecond, None),
+        ],
+        Arc::new(DataType::Timestamp(TimeUnit::Nanosecond, None)),
+        Volatility::Immutable,
+        make_scalar_function(time_trunc_impl),
+    );
+
+    let list_f64_type = DataType::List(Arc::new(Field::new("item", DataType::Float64, true)));
+
+    let ts_moving_avg = create_udf(
+        "ts_moving_avg",
+        vec![list_f64_type.clone(), DataType::Int64],
+        Arc::new(list_f64_type.clone()),
+        Volatility::Immutable,
+        make_scalar_function(ts_moving_avg_impl),
+    );
+
+    let ts_gap_fill = create_udf(
+        "ts_gap_fill",
+        vec![list_f64_type.clone(), DataType::Utf8],
+        Arc::new(list_f64_type),
+        Volatility::Immutable,
+        make_scalar_function(ts_gap_fill_impl),
+    );
+
     ctx.register_udf(time_bucket);
+    ctx.register_udf(time_bucket_sec);
+    ctx.register_udf(time_trunc);
+    ctx.register_udf(ts_moving_avg);
+    ctx.register_udf(ts_gap_fill);
 }
 
 fn time_bucket_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
@@ -62,6 +110,250 @@ fn time_bucket_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
     }
 
     Ok(Arc::new(TimestampNanosecondArray::from(result)))
+}
+
+fn time_bucket_sec_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
+    if args.len() != 2 {
+        return Err(DataFusionError::Execution(
+            "time_bucket_sec requires 2 arguments (interval_secs, timestamp_secs)".to_string(),
+        ));
+    }
+
+    let intervals = as_int64_array(&args[0])?;
+    let timestamps = as_int64_array(&args[1])?;
+
+    let len = timestamps.len();
+    let mut result = Vec::with_capacity(len);
+
+    for i in 0..len {
+        if timestamps.is_null(i) || intervals.is_null(i) {
+            result.push(None);
+            continue;
+        }
+
+        let interval = intervals.value(i);
+        let ts = timestamps.value(i);
+
+        if interval <= 0 {
+            result.push(Some(ts));
+            continue;
+        }
+
+        result.push(Some(ts.div_euclid(interval) * interval));
+    }
+
+    Ok(Arc::new(Int64Array::from(result)))
+}
+
+fn time_trunc_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
+    if args.len() != 2 {
+        return Err(DataFusionError::Execution(
+            "time_trunc requires 2 arguments (unit, timestamp_ns)".to_string(),
+        ));
+    }
+
+    let units = as_string_array(&args[0])?;
+    let timestamps = as_timestamp_nanosecond_array(&args[1])?;
+
+    let len = timestamps.len();
+    let mut result = Vec::with_capacity(len);
+
+    for i in 0..len {
+        if units.is_null(i) || timestamps.is_null(i) {
+            result.push(None);
+            continue;
+        }
+
+        let unit = units.value(i);
+        let dt = Utc.timestamp_nanos(timestamps.value(i));
+
+        let truncated = match unit.to_ascii_lowercase().as_str() {
+            "second" => Utc
+                .with_ymd_and_hms(
+                    dt.year(),
+                    dt.month(),
+                    dt.day(),
+                    dt.hour(),
+                    dt.minute(),
+                    dt.second(),
+                )
+                .single(),
+            "minute" => Utc
+                .with_ymd_and_hms(dt.year(), dt.month(), dt.day(), dt.hour(), dt.minute(), 0)
+                .single(),
+            "hour" => Utc
+                .with_ymd_and_hms(dt.year(), dt.month(), dt.day(), dt.hour(), 0, 0)
+                .single(),
+            "day" => Utc
+                .with_ymd_and_hms(dt.year(), dt.month(), dt.day(), 0, 0, 0)
+                .single(),
+            "week" => {
+                let days_from_monday = dt.weekday().num_days_from_monday() as i64;
+                Utc.with_ymd_and_hms(dt.year(), dt.month(), dt.day(), 0, 0, 0)
+                    .single()
+                    .map(|day_start| day_start - Duration::days(days_from_monday))
+            }
+            "month" => Utc.with_ymd_and_hms(dt.year(), dt.month(), 1, 0, 0, 0).single(),
+            other => {
+                return Err(DataFusionError::Execution(format!(
+                    "Unsupported time_trunc unit '{}': expected one of second, minute, hour, day, week, month",
+                    other
+                )));
+            }
+        }
+        .ok_or_else(|| {
+            DataFusionError::Execution("Invalid UTC date encountered in time_trunc".to_string())
+        })?;
+
+        let nanos = truncated.timestamp_nanos_opt().ok_or_else(|| {
+            DataFusionError::Execution("Timestamp overflow in time_trunc".to_string())
+        })?;
+        result.push(Some(nanos));
+    }
+
+    Ok(Arc::new(TimestampNanosecondArray::from(result)))
+}
+
+fn ts_moving_avg_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
+    if args.len() != 2 {
+        return Err(DataFusionError::Execution(
+            "ts_moving_avg requires 2 arguments (values, window)".to_string(),
+        ));
+    }
+
+    let lists = as_list_array(&args[0])?;
+    let windows = as_int64_array(&args[1])?;
+
+    let mut builder = ListBuilder::new(Float64Builder::new());
+
+    for i in 0..lists.len() {
+        if lists.is_null(i) || windows.is_null(i) {
+            builder.append_null();
+            continue;
+        }
+
+        let window = windows.value(i);
+        if window < 0 {
+            return Err(DataFusionError::Execution(
+                "ts_moving_avg window must be non-negative".to_string(),
+            ));
+        }
+        let n = window as usize;
+
+        let arr = lists.value(i);
+        let vals = as_float64_array(&arr)?;
+
+        if vals.null_count() == 0 {
+            let raw: Vec<f64> = (0..vals.len()).map(|j| vals.value(j)).collect();
+            for v in moving_average(&raw, n) {
+                builder.values().append_value(v);
+            }
+        } else {
+            for j in 0..vals.len() {
+                if n == 0 {
+                    if vals.is_null(j) {
+                        builder.values().append_null();
+                    } else {
+                        builder.values().append_value(vals.value(j));
+                    }
+                    continue;
+                }
+                let start = if j + 1 >= n { j + 1 - n } else { 0 };
+                let mut sum = 0.0;
+                let mut count = 0usize;
+                for k in start..=j {
+                    if !vals.is_null(k) {
+                        sum += vals.value(k);
+                        count += 1;
+                    }
+                }
+                if count == 0 {
+                    builder.values().append_null();
+                } else {
+                    builder.values().append_value(sum / count as f64);
+                }
+            }
+        }
+
+        builder.append(true);
+    }
+
+    Ok(Arc::new(builder.finish()))
+}
+
+fn ts_gap_fill_impl(args: &[ArrayRef]) -> Result<ArrayRef> {
+    if args.len() != 2 {
+        return Err(DataFusionError::Execution(
+            "ts_gap_fill requires 2 arguments (values, method)".to_string(),
+        ));
+    }
+
+    let lists = as_list_array(&args[0])?;
+    let methods = as_string_array(&args[1])?;
+
+    let mut builder = ListBuilder::new(Float64Builder::new());
+
+    for i in 0..lists.len() {
+        if lists.is_null(i) || methods.is_null(i) {
+            builder.append_null();
+            continue;
+        }
+
+        let method = match methods.value(i).to_ascii_lowercase().as_str() {
+            "forward" => GapFillMethod::Forward,
+            "linear" => GapFillMethod::Linear,
+            "zero" => GapFillMethod::Zero,
+            other => {
+                return Err(DataFusionError::Execution(format!(
+                    "Unsupported ts_gap_fill method '{}': expected one of forward, linear, zero",
+                    other
+                )));
+            }
+        };
+
+        let arr = lists.value(i);
+        let vals = as_float64_array(&arr)?;
+        let len = vals.len();
+
+        let points: Vec<(i64, f64)> = (0..len)
+            .filter_map(|j| {
+                if vals.is_null(j) {
+                    None
+                } else {
+                    Some((j as i64, vals.value(j)))
+                }
+            })
+            .collect();
+
+        if points.is_empty() {
+            for _ in 0..len {
+                builder.values().append_value(0.0);
+            }
+        } else {
+            let first_idx = points[0].0 as usize;
+            let last_idx = points.last().unwrap().0 as usize;
+            let last_val = points.last().unwrap().1;
+            let filled = gap_fill(&points, 1, method);
+
+            for _ in 0..first_idx {
+                builder.values().append_value(0.0);
+            }
+            for (_, v) in filled {
+                builder.values().append_value(v);
+            }
+            let trailing_val = match method {
+                GapFillMethod::Zero => 0.0,
+                GapFillMethod::Forward | GapFillMethod::Linear => last_val,
+            };
+            for _ in (last_idx + 1)..len {
+                builder.values().append_value(trailing_val);
+            }
+        }
+
+        builder.append(true);
+    }
+
+    Ok(Arc::new(builder.finish()))
 }
 
 // Partitioning Logic
@@ -360,5 +652,98 @@ mod tests {
             format!("partition_{}", t1.timestamp().div_euclid(300) * 300)
         );
         assert_eq!(p3, format!("partition_{}", t3.timestamp()));
+    }
+
+    fn make_ts_ctx() -> SessionContext {
+        let ctx = SessionContext::new();
+        register_timeseries_functions(&ctx);
+        ctx
+    }
+
+    #[tokio::test]
+    async fn test_sql_time_bucket_sec() {
+        let ctx = make_ts_ctx();
+        let batches = ctx
+            .sql("SELECT time_bucket_sec(300, 1000) AS b1, time_bucket_sec(300, -1) AS b2")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        let b1 = as_int64_array(batches[0].column(0)).unwrap();
+        let b2 = as_int64_array(batches[0].column(1)).unwrap();
+        assert_eq!(b1.value(0), 900);
+        assert_eq!(b2.value(0), -300);
+    }
+
+    #[tokio::test]
+    async fn test_sql_time_trunc() {
+        let ctx = make_ts_ctx();
+        // 2026-03-18 is a Wednesday; ISO week starts Monday 2026-03-16T00:00:00Z.
+        let sql = "\
+            SELECT \
+              time_trunc('second', arrow_cast('2026-03-18T14:37:45.123456789', 'Timestamp(Nanosecond, None)')) AS s, \
+              time_trunc('minute', arrow_cast('2026-03-18T14:37:45.123456789', 'Timestamp(Nanosecond, None)')) AS m, \
+              time_trunc('hour',   arrow_cast('2026-03-18T14:37:45.123456789', 'Timestamp(Nanosecond, None)')) AS h, \
+              time_trunc('day',    arrow_cast('2026-03-18T14:37:45.123456789', 'Timestamp(Nanosecond, None)')) AS d, \
+              time_trunc('week',   arrow_cast('2026-03-18T14:37:45.123456789', 'Timestamp(Nanosecond, None)')) AS w, \
+              time_trunc('month',  arrow_cast('2026-03-18T14:37:45.123456789', 'Timestamp(Nanosecond, None)')) AS mo";
+        let batches = ctx.sql(sql).await.unwrap().collect().await.unwrap();
+        let expected = [
+            Utc.with_ymd_and_hms(2026, 3, 18, 14, 37, 45).unwrap(),
+            Utc.with_ymd_and_hms(2026, 3, 18, 14, 37, 0).unwrap(),
+            Utc.with_ymd_and_hms(2026, 3, 18, 14, 0, 0).unwrap(),
+            Utc.with_ymd_and_hms(2026, 3, 18, 0, 0, 0).unwrap(),
+            Utc.with_ymd_and_hms(2026, 3, 16, 0, 0, 0).unwrap(),
+            Utc.with_ymd_and_hms(2026, 3, 1, 0, 0, 0).unwrap(),
+        ];
+        for (idx, exp) in expected.iter().enumerate() {
+            let col = as_timestamp_nanosecond_array(batches[0].column(idx)).unwrap();
+            assert_eq!(col.value(0), exp.timestamp_nanos_opt().unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_sql_ts_moving_avg() {
+        let ctx = make_ts_ctx();
+        let batches = ctx
+            .sql("SELECT ts_moving_avg([1.0, 2.0, 3.0, 4.0, 5.0], 3)")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        let list = as_list_array(batches[0].column(0)).unwrap();
+        let inner = list.value(0);
+        let vals = as_float64_array(&inner).unwrap();
+        let expected = [1.0, 1.5, 2.0, 3.0, 4.0];
+        assert_eq!(vals.len(), expected.len());
+        for (i, exp) in expected.iter().enumerate() {
+            assert!((vals.value(i) - exp).abs() < 1e-9);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_sql_ts_gap_fill() {
+        let ctx = make_ts_ctx();
+        let sql = "\
+            SELECT \
+              ts_gap_fill([1.0, NULL, NULL, 4.0], 'forward') AS fwd, \
+              ts_gap_fill([1.0, NULL, NULL, 4.0], 'linear') AS lin, \
+              ts_gap_fill([1.0, NULL, NULL, 4.0], 'zero') AS z, \
+              ts_gap_fill([NULL, 2.0, NULL, 4.0, NULL], 'linear') AS edge";
+        let batches = ctx.sql(sql).await.unwrap().collect().await.unwrap();
+
+        let extract = |col_idx: usize| -> Vec<f64> {
+            let list = as_list_array(batches[0].column(col_idx)).unwrap();
+            let inner = list.value(0);
+            let vals = as_float64_array(&inner).unwrap();
+            (0..vals.len()).map(|i| vals.value(i)).collect()
+        };
+
+        assert_eq!(extract(0), vec![1.0, 1.0, 1.0, 4.0]);
+        assert_eq!(extract(1), vec![1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(extract(2), vec![1.0, 0.0, 0.0, 4.0]);
+        assert_eq!(extract(3), vec![0.0, 2.0, 3.0, 4.0, 4.0]);
     }
 }

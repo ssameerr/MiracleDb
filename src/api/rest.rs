@@ -222,7 +222,7 @@ pub struct QueryRequest {
     pub params: Option<Vec<serde_json::Value>>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct QueryResponse {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<serde_json::Value>>,
@@ -234,6 +234,7 @@ async fn execute_query(
     Extension(security_mgr): Extension<Arc<SecurityManager>>,
     timing_ring: Option<Extension<Arc<crate::observability::QueryTimingRing>>>,
     dashboard_state: Option<Extension<Arc<crate::api::dashboard::DashboardState>>>,
+    query_cache: Option<Extension<Arc<crate::cache::QueryCache>>>,
     claims: Option<Extension<crate::api::middleware::Claims>>,
     Json(req): Json<QueryRequest>,
 ) -> Result<Json<QueryResponse>, (StatusCode, String)> {
@@ -289,6 +290,27 @@ async fn execute_query(
         req.sql.clone()
     };
 
+    let upper_sql = sql_to_run.trim_start().to_ascii_uppercase();
+    let is_select = upper_sql.starts_with("SELECT") && !upper_sql.contains("FOR UPDATE");
+    let is_mutating = matches!(
+        upper_sql.split_whitespace().next().unwrap_or(""),
+        "INSERT" | "UPDATE" | "DELETE" | "CREATE" | "DROP" | "ALTER" | "TRUNCATE"
+    );
+
+    if is_select {
+        if let Some(Extension(ref cache)) = query_cache {
+            if let Some(bytes) = cache.get(&sql_to_run).await {
+                if let Ok(cached_resp) = serde_json::from_slice::<QueryResponse>(&bytes) {
+                    let elapsed_ms = query_start.elapsed().as_millis() as u64;
+                    if let Some(Extension(ring)) = timing_ring {
+                        ring.record(&req.sql, elapsed_ms, Some(user_id.clone())).await;
+                    }
+                    return Ok(Json(cached_resp));
+                }
+            }
+        }
+    }
+
     let df = engine
         .query(&sql_to_run)
         .await
@@ -343,11 +365,27 @@ async fn execute_query(
         }
     }
 
-    Ok(Json(QueryResponse {
+    let response = QueryResponse {
         row_count: rows.len(),
         columns,
         rows,
-    }))
+    };
+
+    if is_select {
+        if let Some(Extension(ref cache)) = query_cache {
+            if let Ok(bytes) = serde_json::to_vec(&response) {
+                if bytes.len() <= 1024 * 1024 {
+                    cache.set(&sql_to_run, bytes, Some(60)).await;
+                }
+            }
+        }
+    } else if is_mutating {
+        if let Some(Extension(ref cache)) = query_cache {
+            cache.clear().await;
+        }
+    }
+
+    Ok(Json(response))
 }
 
 async fn list_tables(
@@ -1286,24 +1324,48 @@ struct CacheStats {
     evictions: u64,
 }
 
-async fn get_cache_stats(Extension(engine): Extension<Arc<MiracleEngine>>) -> Json<CacheStats> {
-    let cache_hits = engine
+async fn get_cache_stats(
+    Extension(engine): Extension<Arc<MiracleEngine>>,
+    query_cache: Option<Extension<Arc<crate::cache::QueryCache>>>,
+) -> Json<CacheStats> {
+    let engine_hits = engine
         .stats
         .cache_hits
         .load(std::sync::atomic::Ordering::Relaxed);
-    let cache_misses = engine
+    let engine_misses = engine
         .stats
         .cache_misses
         .load(std::sync::atomic::Ordering::Relaxed);
     let cached_tables = engine.table_cache.read().await.len() as u64;
 
+    let (cache_hits, cache_misses, evictions, hit_ratio) =
+        if let Some(Extension(cache)) = query_cache {
+            let (q_hits, q_misses, q_evictions, _) = cache.stats();
+            let total_hits = engine_hits + q_hits;
+            let total_misses = engine_misses + q_misses;
+            let total = total_hits + total_misses;
+            let ratio = if total == 0 {
+                0.0
+            } else {
+                total_hits as f64 / total as f64
+            };
+            (total_hits, total_misses, q_evictions, ratio)
+        } else {
+            (
+                engine_hits,
+                engine_misses,
+                0,
+                engine.stats.get_cache_hit_ratio(),
+            )
+        };
+
     Json(CacheStats {
-        // Estimate derived from cached table entries; evictions are not tracked separately.
+        // Estimate derived from cached table entries; query cache evictions come from QueryCache.
         buffer_pool_size_mb: cached_tables * 10,
         cache_hits,
         cache_misses,
-        hit_ratio: engine.stats.get_cache_hit_ratio(),
-        evictions: 0,
+        hit_ratio,
+        evictions,
     })
 }
 
@@ -1629,5 +1691,156 @@ async fn unload_model(
             StatusCode::NOT_IMPLEMENTED,
             "ONNX ML support not enabled - recompile with 'ml' feature".to_string(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::middleware::Claims;
+    use crate::cache::QueryCache;
+    use arrow::array::{Int32Array, StringArray};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use datafusion::datasource::MemTable;
+
+    fn admin_claims() -> Option<Extension<Claims>> {
+        Some(Extension(Claims {
+            sub: "admin".to_string(),
+            exp: usize::MAX,
+            roles: vec!["admin".to_string()],
+        }))
+    }
+
+    #[tokio::test]
+    async fn test_execute_query_caches_select_stats_and_invalidates_on_mutations() {
+        let engine = Arc::new(MiracleEngine::new().await.expect("engine init"));
+        let security_mgr = Arc::new(SecurityManager::new());
+        let query_cache = Arc::new(QueryCache::new(16));
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("name", DataType::Utf8, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int32Array::from(vec![1])),
+                Arc::new(StringArray::from(vec!["alpha"])),
+            ],
+        )
+        .unwrap();
+        let table = MemTable::try_new(schema, vec![vec![batch]]).unwrap();
+        engine
+            .ctx
+            .register_table("rest_cache_items", Arc::new(table))
+            .unwrap();
+
+        let select_sql = "SELECT id, name FROM rest_cache_items";
+
+        // First SELECT: cache miss, populates cache
+        let resp1 = execute_query(
+            Extension(engine.clone()),
+            Extension(security_mgr.clone()),
+            None,
+            None,
+            Some(Extension(query_cache.clone())),
+            admin_claims(),
+            Json(QueryRequest {
+                sql: select_sql.to_string(),
+                params: None,
+            }),
+        )
+        .await
+        .expect("first select");
+        assert_eq!(resp1.0.row_count, 1);
+
+        // Second SELECT: cache hit
+        let resp2 = execute_query(
+            Extension(engine.clone()),
+            Extension(security_mgr.clone()),
+            None,
+            None,
+            Some(Extension(query_cache.clone())),
+            admin_claims(),
+            Json(QueryRequest {
+                sql: select_sql.to_string(),
+                params: None,
+            }),
+        )
+        .await
+        .expect("second select");
+        assert_eq!(resp2.0.row_count, 1);
+        assert_eq!(resp2.0.columns, resp1.0.columns);
+        assert_eq!(resp2.0.rows, resp1.0.rows);
+
+        let stats = get_cache_stats(
+            Extension(engine.clone()),
+            Some(Extension(query_cache.clone())),
+        )
+        .await;
+        assert_eq!(stats.0.cache_hits, 1);
+        assert_eq!(stats.0.cache_misses, 1);
+        assert!((stats.0.hit_ratio - 0.5).abs() < 1e-9);
+        assert_eq!(stats.0.evictions, 0);
+
+        // INSERT invalidates cache
+        execute_query(
+            Extension(engine.clone()),
+            Extension(security_mgr.clone()),
+            None,
+            None,
+            Some(Extension(query_cache.clone())),
+            admin_claims(),
+            Json(QueryRequest {
+                sql: "INSERT INTO rest_cache_items VALUES (2, 'beta')".to_string(),
+                params: None,
+            }),
+        )
+        .await
+        .expect("insert");
+
+        // Next SELECT must miss cache and see the newly inserted row
+        let resp3 = execute_query(
+            Extension(engine.clone()),
+            Extension(security_mgr.clone()),
+            None,
+            None,
+            Some(Extension(query_cache.clone())),
+            admin_claims(),
+            Json(QueryRequest {
+                sql: select_sql.to_string(),
+                params: None,
+            }),
+        )
+        .await
+        .expect("third select after insert");
+        assert_eq!(resp3.0.row_count, 2);
+
+        let stats_after_insert = get_cache_stats(
+            Extension(engine.clone()),
+            Some(Extension(query_cache.clone())),
+        )
+        .await;
+        assert_eq!(stats_after_insert.0.cache_hits, 1);
+        assert_eq!(stats_after_insert.0.cache_misses, 2);
+
+        // DROP invalidates cache
+        execute_query(
+            Extension(engine.clone()),
+            Extension(security_mgr.clone()),
+            None,
+            None,
+            Some(Extension(query_cache.clone())),
+            admin_claims(),
+            Json(QueryRequest {
+                sql: "DROP TABLE rest_cache_items".to_string(),
+                params: None,
+            }),
+        )
+        .await
+        .expect("drop");
+
+        assert!(query_cache.get(select_sql).await.is_none());
     }
 }

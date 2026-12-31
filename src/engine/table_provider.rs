@@ -229,8 +229,37 @@ impl TableProvider for LanceTableProvider {
                 .map_err(|e| DataFusionError::Execution(e.to_string()))?
         };
 
-        let mut scanner = dataset.scan();
+        use datafusion::physical_plan::memory::MemoryExec;
+
+        // DataFusion passes an empty projection for queries like `SELECT COUNT(*)`.
+        // Lance rejects 0-column scans, so answer from dataset row count metadata.
         if let Some(proj) = projection {
+            if proj.is_empty() {
+                let row_count = dataset
+                    .count_rows(None)
+                    .await
+                    .map_err(|e| DataFusionError::Execution(e.to_string()))?;
+                let empty_schema = Arc::new(arrow::datatypes::Schema::empty());
+                let mut batch = RecordBatch::new_empty(empty_schema.clone());
+                if row_count > 0 {
+                    batch = RecordBatch::try_new_with_options(
+                        empty_schema.clone(),
+                        vec![],
+                        &arrow::record_batch::RecordBatchOptions::new()
+                            .with_row_count(Some(limit.map_or(row_count, |l| row_count.min(l)))),
+                    )
+                    .map_err(|e| DataFusionError::Execution(e.to_string()))?;
+                }
+                return Ok(Arc::new(MemoryExec::try_new(
+                    &[vec![batch]],
+                    empty_schema,
+                    None,
+                )?));
+            }
+        }
+
+        let mut scanner = dataset.scan();
+        let output_schema = if let Some(proj) = projection {
             let fields: Vec<String> = proj
                 .iter()
                 .map(|i| self.schema.field(*i).name().clone())
@@ -238,7 +267,14 @@ impl TableProvider for LanceTableProvider {
             scanner
                 .project(&fields)
                 .map_err(|e| DataFusionError::Execution(e.to_string()))?;
-        }
+            Arc::new(
+                self.schema
+                    .project(proj)
+                    .map_err(|e| DataFusionError::Execution(e.to_string()))?,
+            )
+        } else {
+            self.schema.clone()
+        };
         if let Some(l) = limit {
             scanner
                 .limit(Some(l as i64), None)
@@ -254,11 +290,10 @@ impl TableProvider for LanceTableProvider {
             .await
             .map_err(|e| DataFusionError::Execution(e.to_string()))?;
 
-        use datafusion::physical_plan::memory::MemoryExec;
         Ok(Arc::new(MemoryExec::try_new(
             &[batches],
-            self.schema.clone(),
-            projection.cloned(),
+            output_schema,
+            None,
         )?))
     }
 }

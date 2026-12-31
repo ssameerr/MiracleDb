@@ -1262,6 +1262,71 @@ pub async fn erd_diagram(
     )
 }
 
+/// Query parameters for catalog search.
+#[derive(Debug, serde::Deserialize)]
+pub struct CatalogSearchParams {
+    pub q: Option<String>,
+}
+
+/// Searches table names, column names, and column data types across registered tables.
+pub async fn search_catalog(
+    Extension(engine): Extension<Arc<crate::engine::MiracleEngine>>,
+    axum::extract::Query(params): axum::extract::Query<CatalogSearchParams>,
+) -> impl IntoResponse {
+    let query = params.q.unwrap_or_default();
+    let needle = query.trim().to_ascii_lowercase();
+
+    let mut table_names = engine.list_tables().await;
+    table_names.sort();
+
+    let mut matches = Vec::new();
+    for table_name in table_names {
+        if needle.is_empty() || table_name.to_ascii_lowercase().contains(&needle) {
+            matches.push(serde_json::json!({
+                "kind": "table",
+                "table": table_name,
+                "column": Value::Null,
+                "data_type": Value::Null,
+                "nullable": Value::Null,
+            }));
+        }
+
+        if let Ok(table_schema) =
+            crate::api::auto::schema::discover_table_schema(&table_name, engine.as_ref()).await
+        {
+            for col in table_schema.columns {
+                if needle.is_empty()
+                    || col.name.to_ascii_lowercase().contains(&needle)
+                    || col.data_type.to_ascii_lowercase().contains(&needle)
+                {
+                    matches.push(serde_json::json!({
+                        "kind": "column",
+                        "table": table_name,
+                        "column": col.name,
+                        "data_type": col.data_type,
+                        "nullable": col.nullable,
+                    }));
+                }
+            }
+        }
+    }
+
+    let total = matches.len();
+    Json(serde_json::json!({
+        "query": query,
+        "matches": matches,
+        "total": total,
+    }))
+}
+
+/// Serves the self-contained visual SQL query builder UI.
+pub async fn visual_query_builder() -> impl IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        include_str!("query_builder.html"),
+    )
+}
+
 /// Serves the Swagger UI HTML
 pub async fn swagger_ui() -> impl IntoResponse {
     Html(
@@ -1525,5 +1590,124 @@ mod tests {
         let erd_text = String::from_utf8(erd_bytes.to_vec()).unwrap();
         assert!(erd_text.starts_with("erDiagram\n"));
         assert!(erd_text.contains("users ||--o{ orders : \"user_id\""));
+    }
+
+    #[tokio::test]
+    async fn test_search_catalog_matches_tables_and_columns() {
+        let temp_dir = TempDir::new().unwrap();
+        let engine = Arc::new(
+            MiracleEngine::with_config(EngineConfig {
+                data_dir: temp_dir.path().to_string_lossy().to_string(),
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+        );
+
+        let users_schema = Arc::new(ArrowSchema::new(vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("email", DataType::Utf8, true),
+        ]));
+        let users_batch = RecordBatch::try_new(
+            users_schema.clone(),
+            vec![
+                Arc::new(Int32Array::from(vec![1])),
+                Arc::new(StringArray::from(vec![Some("alice@example.com")])),
+            ],
+        )
+        .unwrap();
+        engine
+            .ctx
+            .register_table(
+                "users",
+                Arc::new(MemTable::try_new(users_schema, vec![vec![users_batch]]).unwrap()),
+            )
+            .unwrap();
+
+        let orders_schema = Arc::new(ArrowSchema::new(vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("user_id", DataType::Int32, false),
+            Field::new("amount", DataType::Float64, true),
+        ]));
+        let orders_batch = RecordBatch::try_new(
+            orders_schema.clone(),
+            vec![
+                Arc::new(Int32Array::from(vec![10])),
+                Arc::new(Int32Array::from(vec![1])),
+                Arc::new(Float64Array::from(vec![Some(25.0)])),
+            ],
+        )
+        .unwrap();
+        engine
+            .ctx
+            .register_table(
+                "orders",
+                Arc::new(MemTable::try_new(orders_schema, vec![vec![orders_batch]]).unwrap()),
+            )
+            .unwrap();
+
+        // Match by table name
+        let table_resp = search_catalog(
+            Extension(Arc::clone(&engine)),
+            axum::extract::Query(CatalogSearchParams {
+                q: Some("order".to_string()),
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(table_resp.status(), axum::http::StatusCode::OK);
+        let table_bytes = axum::body::to_bytes(table_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let table_json: Value = serde_json::from_slice(&table_bytes).unwrap();
+        assert_eq!(table_json["query"], "order");
+        let table_matches = table_json["matches"].as_array().unwrap();
+        assert_eq!(table_json["total"], table_matches.len());
+        assert!(table_matches
+            .iter()
+            .any(|m| m["kind"] == "table" && m["table"] == "orders"));
+
+        // Match by column name
+        let col_resp = search_catalog(
+            Extension(Arc::clone(&engine)),
+            axum::extract::Query(CatalogSearchParams {
+                q: Some("EMAIL".to_string()),
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(col_resp.status(), axum::http::StatusCode::OK);
+        let col_bytes = axum::body::to_bytes(col_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let col_json: Value = serde_json::from_slice(&col_bytes).unwrap();
+        assert_eq!(col_json["query"], "EMAIL");
+        let col_matches = col_json["matches"].as_array().unwrap();
+        assert_eq!(col_json["total"], 1);
+        assert_eq!(col_matches[0]["kind"], "column");
+        assert_eq!(col_matches[0]["table"], "users");
+        assert_eq!(col_matches[0]["column"], "email");
+        assert_eq!(col_matches[0]["nullable"], true);
+        assert!(col_matches[0]["data_type"].is_string());
+
+        // Match by data type
+        let type_resp = search_catalog(
+            Extension(engine),
+            axum::extract::Query(CatalogSearchParams {
+                q: Some("float64".to_string()),
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(type_resp.status(), axum::http::StatusCode::OK);
+        let type_bytes = axum::body::to_bytes(type_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let type_json: Value = serde_json::from_slice(&type_bytes).unwrap();
+        let type_matches = type_json["matches"].as_array().unwrap();
+        assert_eq!(type_json["total"], 1);
+        assert_eq!(type_matches[0]["kind"], "column");
+        assert_eq!(type_matches[0]["table"], "orders");
+        assert_eq!(type_matches[0]["column"], "amount");
     }
 }

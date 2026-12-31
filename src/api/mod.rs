@@ -11,6 +11,7 @@ pub mod dashboard_v2;
 pub mod docs_api;
 pub mod fulltext_index;
 pub mod graphql;
+pub mod import;
 pub mod mcp;
 pub mod middleware;
 #[cfg(feature = "nlp")]
@@ -63,6 +64,7 @@ pub fn router(
 ) -> Router {
     let quality_engine = Arc::new(QualityEngine::new());
     let query_timing_ring = Arc::new(crate::observability::QueryTimingRing::new(500, 100));
+    let query_cache = Arc::new(crate::cache::QueryCache::new(256));
     let presence = Arc::new(crate::realtime::presence::PresenceSystem::new());
     let pubsub = Arc::new(crate::realtime::pubsub::PubSubBroker::new());
     let rate_limiter = Arc::new(middleware::RateLimiter::new(100, 60)); // 100 req per minute
@@ -82,14 +84,17 @@ pub fn router(
     let mut app = Router::new()
         // Health check (Public, no rate limit?) - actually usually good to rate limit too, but skip auth
         .route("/health", get(health_check))
-        // Web SQL IDE
+        // Web SQL IDE & Visual Query Builder
         .route("/ide", get(sql_ide_handler))
+        .route("/builder", get(docs_api::visual_query_builder))
         // RLM Agent
         .route("/api/v1/agent/run", post(agent_run_handler))
         // REST API
         .nest("/api/v1", rest::routes())
         // Analytics, Financial, GDPR & Workflow APIs
         .nest("/api/v1", analytics::routes())
+        // Multi-format Bulk Import & Schema Inference
+        .nest("/api/v1", import::routes())
         // Spatial Index API
         .nest("/api/v1/spatial", spatial::routes())
         // Auto-Generated Table APIs (separate namespace to avoid conflicts)
@@ -169,6 +174,8 @@ pub fn router(
         .route("/api/docs/dictionary", get(docs_api::data_dictionary))
         .route("/api/docs/erd", get(docs_api::erd_diagram))
         .route("/api/docs", get(docs_api::swagger_ui))
+        // Searchable Data Catalog
+        .route("/api/v1/catalog/search", get(docs_api::search_catalog))
         // Hybrid SQL + Graph join & Observability status
         .route("/api/v1/graph/hybrid", post(graph_hybrid_join_handler))
         .route("/api/v1/observability/otel", get(otel_status_handler))
@@ -239,7 +246,9 @@ pub fn router(
         .layer(Extension(graph_db))
         .layer(Extension(dashboard_state))
         .layer(Extension(query_timing_ring))
+        .layer(Extension(query_cache))
         .layer(Extension(presence))
+        .layer(axum::middleware::from_fn(middleware::compression_middleware))
         .layer(Extension(pubsub))
         .layer(Extension(log_engine))
         .layer(Extension(quality_engine))

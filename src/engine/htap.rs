@@ -199,6 +199,22 @@ impl HTAPSyncManager {
 
         Ok(total_rows)
     }
+
+    /// Replicate rows from Row Store to Lance Column Store and register the dataset in `engine`.
+    /// Skips registration when the Row Store is empty (`rows == 0`).
+    pub async fn sync_and_register(
+        &self,
+        engine: &crate::engine::MiracleEngine,
+        table_name: &str,
+    ) -> datafusion::common::Result<usize> {
+        let rows = self.replicate().await?;
+        if rows > 0 {
+            engine
+                .register_lance(table_name, &self.col_store_path)
+                .await?;
+        }
+        Ok(rows)
+    }
 }
 
 #[cfg(test)]
@@ -286,5 +302,81 @@ mod tests {
 
         let dataset = Dataset::open(col_store_str).await.unwrap();
         assert_eq!(dataset.count_rows(None).await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_htap_sync_and_register_queryable() {
+        use crate::buffer::BufferPool;
+        use crate::common::SimpleValue;
+        use crate::engine::{EngineConfig, MiracleEngine};
+        use crate::smgr::{ForkNum, StorageManagerInterface};
+        use arrow::array::Int64Array;
+        use arrow::datatypes::{DataType, Field, Schema};
+
+        let dir = tempfile::tempdir().unwrap();
+        let heap_dir = dir.path().join("heap");
+        let engine_dir = dir.path().join("engine");
+        let col_store_path = dir.path().join("col_store.lance");
+        std::fs::create_dir_all(&heap_dir).unwrap();
+        std::fs::create_dir_all(&engine_dir).unwrap();
+        let col_store_str = col_store_path.to_str().unwrap();
+
+        let smgr = Arc::new(StorageManagerInterface::new(heap_dir));
+        let buffer_pool = Arc::new(BufferPool::new(100, smgr.clone()));
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("name", DataType::Utf8, true),
+        ]));
+
+        let provider = Arc::new(HeapTableProvider::new(
+            "htap_reg_test",
+            schema,
+            buffer_pool.clone(),
+            None,
+        ));
+        let heap = provider.heap();
+
+        let empty_page = [0u8; 8192];
+        smgr.extend(&heap.rel_file_node, ForkNum::Main, &empty_page)
+            .await
+            .unwrap();
+
+        for (id, name) in [(1i64, "one"), (2i64, "two"), (3i64, "three")] {
+            let encoded = bincode::serialize(&vec![
+                SimpleValue::Int(id),
+                SimpleValue::String(name.to_string()),
+            ])
+            .unwrap();
+            heap.insert(1, encoded).await.unwrap();
+        }
+        buffer_pool.flush().await;
+
+        let engine = MiracleEngine::with_config(EngineConfig {
+            data_dir: engine_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        let sync_mgr = HTAPSyncManager::new(provider, col_store_str);
+        let synced = sync_mgr
+            .sync_and_register(&engine, "htap_registered")
+            .await
+            .unwrap();
+        assert_eq!(synced, 3);
+
+        let batches = engine
+            .query("SELECT COUNT(*) FROM htap_registered")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        let count_col = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert_eq!(count_col.value(0), 3);
     }
 }

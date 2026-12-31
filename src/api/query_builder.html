@@ -1,0 +1,962 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MiracleDB Visual Query Builder</title>
+<style>
+  :root {
+    --bg: #1e1e2e;
+    --surface: #181825;
+    --surface-2: #242436;
+    --border: #313244;
+    --text: #cdd6f4;
+    --muted: #a6adc8;
+    --dim: #6c7086;
+    --accent: #89b4fa;
+    --purple: #cba6f7;
+    --green: #a6e3a1;
+    --red: #f38ba8;
+    --yellow: #f9e2af;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    font-size: 13px;
+  }
+  header {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 10px 16px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  header h1 {
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--purple);
+    margin-right: 4px;
+  }
+  .badge {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  .badge.ok { color: var(--green); border-color: rgba(166, 227, 161, 0.35); }
+  .badge.err { color: var(--red); border-color: rgba(243, 139, 168, 0.35); }
+  .header-spacer { flex: 1; }
+  .token-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .token-group label {
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  input, select, textarea {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-size: 13px;
+    font-family: inherit;
+    outline: none;
+  }
+  input:focus, select:focus, textarea:focus {
+    border-color: var(--accent);
+  }
+  .token-input { width: 190px; }
+  .btn {
+    padding: 6px 12px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    transition: opacity 0.15s;
+    white-space: nowrap;
+  }
+  .btn:hover { opacity: 0.88; }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-primary { background: var(--accent); color: #11111b; }
+  .btn-secondary { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+  .btn-danger { background: transparent; color: var(--red); border-color: rgba(243, 139, 168, 0.35); }
+  .btn-sm { padding: 4px 8px; font-size: 11px; }
+
+  main {
+    flex: 1;
+    display: flex;
+    overflow: hidden;
+    min-height: 0;
+  }
+  aside {
+    width: 260px;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+  .sidebar-section {
+    padding: 12px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+  }
+  .sidebar-section.grow { flex: 1; overflow: hidden; }
+  .section-title {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--dim);
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .list-scroll {
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-height: 0;
+    flex: 1;
+  }
+  .table-item {
+    padding: 6px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text);
+  }
+  .table-item:hover { background: var(--surface-2); }
+  .table-item.active {
+    background: rgba(137, 180, 250, 0.16);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .col-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 6px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  .col-item:hover { background: var(--surface-2); }
+  .col-item input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
+  .col-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .muted-note { color: var(--dim); font-size: 12px; padding: 4px 2px; }
+
+  .workspace {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    min-width: 0;
+  }
+  .builder-pane {
+    padding: 14px 16px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    border-bottom: 1px solid var(--border);
+    max-height: 55%;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .row-inline {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 140px;
+    flex: 1;
+  }
+  .field.compact { flex: 0 0 120px; min-width: 100px; }
+  .field label {
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .where-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .where-row .w-col { flex: 1.2; min-width: 130px; }
+  .where-row .w-op { flex: 0 0 120px; }
+  .where-row .w-val { flex: 1.4; min-width: 140px; }
+  .where-row .w-type { flex: 0 0 92px; }
+  .sql-preview {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    line-height: 1.5;
+    background: #11111b;
+    color: var(--green);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: all;
+  }
+  .custom-col-row {
+    display: flex;
+    gap: 6px;
+  }
+  .custom-col-row input { flex: 1; min-width: 0; }
+
+  .results-pane {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--surface);
+    min-height: 140px;
+  }
+  .results-bar {
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  #status-msg { font-size: 12px; color: var(--muted); }
+  #results-wrapper {
+    flex: 1;
+    overflow: auto;
+    padding: 0;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+  th {
+    background: var(--surface-2);
+    color: var(--accent);
+    text-align: left;
+    padding: 7px 12px;
+    position: sticky;
+    top: 0;
+    border-bottom: 1px solid var(--border);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  td {
+    padding: 6px 12px;
+    border-bottom: 1px solid rgba(49, 50, 68, 0.7);
+    max-width: 360px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  tr:hover td { background: rgba(137, 180, 250, 0.05); }
+  .null-val { color: var(--dim); font-style: italic; }
+  .feedback { padding: 14px 16px; font-size: 13px; }
+  .feedback.error { color: var(--red); }
+  .feedback.empty { color: var(--dim); }
+  .feedback.ok { color: var(--green); }
+  @media (max-width: 820px) {
+    main { flex-direction: column; }
+    aside { width: 100%; max-height: 220px; border-right: none; border-bottom: 1px solid var(--border); }
+    .builder-pane { max-height: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>MiracleDB Query Builder</h1>
+  <span class="badge" id="conn-badge">Loading...</span>
+  <div class="header-spacer"></div>
+  <div class="token-group">
+    <label for="bearer-token">Bearer Token</label>
+    <input id="bearer-token" class="token-input" type="password" placeholder="Optional JWT / API token" autocomplete="off">
+    <button class="btn btn-secondary btn-sm" type="button" id="toggle-token-btn">Show</button>
+    <button class="btn btn-secondary btn-sm" type="button" id="reload-btn">Reload Schema</button>
+  </div>
+</header>
+
+<main>
+  <aside>
+    <div class="sidebar-section" style="max-height: 46%;">
+      <div class="section-title">
+        <span>Tables</span>
+        <span id="table-count">0</span>
+      </div>
+      <input id="table-filter" type="text" placeholder="Filter tables...">
+      <div id="table-list" class="list-scroll">
+        <div class="muted-note">Loading tables from /api/v1/metadata...</div>
+      </div>
+    </div>
+
+    <div class="sidebar-section grow">
+      <div class="section-title">
+        <span>Columns</span>
+        <span style="display:flex;gap:4px;">
+          <button class="btn btn-secondary btn-sm" type="button" id="cols-all-btn">All</button>
+          <button class="btn btn-secondary btn-sm" type="button" id="cols-none-btn">None</button>
+        </span>
+      </div>
+      <div id="column-list" class="list-scroll">
+        <div class="muted-note">Select a table or wait for metadata.</div>
+      </div>
+      <div class="custom-col-row">
+        <input id="custom-col-input" type="text" placeholder="Add col / expr (e.g. COUNT(*))">
+        <button class="btn btn-secondary btn-sm" type="button" id="add-col-btn">Add</button>
+      </div>
+    </div>
+  </aside>
+
+  <div class="workspace">
+    <div class="builder-pane">
+      <div class="card">
+        <div class="card-header">
+          <div class="section-title">Query Options</div>
+          <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);cursor:pointer;">
+            <input type="checkbox" id="distinct-check" style="accent-color:var(--accent);"> DISTINCT
+          </label>
+        </div>
+        <div class="row-inline">
+          <div class="field">
+            <label for="selected-table">Table (FROM)</label>
+            <input id="selected-table" type="text" placeholder="Choose from sidebar or type table name">
+          </div>
+          <div class="field">
+            <label for="group-by-input">GROUP BY</label>
+            <input id="group-by-input" type="text" placeholder="e.g. status, country">
+          </div>
+          <div class="field">
+            <label for="order-by-col">ORDER BY</label>
+            <select id="order-by-col">
+              <option value="">(None)</option>
+            </select>
+          </div>
+          <div class="field compact">
+            <label for="order-by-dir">Direction</label>
+            <select id="order-by-dir">
+              <option value="ASC">ASC</option>
+              <option value="DESC">DESC</option>
+            </select>
+          </div>
+          <div class="field compact">
+            <label for="limit-input">LIMIT</label>
+            <input id="limit-input" type="number" min="0" step="1" value="100" placeholder="None">
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="section-title">WHERE Conditions</div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <select id="where-combinator" style="padding:3px 6px;font-size:11px;">
+              <option value="AND">Match ALL (AND)</option>
+              <option value="OR">Match ANY (OR)</option>
+            </select>
+            <button class="btn btn-secondary btn-sm" type="button" id="add-where-btn">+ Add Condition</button>
+          </div>
+        </div>
+        <div id="where-list" style="display:flex;flex-direction:column;gap:6px;">
+          <div class="muted-note">No filters applied.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="section-title">Live SQL Preview</div>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-secondary btn-sm" type="button" id="copy-sql-btn">Copy SQL</button>
+            <button class="btn btn-primary btn-sm" type="button" id="run-sql-btn">Run Query (Ctrl+Enter)</button>
+          </div>
+        </div>
+        <pre id="sql-preview" class="sql-preview">-- Select a table to generate SQL</pre>
+      </div>
+    </div>
+
+    <div class="results-pane">
+      <div class="results-bar">
+        <div class="section-title">Results</div>
+        <span id="status-msg">Ready.</span>
+        <div class="header-spacer"></div>
+        <button class="btn btn-secondary btn-sm" type="button" id="clear-results-btn">Clear</button>
+      </div>
+      <div id="results-wrapper">
+        <div class="feedback empty">Build a query above and click "Run Query" to execute against <code>POST /api/v1/query</code>.</div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<datalist id="columns-datalist"></datalist>
+
+<script>
+(() => {
+  const TOKEN_KEY = 'miracledb_bearer_token';
+  const SAFE_IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+  const state = {
+    tables: [],
+    columns: [],
+    selectedTable: '',
+    selectedColumns: new Set(),
+    customColumns: [],
+    filters: [],
+    nextFilterId: 1,
+    token: sessionStorage.getItem(TOKEN_KEY) || '',
+  };
+
+  const el = {
+    connBadge: document.getElementById('conn-badge'),
+    bearerToken: document.getElementById('bearer-token'),
+    toggleTokenBtn: document.getElementById('toggle-token-btn'),
+    reloadBtn: document.getElementById('reload-btn'),
+    tableFilter: document.getElementById('table-filter'),
+    tableCount: document.getElementById('table-count'),
+    tableList: document.getElementById('table-list'),
+    columnList: document.getElementById('column-list'),
+    colsAllBtn: document.getElementById('cols-all-btn'),
+    colsNoneBtn: document.getElementById('cols-none-btn'),
+    customColInput: document.getElementById('custom-col-input'),
+    addColBtn: document.getElementById('add-col-btn'),
+    distinctCheck: document.getElementById('distinct-check'),
+    selectedTable: document.getElementById('selected-table'),
+    groupByInput: document.getElementById('group-by-input'),
+    orderByCol: document.getElementById('order-by-col'),
+    orderByDir: document.getElementById('order-by-dir'),
+    limitInput: document.getElementById('limit-input'),
+    whereCombinator: document.getElementById('where-combinator'),
+    addWhereBtn: document.getElementById('add-where-btn'),
+    whereList: document.getElementById('where-list'),
+    sqlPreview: document.getElementById('sql-preview'),
+    copySqlBtn: document.getElementById('copy-sql-btn'),
+    runSqlBtn: document.getElementById('run-sql-btn'),
+    statusMsg: document.getElementById('status-msg'),
+    clearResultsBtn: document.getElementById('clear-results-btn'),
+    resultsWrapper: document.getElementById('results-wrapper'),
+    columnsDatalist: document.getElementById('columns-datalist'),
+  };
+
+  el.bearerToken.value = state.token;
+
+  function escHtml(value) {
+    return String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function authHeaders(extra = {}) {
+    const headers = { ...extra };
+    const tok = state.token.trim();
+    if (tok) {
+      headers['Authorization'] = `Bearer ${tok}`;
+    }
+    return headers;
+  }
+
+  function quoteIdent(name) {
+    const trimmed = name.trim();
+    if (!trimmed) return '';
+    if (SAFE_IDENT.test(trimmed)) return trimmed;
+    return '"' + trimmed.replace(/"/g, '""') + '"';
+  }
+
+  function formatColumnExpr(col) {
+    const trimmed = col.trim();
+    if (!trimmed) return '';
+    // Keep SQL expressions/aliases/functions untouched.
+    if (/[\s()*+\-/,.'"]/.test(trimmed)) return trimmed;
+    return quoteIdent(trimmed);
+  }
+
+  function formatSqlValue(raw, valueType) {
+    const val = raw.trim();
+    if (valueType === 'number') {
+      return val === '' ? '0' : val;
+    }
+    if (valueType === 'boolean') {
+      return /^true|1$/i.test(val) ? 'TRUE' : 'FALSE';
+    }
+    if (valueType === 'raw') {
+      return val || 'NULL';
+    }
+    return "'" + raw.replace(/'/g, "''") + "'";
+  }
+
+  function buildSql() {
+    const table = state.selectedTable.trim();
+    if (!table) {
+      return '-- Select a table to generate SQL';
+    }
+
+    const distinct = el.distinctCheck.checked ? 'DISTINCT ' : '';
+    const cols = [];
+    for (const col of state.columns) {
+      if (state.selectedColumns.has(col)) cols.push(quoteIdent(col));
+    }
+    for (const expr of state.customColumns) {
+      if (state.selectedColumns.has(expr)) cols.push(formatColumnExpr(expr));
+    }
+    const selectList = cols.length > 0 ? cols.join(', ') : '*';
+
+    const lines = [`SELECT ${distinct}${selectList}`, `FROM ${quoteIdent(table)}`];
+
+    const clauses = [];
+    for (const f of state.filters) {
+      const col = f.column.trim();
+      if (!col) continue;
+      const ident = formatColumnExpr(col);
+      if (f.op === 'IS NULL' || f.op === 'IS NOT NULL') {
+        clauses.push(`${ident} ${f.op}`);
+      } else if (f.op === 'IN' || f.op === 'NOT IN') {
+        const parts = f.value
+          .split(',')
+          .map(part => part.trim())
+          .filter(Boolean)
+          .map(part => formatSqlValue(part, f.type));
+        if (parts.length > 0) {
+          clauses.push(`${ident} ${f.op} (${parts.join(', ')})`);
+        }
+      } else if (f.value !== '') {
+        clauses.push(`${ident} ${f.op} ${formatSqlValue(f.value, f.type)}`);
+      }
+    }
+
+    if (clauses.length > 0) {
+      const joiner = el.whereCombinator.value === 'OR' ? '\n  OR ' : '\n  AND ';
+      lines.push(`WHERE ${clauses.join(joiner)}`);
+    }
+
+    const groupBy = el.groupByInput.value
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean)
+      .map(formatColumnExpr);
+    if (groupBy.length > 0) {
+      lines.push(`GROUP BY ${groupBy.join(', ')}`);
+    }
+
+    const orderCol = el.orderByCol.value.trim();
+    if (orderCol) {
+      const dir = el.orderByDir.value === 'DESC' ? 'DESC' : 'ASC';
+      lines.push(`ORDER BY ${formatColumnExpr(orderCol)} ${dir}`);
+    }
+
+    const limitRaw = el.limitInput.value.trim();
+    if (limitRaw !== '') {
+      const limitNum = parseInt(limitRaw, 10);
+      if (!Number.isNaN(limitNum) && limitNum >= 0) {
+        lines.push(`LIMIT ${limitNum}`);
+      }
+    }
+
+    return lines.join('\n') + ';';
+  }
+
+  function updatePreview() {
+    el.sqlPreview.textContent = buildSql();
+  }
+
+  function renderTables() {
+    const query = el.tableFilter.value.trim().toLowerCase();
+    const filtered = state.tables.filter(t => t.toLowerCase().includes(query));
+    el.tableCount.textContent = String(state.tables.length);
+
+    if (filtered.length === 0) {
+      el.tableList.innerHTML = `<div class="muted-note">${
+        state.tables.length === 0 ? 'No tables returned by metadata.' : 'No matching tables.'
+      }</div>`;
+      return;
+    }
+
+    el.tableList.innerHTML = filtered
+      .map(name => {
+        const active = name === state.selectedTable ? ' active' : '';
+        return `<div class="table-item${active}" data-table="${escHtml(name)}">${escHtml(name)}</div>`;
+      })
+      .join('');
+  }
+
+  function allAvailableColumns() {
+    return [...state.columns, ...state.customColumns];
+  }
+
+  function renderColumns() {
+    const allCols = allAvailableColumns();
+    el.columnsDatalist.innerHTML = allCols
+      .map(c => `<option value="${escHtml(c)}"></option>`)
+      .join('');
+
+    const prevOrder = el.orderByCol.value;
+    el.orderByCol.innerHTML =
+      '<option value="">(None)</option>' +
+      allCols
+        .map(c => `<option value="${escHtml(c)}">${escHtml(c)}</option>`)
+        .join('');
+    if (allCols.includes(prevOrder)) {
+      el.orderByCol.value = prevOrder;
+    }
+
+    if (allCols.length === 0) {
+      el.columnList.innerHTML = '<div class="muted-note">No columns loaded yet.</div>';
+      return;
+    }
+
+    el.columnList.innerHTML = allCols
+      .map(col => {
+        const checked = state.selectedColumns.has(col) ? ' checked' : '';
+        return `
+          <label class="col-item">
+            <input type="checkbox" data-col="${escHtml(col)}"${checked}>
+            <span class="col-name" title="${escHtml(col)}">${escHtml(col)}</span>
+          </label>`;
+      })
+      .join('');
+  }
+
+  function renderFilters() {
+    if (state.filters.length === 0) {
+      el.whereList.innerHTML = '<div class="muted-note">No filters applied.</div>';
+      return;
+    }
+
+    const ops = ['=', '!=', '<', '<=', '>', '>=', 'LIKE', 'ILIKE', 'IN', 'NOT IN', 'IS NULL', 'IS NOT NULL'];
+    el.whereList.innerHTML = state.filters
+      .map(f => {
+        const noValue = f.op === 'IS NULL' || f.op === 'IS NOT NULL';
+        return `
+          <div class="where-row" data-filter-id="${f.id}">
+            <input class="w-col" type="text" list="columns-datalist" placeholder="Column" data-field="column" value="${escHtml(f.column)}">
+            <select class="w-op" data-field="op">
+              ${ops.map(op => `<option value="${op}"${op === f.op ? ' selected' : ''}>${op}</option>`).join('')}
+            </select>
+            <input class="w-val" type="text" placeholder="${noValue ? '(not needed)' : (f.op === 'IN' || f.op === 'NOT IN' ? 'val1, val2' : 'Value')}" data-field="value" value="${escHtml(f.value)}"${noValue ? ' disabled' : ''}>
+            <select class="w-type" data-field="type"${noValue ? ' disabled' : ''}>
+              <option value="string"${f.type === 'string' ? ' selected' : ''}>Text</option>
+              <option value="number"${f.type === 'number' ? ' selected' : ''}>Number</option>
+              <option value="boolean"${f.type === 'boolean' ? ' selected' : ''}>Bool</option>
+              <option value="raw"${f.type === 'raw' ? ' selected' : ''}>Raw SQL</option>
+            </select>
+            <button class="btn btn-danger btn-sm" type="button" data-action="remove">Remove</button>
+          </div>`;
+      })
+      .join('');
+  }
+
+  function setStatus(text, kind = '') {
+    el.statusMsg.textContent = text;
+    el.statusMsg.style.color =
+      kind === 'error' ? 'var(--red)' :
+      kind === 'ok' ? 'var(--green)' :
+      kind === 'loading' ? 'var(--accent)' :
+      'var(--muted)';
+  }
+
+  function renderResults(data) {
+    if (Array.isArray(data.rows) && data.rows.length > 0) {
+      const firstRow = data.rows[0];
+      const cols = Array.isArray(data.columns) && data.columns.length > 0
+        ? data.columns
+        : (Array.isArray(firstRow) ? firstRow.map((_, i) => `col_${i}`) : Object.keys(firstRow));
+
+      const thead = '<thead><tr>' + cols.map(c => `<th>${escHtml(c)}</th>`).join('') + '</tr></thead>';
+      const tbody = '<tbody>' + data.rows.map(row => {
+        const cells = cols.map((col, idx) => {
+          const val = Array.isArray(row) ? row[idx] : row[col];
+          if (val === null || val === undefined) {
+            return '<td><span class="null-val">NULL</span></td>';
+          }
+          const display = typeof val === 'object' ? JSON.stringify(val) : String(val);
+          return `<td title="${escHtml(display)}">${escHtml(display)}</td>`;
+        }).join('');
+        return `<tr>${cells}</tr>`;
+      }).join('') + '</tbody>';
+      el.resultsWrapper.innerHTML = `<table>${thead}${tbody}</table>`;
+    } else if (Array.isArray(data.rows) && data.rows.length === 0) {
+      el.resultsWrapper.innerHTML = '<div class="feedback ok">Query succeeded and returned 0 rows.</div>';
+    } else if (data.error) {
+      el.resultsWrapper.innerHTML = `<div class="feedback error">Error: ${escHtml(data.error)}</div>`;
+    } else {
+      el.resultsWrapper.innerHTML = `<div class="feedback ok">${escHtml(JSON.stringify(data, null, 2))}</div>`;
+    }
+  }
+
+  async function loadMetadata() {
+    el.connBadge.textContent = 'Loading...';
+    el.connBadge.className = 'badge';
+    try {
+      const resp = await fetch('/api/v1/metadata', {
+        method: 'GET',
+        headers: authHeaders(),
+      });
+      if (!resp.ok) {
+        const text = await resp.text();
+        el.connBadge.textContent = `HTTP ${resp.status}`;
+        el.connBadge.className = 'badge err';
+        el.tableList.innerHTML = `<div class="muted-note">Failed to load metadata (${resp.status}): ${escHtml(text.slice(0, 120))}</div>`;
+        return;
+      }
+      const data = await resp.json();
+      state.tables = Array.isArray(data.tables) ? [...data.tables].sort() : [];
+      state.columns = Array.isArray(data.columns) ? [...data.columns].sort() : [];
+
+      if (!state.selectedTable && state.tables.length > 0) {
+        state.selectedTable = state.tables[0];
+        el.selectedTable.value = state.selectedTable;
+      }
+      el.connBadge.textContent = `Connected (${state.tables.length} tables)`;
+      el.connBadge.className = 'badge ok';
+      renderTables();
+      renderColumns();
+      updatePreview();
+    } catch (err) {
+      el.connBadge.textContent = 'Offline';
+      el.connBadge.className = 'badge err';
+      el.tableList.innerHTML = `<div class="muted-note">Could not reach /api/v1/metadata: ${escHtml(err.message)}</div>`;
+    }
+  }
+
+  async function runQuery() {
+    const sql = buildSql();
+    if (!state.selectedTable.trim()) {
+      setStatus('Select or enter a table first.', 'error');
+      return;
+    }
+
+    el.runSqlBtn.disabled = true;
+    setStatus('Running query...', 'loading');
+    const t0 = performance.now();
+
+    try {
+      const resp = await fetch('/api/v1/query', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ sql }),
+      });
+      const elapsed = Math.round(performance.now() - t0);
+      const rawText = await resp.text();
+      let payload = null;
+      try {
+        payload = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        payload = { error: rawText || `HTTP ${resp.status}` };
+      }
+
+      if (!resp.ok) {
+        const msg = payload.error || payload.message || rawText || `HTTP ${resp.status}`;
+        el.resultsWrapper.innerHTML = `<div class="feedback error">Error (HTTP ${resp.status}): ${escHtml(msg)}</div>`;
+        setStatus(`Error (${elapsed} ms)`, 'error');
+      } else {
+        renderResults(payload);
+        const count = typeof payload.row_count === 'number'
+          ? payload.row_count
+          : (Array.isArray(payload.rows) ? payload.rows.length : 0);
+        setStatus(`${count} row(s) in ${elapsed} ms`, 'ok');
+      }
+    } catch (err) {
+      el.resultsWrapper.innerHTML = `<div class="feedback error">Request failed: ${escHtml(err.message)}</div>`;
+      setStatus('Connection error', 'error');
+    } finally {
+      el.runSqlBtn.disabled = false;
+    }
+  }
+
+  // Event listeners
+  el.bearerToken.addEventListener('input', () => {
+    state.token = el.bearerToken.value;
+    if (state.token) {
+      sessionStorage.setItem(TOKEN_KEY, state.token);
+    } else {
+      sessionStorage.removeItem(TOKEN_KEY);
+    }
+  });
+
+  el.toggleTokenBtn.addEventListener('click', () => {
+    const showing = el.bearerToken.type === 'text';
+    el.bearerToken.type = showing ? 'password' : 'text';
+    el.toggleTokenBtn.textContent = showing ? 'Show' : 'Hide';
+  });
+
+  el.reloadBtn.addEventListener('click', loadMetadata);
+  el.tableFilter.addEventListener('input', renderTables);
+
+  el.tableList.addEventListener('click', e => {
+    const item = e.target.closest('.table-item');
+    if (!item) return;
+    state.selectedTable = item.dataset.table || '';
+    el.selectedTable.value = state.selectedTable;
+    renderTables();
+    updatePreview();
+  });
+
+  el.selectedTable.addEventListener('input', () => {
+    state.selectedTable = el.selectedTable.value;
+    renderTables();
+    updatePreview();
+  });
+
+  el.columnList.addEventListener('change', e => {
+    const cb = e.target.closest('input[type="checkbox"]');
+    if (!cb) return;
+    const col = cb.dataset.col;
+    if (cb.checked) state.selectedColumns.add(col);
+    else state.selectedColumns.delete(col);
+    updatePreview();
+  });
+
+  el.colsAllBtn.addEventListener('click', () => {
+    for (const c of allAvailableColumns()) state.selectedColumns.add(c);
+    renderColumns();
+    updatePreview();
+  });
+
+  el.colsNoneBtn.addEventListener('click', () => {
+    state.selectedColumns.clear();
+    renderColumns();
+    updatePreview();
+  });
+
+  function addCustomColumn() {
+    const expr = el.customColInput.value.trim();
+    if (!expr) return;
+    if (!state.columns.includes(expr) && !state.customColumns.includes(expr)) {
+      state.customColumns.push(expr);
+    }
+    state.selectedColumns.add(expr);
+    el.customColInput.value = '';
+    renderColumns();
+    updatePreview();
+  }
+
+  el.addColBtn.addEventListener('click', addCustomColumn);
+  el.customColInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      addCustomColumn();
+    }
+  });
+
+  el.addWhereBtn.addEventListener('click', () => {
+    state.filters.push({
+      id: state.nextFilterId++,
+      column: state.columns[0] || '',
+      op: '=',
+      value: '',
+      type: 'string',
+    });
+    renderFilters();
+    updatePreview();
+  });
+
+  el.whereList.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-action="remove"]');
+    if (!btn) return;
+    const row = btn.closest('.where-row');
+    const id = Number(row.dataset.filterId);
+    state.filters = state.filters.filter(f => f.id !== id);
+    renderFilters();
+    updatePreview();
+  });
+
+  el.whereList.addEventListener('input', e => {
+    const row = e.target.closest('.where-row');
+    if (!row) return;
+    const id = Number(row.dataset.filterId);
+    const filter = state.filters.find(f => f.id === id);
+    if (!filter) return;
+    const field = e.target.dataset.field;
+    if (field) {
+      filter[field] = e.target.value;
+      updatePreview();
+    }
+  });
+
+  el.whereList.addEventListener('change', e => {
+    const row = e.target.closest('.where-row');
+    if (!row) return;
+    const id = Number(row.dataset.filterId);
+    const filter = state.filters.find(f => f.id === id);
+    if (!filter) return;
+    const field = e.target.dataset.field;
+    if (field) {
+      filter[field] = e.target.value;
+      if (field === 'op') renderFilters();
+      updatePreview();
+    }
+  });
+
+  [el.distinctCheck, el.groupByInput, el.orderByCol, el.orderByDir, el.limitInput, el.whereCombinator].forEach(node => {
+    node.addEventListener('input', updatePreview);
+    node.addEventListener('change', updatePreview);
+  });
+
+  el.copySqlBtn.addEventListener('click', async () => {
+    const sql = buildSql();
+    try {
+      await navigator.clipboard.writeText(sql);
+      setStatus('SQL copied to clipboard.', 'ok');
+    } catch {
+      setStatus('Clipboard unavailable; select and copy from preview.', '');
+    }
+  });
+
+  el.runSqlBtn.addEventListener('click', runQuery);
+  el.clearResultsBtn.addEventListener('click', () => {
+    el.resultsWrapper.innerHTML = '<div class="feedback empty">Results cleared.</div>';
+    setStatus('Ready.');
+  });
+
+  document.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      runQuery();
+    }
+  });
+
+  loadMetadata();
+})();
+</script>
+</body>
+</html>
