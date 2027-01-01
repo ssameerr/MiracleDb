@@ -40,6 +40,9 @@ pub struct Transaction {
 use crate::wal::{WalManager, WalRecordType};
 use std::sync::Arc;
 
+/// Maximum number of recent committed write-sets retained for conflict detection
+const MAX_COMMITTED_WRITES: usize = 10_000;
+
 /// Manages all active transactions
 pub struct TransactionManager {
     /// Next transaction ID
@@ -48,6 +51,8 @@ pub struct TransactionManager {
     current_version: Arc<AtomicU64>,
     /// Active transactions
     transactions: Arc<RwLock<HashMap<u64, Transaction>>>,
+    /// Recent committed write-sets: (commit_version, modified_tables)
+    committed_writes: Arc<RwLock<Vec<(u64, Vec<String>)>>>,
     /// Write-Ahead Log Manager
     wal_manager: Arc<WalManager>,
     /// Data directory for persistence
@@ -61,6 +66,7 @@ impl TransactionManager {
             next_tx_id: Arc::new(AtomicU64::new(1)),
             current_version: Arc::new(AtomicU64::new(1)),
             transactions: Arc::new(RwLock::new(HashMap::new())),
+            committed_writes: Arc::new(RwLock::new(Vec::new())),
             wal_manager: Arc::new(WalManager::new(wal_path)),
             data_dir: data_dir.to_string(),
         }
@@ -113,7 +119,38 @@ impl TransactionManager {
             )));
         }
 
-        // Check for conflicts (simplified - in production would check write sets)
+        // Optimistic MVCC write-conflict detection for RepeatableRead and Serializable
+        if matches!(
+            tx.isolation_level,
+            IsolationLevel::RepeatableRead | IsolationLevel::Serializable
+        ) && !tx.modified_tables.is_empty()
+        {
+            let committed = self.committed_writes.read().await;
+            let conflict_ver = committed.iter().find_map(|(ver, tables)| {
+                if *ver > tx.start_version && tables.iter().any(|t| tx.modified_tables.contains(t)) {
+                    Some(*ver)
+                } else {
+                    None
+                }
+            });
+            drop(committed);
+
+            if let Some(ver) = conflict_ver {
+                tx.state = TransactionState::Aborted;
+                self.wal_manager
+                    .write(WalRecordType::Abort, tx_id, b"ABORT".to_vec())
+                    .await;
+                warn!(
+                    "Transaction {} aborted due to write-write conflict with committed version {}",
+                    tx_id, ver
+                );
+                return Err(DataFusionError::Execution(format!(
+                    "Write-write conflict detected on transaction {} (modified tables overlap with committed version {})",
+                    tx_id, ver
+                )));
+            }
+        }
+
         let new_version = self.current_version.fetch_add(1, Ordering::SeqCst) + 1;
 
         // Log Commit Record
@@ -126,6 +163,15 @@ impl TransactionManager {
             .flush()
             .await
             .map_err(|e| DataFusionError::Execution(format!("WAL flush failed: {}", e)))?;
+
+        if !tx.modified_tables.is_empty() {
+            let mut committed = self.committed_writes.write().await;
+            committed.push((new_version, tx.modified_tables.clone()));
+            if committed.len() > MAX_COMMITTED_WRITES {
+                let overflow = committed.len() - MAX_COMMITTED_WRITES;
+                committed.drain(0..overflow);
+            }
+        }
 
         tx.state = TransactionState::Committed;
 
@@ -370,6 +416,7 @@ impl Clone for TransactionManager {
             next_tx_id: self.next_tx_id.clone(),
             current_version: self.current_version.clone(),
             transactions: self.transactions.clone(),
+            committed_writes: self.committed_writes.clone(),
             wal_manager: self.wal_manager.clone(),
             data_dir: self.data_dir.clone(),
         }
@@ -409,5 +456,84 @@ mod tests {
         let state = mgr.get_state(tx_id).await;
         // RolledBack transactions are kept in the map for MVCC visibility tracking
         assert_eq!(state, Some(TransactionState::RolledBack));
+    }
+
+    #[tokio::test]
+    async fn test_serializable_write_write_conflict() {
+        let dir = tempdir().unwrap();
+        let mgr = TransactionManager::new(dir.path().to_str().unwrap());
+
+        let tx1 = mgr
+            .begin_with_isolation(IsolationLevel::Serializable)
+            .await
+            .unwrap();
+        let tx2 = mgr
+            .begin_with_isolation(IsolationLevel::Serializable)
+            .await
+            .unwrap();
+
+        mgr.record_modification(tx1, "orders").await.unwrap();
+        mgr.record_modification(tx2, "orders").await.unwrap();
+
+        mgr.commit(tx1).await.unwrap();
+        assert_eq!(mgr.get_state(tx1).await, Some(TransactionState::Committed));
+
+        let err = mgr.commit(tx2).await.unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Write-write conflict detected on transaction")
+                && msg.contains("committed version"),
+            "unexpected conflict error: {}",
+            msg
+        );
+        assert_eq!(mgr.get_state(tx2).await, Some(TransactionState::Aborted));
+    }
+
+    #[tokio::test]
+    async fn test_serializable_disjoint_tables_commit() {
+        let dir = tempdir().unwrap();
+        let mgr = TransactionManager::new(dir.path().to_str().unwrap());
+
+        let tx1 = mgr
+            .begin_with_isolation(IsolationLevel::Serializable)
+            .await
+            .unwrap();
+        let tx2 = mgr
+            .begin_with_isolation(IsolationLevel::Serializable)
+            .await
+            .unwrap();
+
+        mgr.record_modification(tx1, "orders").await.unwrap();
+        mgr.record_modification(tx2, "users").await.unwrap();
+
+        mgr.commit(tx1).await.unwrap();
+        mgr.commit(tx2).await.unwrap();
+
+        assert_eq!(mgr.get_state(tx1).await, Some(TransactionState::Committed));
+        assert_eq!(mgr.get_state(tx2).await, Some(TransactionState::Committed));
+    }
+
+    #[tokio::test]
+    async fn test_read_committed_overlapping_writes_commit() {
+        let dir = tempdir().unwrap();
+        let mgr = TransactionManager::new(dir.path().to_str().unwrap());
+
+        let tx1 = mgr
+            .begin_with_isolation(IsolationLevel::ReadCommitted)
+            .await
+            .unwrap();
+        let tx2 = mgr
+            .begin_with_isolation(IsolationLevel::ReadCommitted)
+            .await
+            .unwrap();
+
+        mgr.record_modification(tx1, "orders").await.unwrap();
+        mgr.record_modification(tx2, "orders").await.unwrap();
+
+        mgr.commit(tx1).await.unwrap();
+        mgr.commit(tx2).await.unwrap();
+
+        assert_eq!(mgr.get_state(tx1).await, Some(TransactionState::Committed));
+        assert_eq!(mgr.get_state(tx2).await, Some(TransactionState::Committed));
     }
 }

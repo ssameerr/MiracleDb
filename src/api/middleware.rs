@@ -36,18 +36,52 @@ pub struct RequestContext {
     pub client_ip: Option<String>,
 }
 
+fn resolve_jwt_secret() -> Result<String, StatusCode> {
+    if let Ok(secret) = std::env::var("JWT_SECRET") {
+        if !secret.is_empty() {
+            return Ok(secret);
+        }
+    }
+    let env_name = std::env::var("MIRACLEDB_ENV")
+        .or_else(|_| std::env::var("RUST_ENV"))
+        .unwrap_or_default();
+    if matches!(env_name.to_ascii_lowercase().as_str(), "production" | "prod") {
+        tracing::error!("JWT_SECRET must be set in production mode");
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    Ok("default_secret_do_not_use_in_prod".to_string())
+}
+
+fn extract_client_ip(request: &Request) -> String {
+    request
+        .headers()
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("unknown")
+        .to_string()
+}
+
 /// JWT authentication middleware
 pub async fn auth_middleware(mut request: Request, next: Next) -> Result<Response, StatusCode> {
     let path = request.uri().path();
+    let method = request.method().clone();
 
-    // Skip auth for public endpoints
+    // Skip auth for public endpoints (HTML shells, health, metrics, OpenAPI, login)
     let public_paths = [
         "/health",
         "/ready",
         "/metrics",
         "/api/docs",
         "/api/docs/openapi.json",
-        "/api/v1/debug/benchmark",
+        "/admin",
+        "/admin/",
+        "/admin/dashboard",
+        "/admin/v2",
+        "/admin/v2/",
+        "/admin/api/auth/login",
     ];
 
     // Check exact matches
@@ -55,17 +89,32 @@ pub async fn auth_middleware(mut request: Request, next: Next) -> Result<Respons
         return Ok(next.run(request).await);
     }
 
+    // Allow GraphQL playground HTML shell (GET /graphql) while requiring auth for POST /graphql
+    if method == axum::http::Method::GET && (path == "/graphql" || path == "/graphql/") {
+        return Ok(next.run(request).await);
+    }
+
     // Check prefix matches for public paths
     let public_prefixes = [
-        "/graphql", // GraphQL introspection needs to work
         "/ws/",     // WebSocket upgrade happens before auth header is available
         "/events/", // SSE connections
-        "/admin",   // Admin Dashboard
     ];
 
     for prefix in public_prefixes {
         if path.starts_with(prefix) {
             return Ok(next.run(request).await);
+        }
+    }
+
+    // Enforce IntrusionDetector IP blocklist if mounted
+    let client_ip = extract_client_ip(&request);
+    let ids = request
+        .extensions()
+        .get::<Arc<crate::security::IntrusionDetector>>()
+        .cloned();
+    if let Some(ref detector) = ids {
+        if detector.is_ip_blocked(&client_ip) {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
         }
     }
 
@@ -101,11 +150,9 @@ pub async fn auth_middleware(mut request: Request, next: Next) -> Result<Respons
     match auth_header {
         Some(auth) if auth.starts_with("Bearer ") => {
             let token = &auth[7..];
-            let secret = std::env::var("JWT_SECRET")
-                .unwrap_or_else(|_| "default_secret_do_not_use_in_prod".to_string());
+            let secret = resolve_jwt_secret()?;
             let key = DecodingKey::from_secret(secret.as_bytes());
 
-            // In a real scenario, use a proper validation config
             let validation = Validation::new(Algorithm::HS256);
 
             match decode::<Claims>(token, &key, &validation) {
@@ -115,13 +162,17 @@ pub async fn auth_middleware(mut request: Request, next: Next) -> Result<Respons
                     Ok(next.run(request).await)
                 }
                 Err(_) => {
-                    // Invalid token
+                    if let Some(ref detector) = ids {
+                        let _ = detector.record_auth_failure(&client_ip, "bearer");
+                    }
                     Err(StatusCode::UNAUTHORIZED)
                 }
             }
         }
         _ => {
-            // Missing or invalid header
+            if let Some(ref detector) = ids {
+                let _ = detector.record_auth_failure(&client_ip, "anonymous");
+            }
             Err(StatusCode::UNAUTHORIZED)
         }
     }
@@ -520,5 +571,120 @@ mod tests {
                 .unwrap();
             assert_eq!(&body[..], expected.as_bytes());
         }
+    }
+
+    fn auth_test_router(ids: Arc<crate::security::IntrusionDetector>) -> Router {
+        Router::new()
+            .route("/health", get(|| async { "OK" }))
+            .route("/admin/api/auth/login", axum::routing::post(|| async { "login" }))
+            .route("/admin/api/query", axum::routing::post(|| async { "admin_query" }))
+            .route("/graphql", get(|| async { "playground" }).post(|| async { "gql_result" }))
+            .route("/api/v1/debug/benchmark", axum::routing::post(|| async { "bench" }))
+            .layer(axum::middleware::from_fn(auth_middleware))
+            .layer(Extension(ids))
+    }
+
+    #[tokio::test]
+    async fn auth_gates_graphql_post_admin_api_and_benchmark() {
+        let ids = Arc::new(crate::security::IntrusionDetector::new());
+        let app = auth_test_router(ids.clone());
+
+        // Public health, login, and GET /graphql playground remain accessible
+        for (method, uri) in [
+            ("GET", "/health"),
+            ("POST", "/admin/api/auth/login"),
+            ("GET", "/graphql"),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "{method} {uri} should be public");
+        }
+
+        // Mutating/sensitive endpoints require auth
+        for (method, uri) in [
+            ("POST", "/graphql"),
+            ("POST", "/admin/api/query"),
+            ("POST", "/api/v1/debug/benchmark"),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("x-forwarded-for", "10.0.0.1")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} {uri} must require auth"
+            );
+        }
+
+        // Valid JWT succeeds on POST /graphql
+        let secret = resolve_jwt_secret().unwrap();
+        let claims = Claims {
+            sub: "alice".to_string(),
+            exp: (chrono::Utc::now().timestamp() + 3600) as usize,
+            roles: vec!["admin".to_string()],
+        };
+        let token = jsonwebtoken::encode(
+            &jsonwebtoken::Header::default(),
+            &claims,
+            &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
+        )
+        .unwrap();
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/graphql")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn auth_blocks_brute_force_ip_via_intrusion_detector() {
+        let ids = Arc::new(crate::security::IntrusionDetector::new());
+        let app = auth_test_router(ids);
+
+        let mut saw_429 = false;
+        for _ in 0..8 {
+            let resp = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri("/graphql")
+                        .header("x-forwarded-for", "203.0.113.9")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            if resp.status() == StatusCode::TOO_MANY_REQUESTS {
+                saw_429 = true;
+                break;
+            }
+        }
+        assert!(saw_429, "expected brute-force IP to be blocked with 429");
     }
 }

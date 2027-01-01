@@ -65,6 +65,11 @@ pub fn router(
     let quality_engine = Arc::new(QualityEngine::new());
     let query_timing_ring = Arc::new(crate::observability::QueryTimingRing::new(500, 100));
     let query_cache = Arc::new(crate::cache::QueryCache::new(256));
+    let intrusion_detector = Arc::new(crate::security::IntrusionDetector::new());
+    let memory_budget = Arc::new(crate::pool::MemoryBudgetTracker::new(
+        2 * 1024 * 1024 * 1024, // 2 GiB global query budget
+        512 * 1024 * 1024,      // 512 MiB per-query limit
+    ));
     let presence = Arc::new(crate::realtime::presence::PresenceSystem::new());
     let pubsub = Arc::new(crate::realtime::pubsub::PubSubBroker::new());
     let rate_limiter = Arc::new(middleware::RateLimiter::new(100, 60)); // 100 req per minute
@@ -248,6 +253,8 @@ pub fn router(
         .layer(Extension(dashboard_state))
         .layer(Extension(query_timing_ring))
         .layer(Extension(query_cache))
+        .layer(Extension(intrusion_detector))
+        .layer(Extension(memory_budget))
         .layer(Extension(presence))
         .layer(axum::middleware::from_fn(middleware::compression_middleware))
         .layer(Extension(pubsub))

@@ -333,12 +333,75 @@ pub struct QueryResponse {
     pub row_count: usize,
 }
 
+fn rewrite_create_table_to_external(sql: &str) -> String {
+    use sqlparser::ast::Statement;
+    use sqlparser::dialect::GenericDialect;
+    use sqlparser::parser::Parser;
+
+    let dialect = GenericDialect {};
+    let Ok(stmts) = Parser::parse_sql(&dialect, sql) else {
+        return sql.to_string();
+    };
+    if stmts.len() != 1 {
+        return sql.to_string();
+    }
+    let Statement::CreateTable {
+        name,
+        columns,
+        external,
+        location,
+        if_not_exists,
+        query,
+        ..
+    } = &stmts[0]
+    else {
+        return sql.to_string();
+    };
+
+    // Leave already-external, explicit-location, or CTAS statements untouched
+    if *external || location.is_some() || query.is_some() || columns.is_empty() {
+        return sql.to_string();
+    }
+
+    let raw_table = name
+        .0
+        .last()
+        .map(|ident| ident.value.as_str())
+        .unwrap_or("table");
+    let safe_dir_name: String = raw_table
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let table_path = format!(
+        "data/{}",
+        if safe_dir_name.is_empty() {
+            "table"
+        } else {
+            &safe_dir_name
+        }
+    );
+    let _ = std::fs::create_dir_all(&table_path);
+
+    let cols_sql = columns
+        .iter()
+        .map(|c| c.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ine = if *if_not_exists { "IF NOT EXISTS " } else { "" };
+    format!(
+        "CREATE EXTERNAL TABLE {}{} ({}) STORED AS ARROW LOCATION '{}/'",
+        ine, name, cols_sql, table_path
+    )
+}
+
 async fn execute_query(
     Extension(engine): Extension<Arc<MiracleEngine>>,
     Extension(security_mgr): Extension<Arc<SecurityManager>>,
     timing_ring: Option<Extension<Arc<crate::observability::QueryTimingRing>>>,
     dashboard_state: Option<Extension<Arc<crate::api::dashboard::DashboardState>>>,
     query_cache: Option<Extension<Arc<crate::cache::QueryCache>>>,
+    memory_budget: Option<Extension<Arc<crate::pool::MemoryBudgetTracker>>>,
+    intrusion_detector: Option<Extension<Arc<crate::security::IntrusionDetector>>>,
     claims: Option<Extension<crate::api::middleware::Claims>>,
     Json(req): Json<QueryRequest>,
 ) -> Result<Json<QueryResponse>, (StatusCode, String)> {
@@ -356,43 +419,41 @@ async fn execute_query(
         return Err((StatusCode::FORBIDDEN, "Access denied".to_string()));
     }
 
-    // Intercept CREATE TABLE to enforce Parquet storage (Disk-based)
-    // This allows supporting 50M+ rows on limited RAM
-    let sql_to_run = if req
-        .sql
-        .trim_start()
-        .to_uppercase()
-        .starts_with("CREATE TABLE")
-    {
-        // Naive parser to extract table name
-        // Format: CREATE TABLE table_name (...)
-        let parts: Vec<&str> = req.sql.split_whitespace().collect();
-        if parts.len() >= 3 {
-            let table_name = parts[2];
-            // Clean table name of potential parens if someone did CREATE TABLE name(
-            let table_name = table_name.split('(').next().unwrap_or(table_name);
-
-            // Ensure data directory exists
-            let table_path = format!("data/{}", table_name);
-            let _ = std::fs::create_dir_all(&table_path);
-
-            // Rewrite query
-            // CREATE EXTERNAL TABLE table_name (...) STORED AS ARROW LOCATION 'data/table_name/'
-            // We need to insert EXTERNAL and STORED AS ARROW LOCATION...
-            // Replace "CREATE TABLE" with "CREATE EXTERNAL TABLE"
-            // Append "STORED AS ARROW LOCATION '...'"
-            let rest_of_query = &req.sql[12..]; // Skip "CREATE TABLE"
-
-            format!(
-                "CREATE EXTERNAL TABLE {} STORED AS ARROW LOCATION '{}/'",
-                rest_of_query, table_path
-            )
-        } else {
-            req.sql.clone()
+    // Log SQLi heuristics via IntrusionDetector (non-blocking audit signal)
+    if let Some(Extension(ref detector)) = intrusion_detector {
+        for alert in detector.inspect_sql(&user_id, &req.sql) {
+            tracing::warn!(
+                alert_type = ?alert.alert_type,
+                severity = ?alert.severity,
+                user = %user_id,
+                "SQL intrusion alert: {}",
+                alert.description
+            );
         }
+    }
+
+    // Reserve per-query memory budget based on OLTP/OLAP WorkloadClassifier
+    let workload = crate::pool::WorkloadClassifier::classify_with_recommendation(&req.sql);
+    let _memory_reservation = if let Some(Extension(ref budget)) = memory_budget {
+        Some(
+            budget
+                .try_reserve(
+                    uuid::Uuid::new_v4().to_string(),
+                    workload.memory_budget.recommended_bytes,
+                )
+                .map_err(|e| {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        format!("Memory budget exceeded: {}", e),
+                    )
+                })?,
+        )
     } else {
-        req.sql.clone()
+        None
     };
+
+    // Intercept bare CREATE TABLE via sqlparser AST to enforce disk-backed Arrow storage
+    let sql_to_run = rewrite_create_table_to_external(&req.sql);
 
     let upper_sql = sql_to_run.trim_start().to_ascii_uppercase();
     let is_select = upper_sql.starts_with("SELECT") && !upper_sql.contains("FOR UPDATE");
@@ -1858,6 +1919,8 @@ mod tests {
             None,
             None,
             Some(Extension(query_cache.clone())),
+            None,
+            None,
             admin_claims(),
             Json(QueryRequest {
                 sql: select_sql.to_string(),
@@ -1876,6 +1939,8 @@ mod tests {
             None,
             None,
             Some(Extension(query_cache.clone())),
+            None,
+            None,
             admin_claims(),
             Json(QueryRequest {
                 sql: select_sql.to_string(),
@@ -1906,6 +1971,8 @@ mod tests {
             None,
             None,
             Some(Extension(query_cache.clone())),
+            None,
+            None,
             admin_claims(),
             Json(QueryRequest {
                 sql: "INSERT INTO rest_cache_items VALUES (2, 'beta')".to_string(),
@@ -1923,6 +1990,8 @@ mod tests {
             None,
             None,
             Some(Extension(query_cache.clone())),
+            None,
+            None,
             admin_claims(),
             Json(QueryRequest {
                 sql: select_sql.to_string(),
@@ -1949,6 +2018,8 @@ mod tests {
             None,
             None,
             Some(Extension(query_cache.clone())),
+            None,
+            None,
             admin_claims(),
             Json(QueryRequest {
                 sql: "DROP TABLE rest_cache_items".to_string(),
@@ -2031,6 +2102,8 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
             admin_claims(),
             Json(QueryRequest {
                 sql: "SELECT id, name, value, active FROM seed_cli_users ORDER BY id".to_string(),
@@ -2046,5 +2119,21 @@ mod tests {
         assert_eq!(query_resp.0.rows[0][1], serde_json::json!("seed_cli_users_1"));
         assert_eq!(query_resp.0.rows[0][3], serde_json::json!(false));
         assert_eq!(query_resp.0.rows[1][3], serde_json::json!(true));
+    }
+
+    #[test]
+    fn test_rewrite_create_table_ast_handles_edge_cases() {
+        let rewritten = rewrite_create_table_to_external(
+            "CREATE TABLE IF NOT EXISTS ast_test_tbl (id INT, name VARCHAR)",
+        );
+        assert!(rewritten.starts_with("CREATE EXTERNAL TABLE IF NOT EXISTS ast_test_tbl ("));
+        assert!(rewritten.contains("STORED AS ARROW LOCATION 'data/ast_test_tbl/'"));
+
+        // Leave SELECT, already-external, and CTAS untouched
+        let sel = "SELECT * FROM users";
+        assert_eq!(rewrite_create_table_to_external(sel), sel);
+        let ctas = "CREATE TABLE copy_t AS SELECT * FROM users";
+        assert_eq!(rewrite_create_table_to_external(ctas), ctas);
+        let _ = std::fs::remove_dir_all("data/ast_test_tbl");
     }
 }

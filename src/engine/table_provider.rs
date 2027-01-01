@@ -10,7 +10,7 @@ use datafusion::common::ScalarValue;
 use datafusion::datasource::{TableProvider, TableType as DFTableType};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::execution::context::SessionState;
-use datafusion::logical_expr::Expr;
+use datafusion::logical_expr::{Expr, Operator, TableProviderFilterPushDown};
 use datafusion::physical_plan::ExecutionPlan;
 use serde::{Deserialize, Serialize};
 use std::any::Any;
@@ -77,9 +77,10 @@ impl LanceTableProvider {
 
     /// Create a Lance table provider at a specific version (time-travel)
     pub async fn at_version(path: &str, version: u64) -> Result<Self> {
-        // TODO: Validate correct API for time travel in Lance 0.19. Using open() as placeholder.
-        // Dataset::checkout(path, version) seems missing.
         let dataset = Dataset::open(path)
+            .await
+            .map_err(|e| DataFusionError::Execution(e.to_string()))?
+            .checkout_version(version)
             .await
             .map_err(|e| DataFusionError::Execution(e.to_string()))?;
         let schema: SchemaRef = Arc::new(arrow::datatypes::Schema::from(dataset.schema()));
@@ -195,6 +196,105 @@ impl LanceTableProvider {
     }
 }
 
+fn format_lance_identifier(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+    let mut chars = name.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    let rest_ok = chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if first_ok && rest_ok {
+        Some(name.to_string())
+    } else {
+        Some(format!("`{}`", name.replace('`', "``")))
+    }
+}
+
+fn scalar_to_lance_literal(scalar: &ScalarValue) -> Option<String> {
+    match scalar {
+        ScalarValue::Int8(Some(v)) => Some(v.to_string()),
+        ScalarValue::Int16(Some(v)) => Some(v.to_string()),
+        ScalarValue::Int32(Some(v)) => Some(v.to_string()),
+        ScalarValue::Int64(Some(v)) => Some(v.to_string()),
+        ScalarValue::UInt8(Some(v)) => Some(v.to_string()),
+        ScalarValue::UInt16(Some(v)) => Some(v.to_string()),
+        ScalarValue::UInt32(Some(v)) => Some(v.to_string()),
+        ScalarValue::UInt64(Some(v)) => Some(v.to_string()),
+        ScalarValue::Float32(Some(v)) if v.is_finite() => {
+            let s = v.to_string();
+            if s.contains('.') || s.contains('e') || s.contains('E') {
+                Some(s)
+            } else {
+                Some(format!("{s}.0"))
+            }
+        }
+        ScalarValue::Float64(Some(v)) if v.is_finite() => {
+            let s = v.to_string();
+            if s.contains('.') || s.contains('e') || s.contains('E') {
+                Some(s)
+            } else {
+                Some(format!("{s}.0"))
+            }
+        }
+        ScalarValue::Utf8(Some(s)) => Some(format!("'{}'", s.replace('\'', "''"))),
+        ScalarValue::Boolean(Some(b)) => Some(if *b { "true" } else { "false" }.to_string()),
+        _ => None,
+    }
+}
+
+fn expr_to_lance_operand(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Column(col) => format_lance_identifier(&col.name),
+        Expr::Literal(scalar) => scalar_to_lance_literal(scalar),
+        _ => None,
+    }
+}
+
+/// Translate a simple DataFusion filter expression into a Lance SQL predicate string.
+///
+/// Supports `BinaryExpr` (`=`, `!=`, `<`, `<=`, `>`, `>=`, `AND`, `OR`) over
+/// `Column` and non-null `Literal` values (`Int*`, `UInt*`, finite `Float*`, `Utf8`, `Boolean`).
+/// Returns `None` for unsupported expressions.
+fn expr_to_lance_filter(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::BinaryExpr(bin) => match bin.op {
+            Operator::And | Operator::Or => {
+                let left = expr_to_lance_filter(&bin.left)?;
+                let right = expr_to_lance_filter(&bin.right)?;
+                let op = match bin.op {
+                    Operator::And => "AND",
+                    Operator::Or => "OR",
+                    _ => unreachable!(),
+                };
+                Some(format!("({left}) {op} ({right})"))
+            }
+            Operator::Eq
+            | Operator::NotEq
+            | Operator::Lt
+            | Operator::LtEq
+            | Operator::Gt
+            | Operator::GtEq => {
+                let left = expr_to_lance_operand(&bin.left)?;
+                let right = expr_to_lance_operand(&bin.right)?;
+                let op = match bin.op {
+                    Operator::Eq => "=",
+                    Operator::NotEq => "!=",
+                    Operator::Lt => "<",
+                    Operator::LtEq => "<=",
+                    Operator::Gt => ">",
+                    Operator::GtEq => ">=",
+                    _ => unreachable!(),
+                };
+                Some(format!("{left} {op} {right}"))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 #[async_trait]
 impl TableProvider for LanceTableProvider {
     fn as_any(&self) -> &dyn Any {
@@ -209,6 +309,16 @@ impl TableProvider for LanceTableProvider {
         DFTableType::Base
     }
 
+    fn supports_filters_pushdown(
+        &self,
+        filters: &[&Expr],
+    ) -> Result<Vec<TableProviderFilterPushDown>> {
+        Ok(vec![
+            TableProviderFilterPushDown::Inexact;
+            filters.len()
+        ])
+    }
+
     async fn scan(
         &self,
         _state: &dyn datafusion::catalog::Session,
@@ -218,25 +328,36 @@ impl TableProvider for LanceTableProvider {
     ) -> datafusion::error::Result<Arc<dyn ExecutionPlan>> {
         info!("Lance scan on {} with {} filters", self.path, filters.len());
 
-        let dataset = if let Some(_v) = self.version {
-            // TODO: MVCC support requires correct Lance API
-            Dataset::open(&self.path)
+        let dataset = Dataset::open(&self.path)
+            .await
+            .map_err(|e| DataFusionError::Execution(e.to_string()))?;
+        let dataset = if let Some(v) = self.version {
+            dataset
+                .checkout_version(v)
                 .await
                 .map_err(|e| DataFusionError::Execution(e.to_string()))?
         } else {
-            Dataset::open(&self.path)
-                .await
-                .map_err(|e| DataFusionError::Execution(e.to_string()))?
+            dataset
+        };
+
+        let translated_filters: Vec<String> =
+            filters.iter().filter_map(expr_to_lance_filter).collect();
+        let all_filters_translated = translated_filters.len() == filters.len();
+        let filter_clause = if translated_filters.is_empty() {
+            None
+        } else {
+            Some(translated_filters.join(" AND "))
         };
 
         use datafusion::physical_plan::memory::MemoryExec;
 
         // DataFusion passes an empty projection for queries like `SELECT COUNT(*)`.
         // Lance rejects 0-column scans, so answer from dataset row count metadata.
+        // Only apply this fast path when there are no filters or all filters translate cleanly.
         if let Some(proj) = projection {
-            if proj.is_empty() {
+            if proj.is_empty() && (filters.is_empty() || all_filters_translated) {
                 let row_count = dataset
-                    .count_rows(None)
+                    .count_rows(filter_clause.clone())
                     .await
                     .map_err(|e| DataFusionError::Execution(e.to_string()))?;
                 let empty_schema = Arc::new(arrow::datatypes::Schema::empty());
@@ -275,10 +396,17 @@ impl TableProvider for LanceTableProvider {
         } else {
             self.schema.clone()
         };
-        if let Some(l) = limit {
+        if let Some(clause) = &filter_clause {
             scanner
-                .limit(Some(l as i64), None)
+                .filter(clause)
                 .map_err(|e| DataFusionError::Execution(e.to_string()))?;
+        }
+        if all_filters_translated {
+            if let Some(l) = limit {
+                scanner
+                    .limit(Some(l as i64), None)
+                    .map_err(|e| DataFusionError::Execution(e.to_string()))?;
+            }
         }
 
         let stream = scanner
@@ -1048,5 +1176,301 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .starts_with("distance="));
+    }
+
+    async fn write_lance_batch(
+        path: &str,
+        mode: WriteMode,
+        ids: Vec<i64>,
+        names: Vec<&str>,
+        vals: Vec<f32>,
+    ) -> u64 {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("name", DataType::Utf8, true),
+            Field::new("value", DataType::Float32, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int64Array::from(ids)),
+                Arc::new(StringArray::from(names)),
+                Arc::new(Float32Array::from(vals)),
+            ],
+        )
+        .unwrap();
+        let reader =
+            arrow::record_batch::RecordBatchIterator::new(vec![Ok(batch)].into_iter(), schema);
+        let dataset = Dataset::write(
+            reader,
+            path,
+            Some(WriteParams {
+                mode,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+        dataset.version().version
+    }
+
+    async fn collect_id_name_rows(ctx: &datafusion::prelude::SessionContext, sql: &str) -> Vec<(i64, String)> {
+        let batches = ctx.sql(sql).await.unwrap().collect().await.unwrap();
+        let mut rows = Vec::new();
+        for batch in batches {
+            let ids = batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap();
+            let names = batch
+                .column(1)
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap();
+            for i in 0..batch.num_rows() {
+                rows.push((ids.value(i), names.value(i).to_string()));
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn test_expr_to_lance_filter_translations() {
+        use datafusion::logical_expr::{col, lit, BinaryExpr};
+
+        assert_eq!(
+            expr_to_lance_filter(&col("id").eq(lit(42i64))),
+            Some("id = 42".to_string())
+        );
+        assert_eq!(
+            expr_to_lance_filter(&col("id").not_eq(lit(7i32))),
+            Some("id != 7".to_string())
+        );
+        assert_eq!(
+            expr_to_lance_filter(&col("id").lt(lit(10u64))),
+            Some("id < 10".to_string())
+        );
+        assert_eq!(
+            expr_to_lance_filter(&col("id").lt_eq(lit(10u8))),
+            Some("id <= 10".to_string())
+        );
+        assert_eq!(
+            expr_to_lance_filter(&col("value").gt(lit(2.0f32))),
+            Some("value > 2.0".to_string())
+        );
+        assert_eq!(
+            expr_to_lance_filter(&col("value").gt_eq(lit(3.5f64))),
+            Some("value >= 3.5".to_string())
+        );
+        assert_eq!(
+            expr_to_lance_filter(&col("active").eq(lit(true))),
+            Some("active = true".to_string())
+        );
+        assert_eq!(
+            expr_to_lance_filter(&col("active").not_eq(lit(false))),
+            Some("active != false".to_string())
+        );
+        assert_eq!(
+            expr_to_lance_filter(&col("name").eq(lit("O'Brien"))),
+            Some("name = 'O''Brien'".to_string())
+        );
+        assert_eq!(
+            expr_to_lance_filter(&col("id").gt(lit(1i8)).and(col("id").lt(lit(5i16)))),
+            Some("(id > 1) AND (id < 5)".to_string())
+        );
+        assert_eq!(
+            expr_to_lance_filter(
+                &col("name")
+                    .eq(lit("alpha"))
+                    .or(col("name").eq(lit("beta")))
+            ),
+            Some("(name = 'alpha') OR (name = 'beta')".to_string())
+        );
+        // Reversed operand order
+        assert_eq!(
+            expr_to_lance_filter(&lit(5i64).lt(col("id"))),
+            Some("5 < id".to_string())
+        );
+        // Special column names use Lance backtick quoting
+        assert_eq!(
+            expr_to_lance_filter(&col("user name").eq(lit("a"))),
+            Some("`user name` = 'a'".to_string())
+        );
+
+        // Unsupported expressions return None
+        assert_eq!(expr_to_lance_filter(&col("name").is_null()), None);
+        assert_eq!(
+            expr_to_lance_filter(&col("id").eq(Expr::Literal(ScalarValue::Null))),
+            None
+        );
+        assert_eq!(
+            expr_to_lance_filter(&col("id").eq(Expr::Literal(ScalarValue::Int64(None)))),
+            None
+        );
+        assert_eq!(
+            expr_to_lance_filter(&col("value").gt(lit(f64::NAN))),
+            None
+        );
+        assert_eq!(
+            expr_to_lance_filter(&col("value").gt(lit(f64::INFINITY))),
+            None
+        );
+        let arithmetic_cmp = Expr::BinaryExpr(BinaryExpr::new(
+            Box::new(Expr::BinaryExpr(BinaryExpr::new(
+                Box::new(col("id")),
+                Operator::Plus,
+                Box::new(lit(1i64)),
+            ))),
+            Operator::Gt,
+            Box::new(lit(5i64)),
+        ));
+        assert_eq!(expr_to_lance_filter(&arithmetic_cmp), None);
+        assert_eq!(
+            expr_to_lance_filter(&col("id").gt(lit(1i64)).and(col("name").is_null())),
+            None
+        );
+        assert_eq!(
+            expr_to_lance_filter(&col("id").gt(lit(1i64)).or(col("name").is_null())),
+            None
+        );
+        assert_eq!(
+            expr_to_lance_filter(&Expr::Not(Box::new(col("active")))),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn test_lance_provider_at_version_reads_historical_snapshot() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().to_str().unwrap();
+
+        let v1 = write_lance_batch(path, WriteMode::Create, vec![1, 2], vec!["v1_a", "v1_b"], vec![1.0, 2.0]).await;
+        let v2 = write_lance_batch(path, WriteMode::Append, vec![3], vec!["v2_c"], vec![3.0]).await;
+        let v3 = write_lance_batch(
+            path,
+            WriteMode::Overwrite,
+            vec![10, 20],
+            vec!["v3_x", "v3_y"],
+            vec![10.0, 20.0],
+        )
+        .await;
+
+        assert!(v1 < v2 && v2 < v3);
+
+        let ctx = datafusion::prelude::SessionContext::new();
+        ctx.register_table("t_v1", Arc::new(LanceTableProvider::at_version(path, v1).await.unwrap()))
+            .unwrap();
+        ctx.register_table("t_v2", Arc::new(LanceTableProvider::at_version(path, v2).await.unwrap()))
+            .unwrap();
+        ctx.register_table("t_v3", Arc::new(LanceTableProvider::at_version(path, v3).await.unwrap()))
+            .unwrap();
+        ctx.register_table("t_latest", Arc::new(LanceTableProvider::new(path).await.unwrap()))
+            .unwrap();
+
+        assert_eq!(
+            collect_id_name_rows(&ctx, "SELECT id, name FROM t_v1 ORDER BY id").await,
+            vec![(1, "v1_a".to_string()), (2, "v1_b".to_string())]
+        );
+        assert_eq!(
+            collect_id_name_rows(&ctx, "SELECT id, name FROM t_v2 ORDER BY id").await,
+            vec![
+                (1, "v1_a".to_string()),
+                (2, "v1_b".to_string()),
+                (3, "v2_c".to_string()),
+            ]
+        );
+        assert_eq!(
+            collect_id_name_rows(&ctx, "SELECT id, name FROM t_v3 ORDER BY id").await,
+            vec![(10, "v3_x".to_string()), (20, "v3_y".to_string())]
+        );
+        assert_eq!(
+            collect_id_name_rows(&ctx, "SELECT id, name FROM t_latest ORDER BY id").await,
+            vec![(10, "v3_x".to_string()), (20, "v3_y".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_lance_provider_filtered_scan_returns_exact_rows() {
+        use datafusion::logical_expr::{col, lit};
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().to_str().unwrap();
+
+        write_lance_batch(
+            path,
+            WriteMode::Create,
+            vec![1, 2, 3, 4],
+            vec!["alpha", "beta", "O'Brien", "delta"],
+            vec![1.0, 2.0, 3.0, 4.0],
+        )
+        .await;
+
+        let provider = Arc::new(LanceTableProvider::new(path).await.unwrap());
+        let filter = col("id").gt(lit(1i64));
+        assert_eq!(
+            provider.supports_filters_pushdown(&[&filter]).unwrap(),
+            vec![TableProviderFilterPushDown::Inexact]
+        );
+
+        let ctx = datafusion::prelude::SessionContext::new();
+        ctx.register_table("lance_test", provider.clone()).unwrap();
+
+        assert_eq!(
+            collect_id_name_rows(
+                &ctx,
+                "SELECT id, name FROM lance_test WHERE id >= 2 AND name != 'beta' ORDER BY id"
+            )
+            .await,
+            vec![(3, "O'Brien".to_string()), (4, "delta".to_string())]
+        );
+        assert_eq!(
+            collect_id_name_rows(&ctx, "SELECT id, name FROM lance_test WHERE name = 'O''Brien'")
+                .await,
+            vec![(3, "O'Brien".to_string())]
+        );
+
+        // Slice L empty-projection COUNT(*) continues to work with and without filters
+        let total_batches = ctx
+            .sql("SELECT COUNT(*) FROM lance_test")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        let total = total_batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .value(0);
+        assert_eq!(total, 4);
+
+        let filtered_batches = ctx
+            .sql("SELECT COUNT(*) FROM lance_test WHERE id >= 3")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        let filtered_count = filtered_batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .value(0);
+        assert_eq!(filtered_count, 2);
+
+        // Direct empty-projection scan with a translatable filter uses dataset.count_rows(filter)
+        let plan = provider
+            .scan(&ctx.state(), Some(&vec![]), &[col("id").gt_eq(lit(3i64))], None)
+            .await
+            .unwrap();
+        let stream = plan.execute(0, ctx.task_ctx()).unwrap();
+        let batches = datafusion::physical_plan::common::collect(stream)
+            .await
+            .unwrap();
+        let direct_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
+        assert_eq!(direct_rows, 2);
     }
 }
