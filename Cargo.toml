@@ -86,7 +86,7 @@ azure_storage = { version = "0.12", optional = true }
 # Data Adapters
 mysql = { version = "24.0", optional = true }
 postgres = { version = "0.19", optional = true }
-mongodb = { version = "2.8", optional = true }
+mongodb = { version = "3.2.5", optional = true }
 
 # NLP
 tokenizers = { version = "0.19", optional = true }

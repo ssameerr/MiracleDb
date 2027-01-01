@@ -1,4 +1,4 @@
-use miracledb::engine::{TransactionManager, TransactionState};
+use miracledb::engine::TransactionManager;
 use miracledb::heap::HeapRelation;
 use miracledb::buffer::BufferPool;
 use miracledb::smgr::{StorageManagerInterface, RelFileNode};

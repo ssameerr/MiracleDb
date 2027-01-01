@@ -2,7 +2,6 @@
 
 use miracledb::udf::wasm::WasmUdfManager;
 use datafusion::prelude::*;
-use std::sync::Arc;
 
 #[tokio::test]
 async fn test_two_argument_add_i64() {

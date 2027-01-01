@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod rrf_tests {
     use miracledb::engine::MiracleEngine;
-    use std::sync::Arc;
+    
 
     /// Test basic RRF function with two rank lists
     #[tokio::test]

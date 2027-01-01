@@ -6,7 +6,6 @@ use miracledb::executor::ExecutionEngine;
 use miracledb::planner::Planner;
 use miracledb::parser::Parser;
 use std::sync::Arc;
-use std::path::PathBuf;
 
 #[tokio::test]
 async fn test_sql_execution_flow() {

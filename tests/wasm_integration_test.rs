@@ -518,7 +518,7 @@ async fn test_get_exports() {
 
 #[tokio::test]
 async fn test_error_nonexistent_module() {
-    let mut manager = WasmUdfManager::new();
+    let manager = WasmUdfManager::new();
 
     let ctx = SessionContext::new();
 
