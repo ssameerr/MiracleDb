@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: miracledb
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: standard
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: MIRACLEDB_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: MIRACLEDB_PG_PORT
+        value: "0"
+      - key: RUST_LOG
+        value: info
+      - key: MIRACLEDB_SAMPLE_LIMIT
+        value: "32"
+      - key: MIRACLEDB_KNOWLEDGE_DEBOUNCE_MS
+        value: "250"
+      - key: MIRACLEDB_ANOMALY_INTERVAL_SECS
+        value: "60"
+    disk:
+      name: miracledb-data
+      mountPath: /var/lib/miracledb
+      sizeGB: 10

@@ -1,0 +1,16 @@
+target/
+data/
+backups/
+test_data/
+dist/
+release/
+distribution/
+miracle_pkg/
+wasm_test_modules/
+.git/
+*.log
+*.txt
+*.zip
+*.tar.gz
+*.jwt
+*.pem
